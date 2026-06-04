@@ -68,6 +68,29 @@ public abstract class BaseJsonParser implements JsonParser {
 
     protected static final int ESCAPE = '\\';
 
+    /**
+     * Default maximum nesting depth for arrays/objects: {@code 0}, so no bound is applied unless
+     * one is set, per parser or with the {@code groovy.json.maxNestingDepth} system property.
+     * Without a bound, a small but deeply nested document drives the recursive-descent parsers
+     * into a {@link StackOverflowError}; with one, it fails with a {@link JsonException} instead.
+     * Groovy 6 bounds the depth by default, at {@code 1000}, which matches Jackson's
+     * {@code StreamReadConstraints} default and sits far above any realistic document.
+     */
+    public static final int DEFAULT_MAX_NESTING_DEPTH = 0;
+
+    /**
+     * Maximum nesting depth permitted for this parser. A value of {@code 0} or less disables
+     * the check. Defaults to {@link #DEFAULT_MAX_NESTING_DEPTH}, no bound, unless the
+     * {@code groovy.json.maxNestingDepth} system property sets one.
+     */
+    protected int maxNestingDepth = Integer.getInteger("groovy.json.maxNestingDepth", DEFAULT_MAX_NESTING_DEPTH);
+
+    /**
+     * Current nesting depth while decoding; incremented on entry to an array/object and
+     * decremented on exit.
+     */
+    private int nestingDepth;
+
     protected static final boolean internKeys = Boolean.parseBoolean(System.getProperty("groovy.json.internKeys", "false"));
     protected static final ConcurrentHashMap<String, String> internedKeysCache;
 
@@ -107,6 +130,53 @@ public abstract class BaseJsonParser implements JsonParser {
 
     public void setCharset(String charset) {
         this.charset = charset;
+    }
+
+    /**
+     * Returns the maximum nesting depth permitted while parsing.
+     *
+     * @return the maximum nesting depth, or a value {@code <= 0} when the check is disabled
+     */
+    public int getMaxNestingDepth() {
+        return maxNestingDepth;
+    }
+
+    /**
+     * Sets the maximum nesting depth permitted while parsing. A value of {@code 0} or less
+     * disables the check.
+     *
+     * @param maxNestingDepth maximum number of nested arrays/objects to allow
+     */
+    public void setMaxNestingDepth(int maxNestingDepth) {
+        this.maxNestingDepth = maxNestingDepth;
+    }
+
+    /**
+     * Records entry into a nested array or object, enforcing {@link #maxNestingDepth}.
+     *
+     * @throws JsonException if the configured maximum nesting depth would be exceeded
+     */
+    protected final void enterNesting() {
+        if (maxNestingDepth > 0 && ++nestingDepth > maxNestingDepth) {
+            throw new JsonException("Maximum JSON nesting depth of " + maxNestingDepth + " exceeded");
+        }
+    }
+
+    /**
+     * Records exit from a nested array or object.
+     */
+    protected final void exitNesting() {
+        if (nestingDepth > 0) {
+            nestingDepth--;
+        }
+    }
+
+    /**
+     * Resets the nesting-depth counter; called at the start of a top-level parse so a reused
+     * parser instance starts cleanly.
+     */
+    protected final void resetNesting() {
+        nestingDepth = 0;
     }
 
     @Override
