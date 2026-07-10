@@ -21,12 +21,66 @@ package groovy.json
 import org.junit.jupiter.api.Test
 
 import static groovy.test.GroovyAssert.shouldFail
+import static org.junit.jupiter.api.Assertions.assertEquals
 
 /**
- * Malformed JSON strings: an invalid escape is reported where it occurs, at a cost linear in
- * the document.
+ * Malformed JSON strings fail with a {@link JsonException}, at a cost linear in the document.
+ * <p>
+ * A JSON string whose escape sequence is truncated by the end of the document used to run
+ * {@link org.apache.groovy.json.internal.CharBuf#decodeJsonString} one character off the end of the
+ * slice: the escape branch was guarded by {@code index < to}, always true inside the loop, so a
+ * backslash in the final position did {@code index++} and read {@code chars[to]}. On the default
+ * {@link JsonSlurper} that surfaced as a raw {@link ArrayIndexOutOfBoundsException} instead of the
+ * documented {@link JsonException}, so a caller guarding its parse with {@code catch
+ * (JsonException)} would not catch it.
  */
 class JsonSlurperMalformedStringTest {
+
+    // Each ends in a lone (odd) trailing backslash with no closing quote.
+    private static final List<String> DANGLING = ['"\\', '{"a":"x\\']
+
+    // GROOVY-12148
+    @Test
+    void testDefaultParserRejectsDanglingEscape() {
+        // The default (CHAR_BUFFER) parser decodes strings eagerly, so this used to throw
+        // ArrayIndexOutOfBoundsException; it must now fail as a JsonException.
+        DANGLING.each { doc ->
+            shouldFail(JsonException) {
+                new JsonSlurper().parseText(doc)
+            }
+        }
+    }
+
+    // GROOVY-12148
+    @Test
+    void testNoParserTypeLeaksOutOfBoundsError() {
+        // The invariant: no parser type may surface a raw out-of-bounds error for this malformed
+        // input; it must be a JsonException or a value, never an IndexOutOfBoundsException.
+        JsonParserType.values().each { type ->
+            DANGLING.each { doc ->
+                def thrown = null
+                try {
+                    // toJson forces the lazy overlay parsers to materialize (decode) their values.
+                    JsonOutput.toJson(new JsonSlurper().setType(type).parseText(doc))
+                } catch (Throwable t) {
+                    thrown = t
+                }
+                assert !(thrown instanceof IndexOutOfBoundsException),
+                        "$type leaked ${thrown.getClass().name} for '$doc'"
+            }
+        }
+    }
+
+    // GROOVY-12148
+    @Test
+    void testValidEscapesStillDecodeForAllParserTypes() {
+        JsonParserType.values().each { type ->
+            def slurper = new JsonSlurper().setType(type)
+            assertEquals('a\\b', slurper.parseText('{"k":"a\\\\b"}').k, "backslash escape for $type")
+            assertEquals('a\nb', slurper.parseText('{"k":"a\\nb"}').k, "newline escape for $type")
+            assertEquals('A', slurper.parseText('{"k":"\\u0041"}').k, "unicode escape for $type")
+        }
+    }
 
     /**
      * GROOVY-12272: the lexer used to re-validate the whole accumulated token at every unescaped
