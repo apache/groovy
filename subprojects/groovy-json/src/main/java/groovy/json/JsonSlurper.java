@@ -96,6 +96,7 @@ public class JsonSlurper {
     private boolean lazyChop = true;
     private boolean checkDates = true;
     private int maxNestingDepth = Integer.getInteger("groovy.json.maxNestingDepth", BaseJsonParser.DEFAULT_MAX_NESTING_DEPTH);
+    private int maxNumberLength = Integer.getInteger("groovy.json.maxNumberLength", BaseJsonParser.DEFAULT_MAX_NUMBER_LENGTH);
 
     private JsonParserType type = JsonParserType.CHAR_BUFFER;
 
@@ -219,6 +220,35 @@ public class JsonSlurper {
      */
     public JsonSlurper setMaxNestingDepth(int maxNestingDepth) {
         this.maxNestingDepth = maxNestingDepth;
+        return this;
+    }
+
+    /**
+     * The maximum length, in characters, of a single number token the parser will accept before
+     * throwing a {@link JsonException}. Converting a digit run past the {@code long} range builds
+     * a {@link java.math.BigInteger} or {@link java.math.BigDecimal}, and decimal conversion is
+     * superlinear in the digit count, so an uncapped token lets a small document cost quadratic
+     * CPU. A value of {@code 0} or less disables the check. Defaults to {@code 0}, no bound,
+     * unless the {@code groovy.json.maxNumberLength} system property sets one. Groovy 6 defaults
+     * to {@code 1000}.
+     *
+     * @return the maximum number token length
+     * @since 5.1.5
+     */
+    public int getMaxNumberLength() {
+        return maxNumberLength;
+    }
+
+    /**
+     * Sets the maximum length, in characters, of a single number token the parser will accept
+     * before throwing a {@link JsonException}. A value of {@code 0} or less disables the check.
+     *
+     * @param maxNumberLength maximum number of characters in a number token
+     * @return this {@code JsonSlurper}
+     * @since 5.1.5
+     */
+    public JsonSlurper setMaxNumberLength(int maxNumberLength) {
+        this.maxNumberLength = maxNumberLength;
         return this;
     }
 
@@ -367,6 +397,7 @@ public class JsonSlurper {
                 parser = new JsonParserCharArray();
         }
         parser.setMaxNestingDepth(maxNestingDepth);
+        parser.setMaxNumberLength(maxNumberLength);
         return parser;
     }
 
@@ -420,6 +451,7 @@ public class JsonSlurper {
         } else {
             JsonParserUsingCharacterSource parser = new JsonParserUsingCharacterSource();
             parser.setMaxNestingDepth(maxNestingDepth);
+            parser.setMaxNumberLength(maxNumberLength);
             return parser.parse(file, charset);
         }
     }

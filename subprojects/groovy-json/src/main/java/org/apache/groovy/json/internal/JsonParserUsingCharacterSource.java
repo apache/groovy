@@ -166,7 +166,8 @@ public class JsonParserUsingCharacterSource extends BaseJsonParser {
 
     private Object decodeNumber(boolean negative) {
         char[] chars = characterSource.readNumber();
-        Object value = null;
+        checkNumberLength(chars.length);
+        Object value;
 
         try {
             if (CharScanner.hasDecimalChar(chars, negative)) {
