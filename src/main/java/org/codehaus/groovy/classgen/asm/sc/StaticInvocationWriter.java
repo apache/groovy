@@ -292,6 +292,10 @@ public class StaticInvocationWriter extends InvocationWriter {
 
     private static final Set<String> PRINT_METHODS = Set.of("print", "printf", "println", "sprintf");
 
+    /**
+     * Returns the expression for the instance of {@code target} that code in {@code source} uses, which
+     * may be an enclosing instance of a subclass of {@code target}, see {@link #thisObjectExpression(ClassNode, ClassNode, boolean)}.
+     */
     private Expression thisObjectExpression(final ClassNode source, final ClassNode target) {
         return thisObjectExpression(source, target, false);
     }
