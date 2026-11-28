@@ -716,6 +716,7 @@ LONG          : 'long';
 MODULE        : 'module';
 NATIVE        : 'native';
 NEW           : 'new';
+ALLOC         : 'alloc'; // Jpp
 NON_SEALED    : 'non-sealed';
 PACKAGE       : 'package';
 PERMITS       : 'permits';
@@ -745,6 +746,8 @@ VOID          : 'void';
 VOLATILE      : 'volatile';
 WHILE         : 'while';
 YIELD         : 'yield';
+OFFHEAP       : 'offheap'; //Jpp
+HEAP          : 'heap'; // Jpp
 
 // §3.10.1 Integer Literals
 // Digit sequences use character classes (optimized Java grammar style) so the
@@ -1027,7 +1030,7 @@ REGEX_MATCH             : '==~';
 POWER                   : '**';
 POWER_ASSIGN            : '**=';
 SPACESHIP               : '<=>';
-IDENTICAL               : '===';
+IDENTICAL               : '===';// this will be equal()
 IMPLIES                 : '==>';
 NOT_IDENTICAL           : '!==';
 ARROW                   : '->';
@@ -1061,7 +1064,7 @@ NOT             : '!';
 BITNOT          : '~';
 QUESTION        : '?';
 COLON           : ':';
-EQUAL           : '==';
+EQUAL           : '=='; // In Groovy, this is a equal() role. But in Jpp this will take a role of address compare, following Java . '===' will be '==' of groovy
 LE              : '<=';
 GE              : '>=';
 NOTEQUAL        : '!=';
@@ -1207,3 +1210,4 @@ SH_COMMENT
 UNEXPECTED_CHAR
     :   . { requireUnexpectedCharacter(errorIgnored); }
     ;
+//todo: i need to add about pointer (ex: char p* ..)

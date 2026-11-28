@@ -1492,6 +1492,10 @@ identifier
     |   VAL
     |   VAR
     |   YIELD
+    |   OFFHEAP
+    |   HEAP
+    |   ALLOC
+    |   DEF
     ;
 
 builtInType
@@ -1553,6 +1557,8 @@ keywords
     |   VOLATILE
     |   WHILE
     |   YIELD
+    |   OFFHEAP
+    |   HEAP
 
     |   NullLiteral
     |   BooleanLiteral
@@ -1565,5 +1571,7 @@ keywords
     |   PRIVATE
     ;
 
-sep :   (NL | SEMI)+
+sep
+    :   { !isJpp() }? (NL | SEMI)+
+    |   SEMI+
     ;
