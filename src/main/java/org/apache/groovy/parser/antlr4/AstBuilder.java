@@ -150,14 +150,12 @@ import org.codehaus.groovy.control.ResolveVisitor;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
 import org.codehaus.groovy.runtime.ArrayGroovyMethods;
-import org.codehaus.groovy.runtime.StringGroovyMethods;
 import org.codehaus.groovy.syntax.Numbers;
 import org.codehaus.groovy.syntax.SyntaxException;
 import org.codehaus.groovy.syntax.Types;
 import org.codehaus.groovy.transform.AsyncTransformHelper;
 import org.objectweb.asm.Opcodes;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.lang.annotation.Annotation;
 import java.lang.module.FindException;
@@ -235,8 +233,8 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
 
     private CharStream createCharStream(final SourceUnit sourceUnit) {
         try {
-            var reader = new BufferedReader(sourceUnit.getSource().getReader());
-            return CharStreams.fromReader(reader, sourceUnit.getName());
+            // CharStreams.fromReader already reads into its own char[] buffer and closes the reader.
+            return CharStreams.fromReader(sourceUnit.getSource().getReader(), sourceUnit.getName());
         } catch (IOException e) {
             throw new RuntimeException("Error occurred when reading source code.", e);
         }
@@ -352,8 +350,12 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             if (lexer != null) lexer.release();
             if (parser != null) parser.release();
 
-            parameterContexts.clear();
-            parameterModifierManagers.clear();
+            if (parameterContexts != null) {
+                parameterContexts.clear();
+            }
+            if (parameterModifierManagers != null) {
+                parameterModifierManagers.clear();
+            }
         }
     }
 
@@ -440,13 +442,11 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<ASTNode> visitScriptStatements(final ScriptStatementsContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return Collections.emptyList();
         }
 
-        return ctx.scriptStatement().stream()
-                .map(e -> (ASTNode) visit(e))
-                .collect(Collectors.toList());
+        return mapToList(ctx.scriptStatement(), e -> (ASTNode) visit(e));
     }
 
     /**
@@ -659,9 +659,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
 
     @Override
     public String visitModuleQualifiedName(final ModuleQualifiedNameContext ctx) {
-        return ctx.qualifiedNameElement().stream()
-                .map(ParseTree::getText)
-                .collect(Collectors.joining(DOT_STR));
+        return joinQualifiedNameElements(ctx.qualifiedNameElement());
     }
 
     private List<String> targetModules(final ToClauseContext toClause) {
@@ -1186,24 +1184,20 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     public SwitchStatement visitSwitchStatement(final SwitchStatementContext ctx) {
         switchExpressionRuleContextStack.push(ctx);
         try {
-            List<Statement> statementList =
-                    ctx.switchBlockStatementGroup().stream()
-                            .map(this::visitSwitchBlockStatementGroup)
-                            .reduce(new LinkedList<>(), (r, e) -> {
-                                r.addAll(e);
-                                return r;
-                            });
+            List<Statement> statementList = ctx.switchBlockStatementGroup().stream()
+                    .flatMap(g -> this.visitSwitchBlockStatementGroup(g).stream())
+                    .toList();
 
-            List<CaseStatement> caseStatementList = new LinkedList<>();
-            List<Statement> defaultStatementList = new LinkedList<>();
+            List<CaseStatement> caseStatementList = new ArrayList<>(statementList.size());
+            List<Statement> defaultStatementList = new ArrayList<>(0);
 
-            for (Statement e : statementList) {
+            statementList.forEach(e -> {
                 if (e instanceof CaseStatement) {
                     caseStatementList.add((CaseStatement) e);
                 } else if (isTrue(e, IS_SWITCH_DEFAULT)) {
                     defaultStatementList.add(e);
                 }
-            }
+            });
 
             int defaultStatementListSize = defaultStatementList.size();
             if (defaultStatementListSize > 1) {
@@ -1249,42 +1243,47 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<Statement> visitSwitchBlockStatementGroup(final SwitchBlockStatementGroupContext ctx) {
-        int labelCount = ctx.switchLabel().size();
-        List<Token> firstLabelHolder = new ArrayList<>(1);
+        List<? extends SwitchLabelContext> labels = ctx.switchLabel();
+        int labelCount = labels.size();
+        BlockStatementsContext bodyCtx = ctx.blockStatements();
+        boolean hasBody = bodyCtx != null;
+        Token[] firstCaseLabel = new Token[1];
 
-        return (List<Statement>) ctx.switchLabel().stream()
-                .map(e -> (Object) this.visitSwitchLabel(e))
-                .reduce(new ArrayList<Statement>(4), (r, e) -> {
-                    Statement statement;
-                    List<Statement> statementList = (List<Statement>) r;
-                    Tuple2<Token, Expression> tuple = (Tuple2<Token, Expression>) e;
-                    boolean hasBody = asBoolean(ctx.blockStatements());
-                    switch (tuple.getV1().getType()) {
-                      case CASE:
-                        if (!asBoolean(firstLabelHolder)) {
-                            firstLabelHolder.add(tuple.getV1());
-                        }
-                        statement = new CaseStatement(
-                                tuple.getV2(),
-                                // the last label carries the body; an empty final case falls through
-                                (statementList.size() == labelCount - 1 && hasBody) ? this.visitBlockStatements(ctx.blockStatements()) : EmptyStatement.INSTANCE
-                        );
-                        statementList.add(configureAST(statement, firstLabelHolder.get(0)));
-                        break;
-                      case DEFAULT:
-                        if (hasBody) {
-                            statement = this.visitBlockStatements(ctx.blockStatements());
-                        } else {
-                            // not EmptyStatement.INSTANCE: the default flag is per occurrence
-                            statement = configureAST(new EmptyStatement(), tuple.getV1());
-                        }
-                        statement.putNodeMetaData(IS_SWITCH_DEFAULT, Boolean.TRUE);
-                        statement.putNodeMetaData(SWITCH_DEFAULT_KEYWORD, tuple.getV1());
-                        statementList.add(statement);
-                        break;
-                    }
-                    return statementList;
-                });
+        return labels.stream()
+                .map(this::visitSwitchLabel)
+                .collect(
+                        () -> new ArrayList<>(Math.max(4, labelCount)),
+                        (statementList, tuple) -> {
+                            Token labelToken = tuple.getV1();
+                            switch (labelToken.getType()) {
+                                case CASE:
+                                    if (firstCaseLabel[0] == null) {
+                                        firstCaseLabel[0] = labelToken;
+                                    }
+                                    Statement caseStatement = new CaseStatement(
+                                            tuple.getV2(),
+                                            // the last label carries the body; an empty final case falls through
+                                            (statementList.size() == labelCount - 1 && hasBody) ? this.visitBlockStatements(bodyCtx) : EmptyStatement.INSTANCE
+                                    );
+                                    statementList.add(configureAST(caseStatement, firstCaseLabel[0]));
+                                    break;
+                                case DEFAULT:
+                                    Statement defaultStatement;
+                                    if (hasBody) {
+                                        defaultStatement = this.visitBlockStatements(bodyCtx);
+                                    } else {
+                                        // not EmptyStatement.INSTANCE: the default flag is per occurrence
+                                        defaultStatement = configureAST(new EmptyStatement(), labelToken);
+                                    }
+                                    defaultStatement.putNodeMetaData(IS_SWITCH_DEFAULT, Boolean.TRUE);
+                                    defaultStatement.putNodeMetaData(SWITCH_DEFAULT_KEYWORD, labelToken);
+                                    statementList.add(defaultStatement);
+                                    break;
+                                default:
+                                    break;
+                            }
+                        },
+                        List::addAll);
     }
 
     /**
@@ -1473,11 +1472,8 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         try {
             validateSwitchExpressionLabels(ctx);
             List<Statement> statementList = ctx.switchBlockStatementExpressionGroup().stream()
-                    .map(this::visitSwitchBlockStatementExpressionGroup)
-                    .reduce(new LinkedList<>(), (r, e) -> {
-                        r.addAll(e);
-                        return r;
-                    });
+                    .flatMap(g -> this.visitSwitchBlockStatementExpressionGroup(g).stream())
+                    .toList();
             if (statementList.isEmpty()) {
                 throw createParsingFailedException("`case` or `default` branches are expected", ctx.LBRACE());
             }
@@ -1492,7 +1488,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
                 throw createParsingFailedException("`yield` or `throw` is expected", lastArm);
             }
 
-            List<CaseStatement> caseStatements = new ArrayList<>();
+            List<CaseStatement> caseStatements = new ArrayList<>(statementList.size());
             Statement defaultStatement = null;
             for (Statement statement : statementList) {
                 if (statement instanceof CaseStatement caseStatement) {
@@ -1508,13 +1504,12 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
                 }
             }
 
-            SwitchExpression switchExpression = configureAST(
+            return configureAST(
                     new SwitchExpression(
                             this.visitExpressionInPar(ctx.expressionInPar()),
                             caseStatements,
                             defaultStatement != null ? defaultStatement : EmptyStatement.INSTANCE),
                     ctx);
-            return switchExpression;
         } finally {
             switchExpressionRuleContextStack.pop();
         }
@@ -1540,7 +1535,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             throw createParsingFailedException("`case` or `default` branches are expected", ctx);
         }
 
-        if (labels.stream().anyMatch(SwitchExpressionLabel::isArrow) && labels.size() > 1) {
+        if (labels.size() > 1 && labels.stream().anyMatch(SwitchExpressionLabel::isArrow)) {
             throw createParsingFailedException("`case ... ->` does not support falling through cases", labels.get(0).keyword());
         }
 
@@ -2137,9 +2132,11 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ClassNode visitTypeDeclaration(final TypeDeclarationContext ctx) {
-        if (asBoolean(ctx.classDeclaration())) { // e.g. class A {}
-            ctx.classDeclaration().putNodeMetaData(TYPE_DECLARATION_MODIFIERS, this.visitClassOrInterfaceModifiersOpt(ctx.classOrInterfaceModifiersOpt()));
-            return configureAST(this.visitClassDeclaration(ctx.classDeclaration()), ctx);
+        ClassDeclarationContext classDecl = ctx.classDeclaration();
+        if (classDecl != null) { // e.g. class A {}
+            return configureAST(
+                    this.visitClassDeclaration(classDecl, this.visitClassOrInterfaceModifiersOpt(ctx.classOrInterfaceModifiersOpt())),
+                    ctx);
         }
 
         throw createParsingFailedException("Unsupported type declaration: " + ctx.getText(), ctx);
@@ -2177,6 +2174,10 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ClassNode visitClassDeclaration(final ClassDeclarationContext ctx) {
+        return this.visitClassDeclaration(ctx, ctx.getNodeMetaData(TYPE_DECLARATION_MODIFIERS));
+    }
+
+    private ClassNode visitClassDeclaration(final ClassDeclarationContext ctx, final List<ModifierNode> modifierNodeList) {
         String packageName = this.moduleNode.getPackageName();
         if (packageName == null) packageName = "";
         String className = this.visitIdentifier(ctx.identifier());
@@ -2217,7 +2218,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             }
         }
 
-        ModifierManager modifierManager = new ModifierManager(this, ctx.getNodeMetaData(TYPE_DECLARATION_MODIFIERS));
+        ModifierManager modifierManager = new ModifierManager(this, modifierNodeList);
 
         Optional<ModifierNode> finalModifier = modifierManager.get(FINAL);
         Optional<ModifierNode> sealedModifier = modifierManager.get(SEALED);
@@ -2360,8 +2361,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         }
 
         this.classNodeStack.push(classNode);
-        ctx.classBody().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-        this.visitClassBody(ctx.classBody());
+        this.visitClassBody(ctx.classBody(), classNode);
         if (isRecord) {
             classNode.getFields().stream().filter(f -> !isTrue(f, IS_RECORD_GENERATED) && !f.isStatic()).findFirst()
                     .ifPresent(fn -> {
@@ -2444,18 +2444,18 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Void visitClassBody(final ClassBodyContext ctx) {
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
+        return this.visitClassBody(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private Void visitClassBody(final ClassBodyContext ctx, final ClassNode classNode) {
         Objects.requireNonNull(classNode, "classNode should not be null");
 
-        if (asBoolean(ctx.enumConstants())) {
-            ctx.enumConstants().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-            this.visitEnumConstants(ctx.enumConstants());
+        EnumConstantsContext enumConstants = ctx.enumConstants();
+        if (enumConstants != null) {
+            this.visitEnumConstants(enumConstants, classNode);
         }
 
-        ctx.classBodyDeclaration().forEach(e -> {
-            e.putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-            this.visitClassBodyDeclaration(e);
-        });
+        ctx.classBodyDeclaration().forEach(e -> this.visitClassBodyDeclaration(e, classNode));
 
         return null;
     }
@@ -2466,15 +2466,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<FieldNode> visitEnumConstants(final EnumConstantsContext ctx) {
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
+        return this.visitEnumConstants(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private List<FieldNode> visitEnumConstants(final EnumConstantsContext ctx, final ClassNode classNode) {
         Objects.requireNonNull(classNode, "classNode should not be null");
 
-        return ctx.enumConstant().stream()
-                .map(e -> {
-                    e.putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-                    return this.visitEnumConstant(e);
-                })
-                .collect(Collectors.toList());
+        return mapToList(ctx.enumConstant(), e -> this.visitEnumConstant(e, classNode));
     }
 
     /**
@@ -2485,13 +2483,17 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public FieldNode visitEnumConstant(final EnumConstantContext ctx) {
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
+        return this.visitEnumConstant(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private FieldNode visitEnumConstant(final EnumConstantContext ctx, final ClassNode classNode) {
         Objects.requireNonNull(classNode, "classNode should not be null");
 
         InnerClassNode anonymousInnerClassNode = null;
-        if (asBoolean(ctx.anonymousInnerClassDeclaration())) {
-            ctx.anonymousInnerClassDeclaration().putNodeMetaData(ANONYMOUS_INNER_CLASS_SUPER_CLASS, classNode);
-            anonymousInnerClassNode = this.visitAnonymousInnerClassDeclaration(ctx.anonymousInnerClassDeclaration());
+        AnonymousInnerClassDeclarationContext anonCtx = ctx.anonymousInnerClassDeclaration();
+        if (anonCtx != null) {
+            anonCtx.putNodeMetaData(ANONYMOUS_INNER_CLASS_SUPER_CLASS, classNode);
+            anonymousInnerClassNode = this.visitAnonymousInnerClassDeclaration(anonCtx);
         }
 
         FieldNode enumConstant =
@@ -2520,13 +2522,12 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
 
             if (expression instanceof NamedArgumentListExpression) { // e.g. SOME_ENUM_CONSTANT(a: "1", b: "2")
                 List<MapEntryExpression> mapEntryExpressionList = ((NamedArgumentListExpression) expression).getMapEntryExpressions();
-                ListExpression listExpression =
-                        new ListExpression(
-                                mapEntryExpressionList.stream()
-                                        .map(e -> (Expression) e)
-                                        .collect(Collectors.toList()));
+                ListExpression listExpression = new ListExpression(
+                        mapEntryExpressionList.stream()
+                                .map(e -> (Expression) e)
+                                .collect(Collectors.toList()));
 
-                if (asBoolean(anonymousInnerClassNode)) {
+                if (anonymousInnerClassNode != null) {
                     listExpression.addExpression(
                             configureAST(
                                     new ClassExpression(anonymousInnerClassNode),
@@ -2540,7 +2541,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
                 return configureAST(listExpression, ctx);
             }
 
-            if (!asBoolean(anonymousInnerClassNode)) {
+            if (anonymousInnerClassNode == null) {
                 if (expression instanceof ListExpression) {
                     ListExpression listExpression = new ListExpression();
                     listExpression.addExpression(expression);
@@ -2568,20 +2569,19 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         }
 
         ListExpression listExpression = new ListExpression(expressions);
-        if (asBoolean(anonymousInnerClassNode)) {
+        if (anonymousInnerClassNode != null) {
             listExpression.addExpression(
                     configureAST(
                             new ClassExpression(anonymousInnerClassNode),
                             anonymousInnerClassNode));
         }
 
-        if (asBoolean(ctx)) {
+        if (ctx != null) {
             listExpression.setWrapped(true);
+            return configureAST(listExpression, ctx);
         }
 
-        return asBoolean(ctx)
-                ? configureAST(listExpression, ctx)
-                : configureAST(listExpression, anonymousInnerClassNode);
+        return configureAST(listExpression, anonymousInnerClassNode);
     }
 
     /**
@@ -2591,17 +2591,26 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Void visitClassBodyDeclaration(final ClassBodyDeclarationContext ctx) {
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
-        if (asBoolean(ctx.memberDeclaration())) {
-            ctx.memberDeclaration().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-            this.visitMemberDeclaration(ctx.memberDeclaration());
-        } else if (asBoolean(ctx.block())) {
-            Statement statement = this.visitBlock(ctx.block());
-            if (asBoolean(ctx.STATIC())) { // e.g. static { }
-                classNode.addStaticInitializerStatements(Collections.singletonList(statement), false);
-            } else { // e.g. { }
-                classNode.addObjectInitializerStatements(configureAST(this.createBlockStatement(statement), statement));
-            }
+        return this.visitClassBodyDeclaration(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private Void visitClassBodyDeclaration(final ClassBodyDeclarationContext ctx, final ClassNode classNode) {
+        MemberDeclarationContext memberDeclaration = ctx.memberDeclaration();
+        if (memberDeclaration != null) {
+            this.visitMemberDeclaration(memberDeclaration, classNode);
+            return null;
+        }
+
+        BlockContext block = ctx.block();
+        if (block == null) {
+            return null;
+        }
+
+        Statement statement = this.visitBlock(block);
+        if (ctx.STATIC() != null) { // e.g. static { }
+            classNode.addStaticInitializerStatements(Collections.singletonList(statement), false);
+        } else { // e.g. { }
+            classNode.addObjectInitializerStatements(configureAST(this.createBlockStatement(statement), statement));
         }
 
         return null;
@@ -2615,23 +2624,35 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Void visitMemberDeclaration(final MemberDeclarationContext ctx) {
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
+        return this.visitMemberDeclaration(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private Void visitMemberDeclaration(final MemberDeclarationContext ctx, final ClassNode classNode) {
         Objects.requireNonNull(classNode, "classNode should not be null");
 
-        if (asBoolean(ctx.methodDeclaration())) {
-            ctx.methodDeclaration().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-            this.visitMethodDeclaration(ctx.methodDeclaration());
-        } else if (asBoolean(ctx.fieldDeclaration())) {
-            ctx.fieldDeclaration().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-            this.visitFieldDeclaration(ctx.fieldDeclaration());
-        } else if (asBoolean(ctx.compactConstructorDeclaration())) {
-            ctx.compactConstructorDeclaration().putNodeMetaData(COMPACT_CONSTRUCTOR_DECLARATION_MODIFIERS, this.visitModifiersOpt(ctx.modifiersOpt()));
-            ctx.compactConstructorDeclaration().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-            this.visitCompactConstructorDeclaration(ctx.compactConstructorDeclaration());
-        } else if (asBoolean(ctx.classDeclaration())) {
-            ctx.classDeclaration().putNodeMetaData(TYPE_DECLARATION_MODIFIERS, this.visitModifiersOpt(ctx.modifiersOpt()));
-            ctx.classDeclaration().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-            configureAST(this.visitClassDeclaration(ctx.classDeclaration()), ctx);
+        ModifiersOptContext modifiersOpt = null;
+        for (int i = 0, n = ctx.getChildCount(); i < n; i += 1) {
+            ParseTree child = ctx.getChild(i);
+            if (child instanceof MethodDeclarationContext methodDecl) {
+                this.visitMethodDeclaration(methodDecl, classNode);
+                return null;
+            }
+            if (child instanceof FieldDeclarationContext fieldDecl) {
+                this.visitFieldDeclaration(fieldDecl, classNode);
+                return null;
+            }
+            if (child instanceof ModifiersOptContext mods) {
+                modifiersOpt = mods;
+                continue;
+            }
+            if (child instanceof CompactConstructorDeclarationContext compactCtor) {
+                this.visitCompactConstructorDeclaration(compactCtor, classNode, this.visitModifiersOpt(modifiersOpt));
+                return null;
+            }
+            if (child instanceof ClassDeclarationContext classDecl) {
+                configureAST(this.visitClassDeclaration(classDecl, this.visitModifiersOpt(modifiersOpt)), ctx);
+                return null;
+            }
         }
 
         return null;
@@ -2643,7 +2664,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public GenericsType[] visitTypeParameters(final TypeParametersContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return null;
         }
 
@@ -2671,7 +2692,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ClassNode[] visitTypeBound(final TypeBoundContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return null;
         }
 
@@ -2687,11 +2708,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Void visitFieldDeclaration(final FieldDeclarationContext ctx) {
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
+        return this.visitFieldDeclaration(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private Void visitFieldDeclaration(final FieldDeclarationContext ctx, final ClassNode classNode) {
         Objects.requireNonNull(classNode, "classNode should not be null");
 
-        ctx.variableDeclaration().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, classNode);
-        this.visitVariableDeclaration(ctx.variableDeclaration());
+        this.visitVariableDeclaration(ctx.variableDeclaration(), classNode);
 
         return null;
     }
@@ -2717,13 +2740,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     }
 
     private ModifierManager createModifierManager(final MethodDeclarationContext ctx) {
-        List<ModifierNode> modifierNodeList = Collections.emptyList();
-
-        if (asBoolean(ctx.modifiersOpt())) {
-            modifierNodeList = this.visitModifiersOpt(ctx.modifiersOpt());
-        }
-
-        return new ModifierManager(this, modifierNodeList);
+        return new ModifierManager(this, this.visitModifiersOpt(ctx.modifiersOpt()));
     }
 
     private void validateParametersOfMethodDeclaration(final Parameter[] parameters, final ClassNode classNode) {
@@ -2751,13 +2768,21 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public MethodNode visitCompactConstructorDeclaration(final CompactConstructorDeclarationContext ctx) {
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
+        return this.visitCompactConstructorDeclaration(
+                ctx,
+                ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE),
+                ctx.getNodeMetaData(COMPACT_CONSTRUCTOR_DECLARATION_MODIFIERS));
+    }
 
+    private MethodNode visitCompactConstructorDeclaration(
+            final CompactConstructorDeclarationContext ctx,
+            final ClassNode classNode,
+            final List<ModifierNode> modifierNodeList) {
         if (classNode.getAnnotations().stream().noneMatch(a -> a.getClassNode().getName().equals(RECORD_TYPE_NAME))) {
             throw createParsingFailedException("Compact constructors are only allowed in records", ctx);
         }
 
-        if (new ModifierManager(this, ctx.getNodeMetaData(COMPACT_CONSTRUCTOR_DECLARATION_MODIFIERS)).containsAny(VAL, VAR)) {
+        if (new ModifierManager(this, modifierNodeList).containsAny(VAL, VAR)) {
             throw createParsingFailedException("val/var cannot be used for compact constructor declaration", ctx);
         }
 
@@ -2811,6 +2836,10 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public MethodNode visitMethodDeclaration(final MethodDeclarationContext ctx) {
+        return this.visitMethodDeclaration(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private MethodNode visitMethodDeclaration(final MethodDeclarationContext ctx, final ClassNode classNode) {
         ModifierManager modifierManager = createModifierManager(ctx);
 
         if (modifierManager.containsAny(VAL, VAR)) {
@@ -2818,32 +2847,34 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         }
 
         String methodName = this.visitMethodName(ctx.methodName());
-        ClassNode returnType = this.visitReturnType(ctx.returnType());
+        ReturnTypeContext returnTypeCtx = ctx.returnType();
+        ClassNode returnType = this.visitReturnType(returnTypeCtx);
         Parameter[] parameters = this.visitFormalParameters(ctx.formalParameters());
         ClassNode[] exceptions = this.visitQualifiedClassNameList(ctx.qualifiedClassNameList());
 
-        anonymousInnerClassesDefinedInMethodStack.push(new LinkedList<>());
+        anonymousInnerClassesDefinedInMethodStack.push(new ArrayList<>(0));
         Statement code = this.visitMethodBody(ctx.methodBody());
         List<InnerClassNode> anonymousInnerClassList = anonymousInnerClassesDefinedInMethodStack.pop();
 
         MethodNode methodNode;
         // if classNode is not null, the method declaration is for class declaration
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
-        if (asBoolean(classNode)) {
+        if (classNode != null) {
             validateParametersOfMethodDeclaration(parameters, classNode);
 
             methodNode = createConstructorOrMethodNodeForClass(ctx, modifierManager, methodName, returnType, parameters, exceptions, code, classNode);
         } else { // script method declaration
             methodNode = createScriptMethodNode(modifierManager, methodName, returnType, parameters, exceptions, code);
         }
-        anonymousInnerClassList.forEach(e -> e.setEnclosingMethod(methodNode));
+        if (!anonymousInnerClassList.isEmpty()) {
+            anonymousInnerClassList.forEach(e -> e.setEnclosingMethod(methodNode));
+        }
 
         methodNode.setGenericsTypes(this.visitTypeParameters(ctx.typeParameters()));
         methodNode.setSyntheticPublic(
                 this.isSyntheticPublic(
                         this.isAnnotationDeclaration(classNode),
                         classNode instanceof EnumConstantClassNode,
-                        asBoolean(ctx.returnType()),
+                        returnTypeCtx != null,
                         modifierManager));
 
         if (modifierManager.containsAny(STATIC)) {
@@ -3096,7 +3127,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public DeclarationListStatement visitLocalVariableDeclaration(final LocalVariableDeclarationContext ctx) {
-        return configureAST(this.visitVariableDeclaration(ctx.variableDeclaration()), ctx);
+        return configureAST(this.visitVariableDeclaration(ctx.variableDeclaration(), null), ctx);
     }
 
     private DeclarationListStatement createMultiAssignmentDeclarationListStatement(final VariableDeclarationContext ctx, final ModifierManager modifierManager) {
@@ -3127,24 +3158,26 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public DeclarationListStatement visitVariableDeclaration(final VariableDeclarationContext ctx) {
+        return this.visitVariableDeclaration(ctx, ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE));
+    }
+
+    private DeclarationListStatement visitVariableDeclaration(final VariableDeclarationContext ctx, final ClassNode classNode) {
+        ModifiersContext modifiersCtx = ctx.modifiers();
         ModifierManager modifierManager =
                 new ModifierManager(
                         this,
-                        asBoolean(ctx.modifiers()) ? this.visitModifiers(ctx.modifiers()) : Collections.emptyList()
+                        modifiersCtx != null ? this.visitModifiers(modifiersCtx) : Collections.emptyList()
                 );
 
-        if (asBoolean(ctx.typeNamePairs())) { // e.g. def (int a, int b) = [1, 2]
+        if (ctx.typeNamePairs() != null) { // e.g. def (int a, int b) = [1, 2]
             return this.createMultiAssignmentDeclarationListStatement(ctx, modifierManager);
         }
 
         ClassNode variableType = this.visitType(ctx.type());
-        ctx.variableDeclarators().putNodeMetaData(VARIABLE_DECLARATION_VARIABLE_TYPE, variableType);
-        List<DeclarationExpression> declarationExpressionList = this.visitVariableDeclarators(ctx.variableDeclarators());
+        List<DeclarationExpression> declarationExpressionList = this.visitVariableDeclarators(ctx.variableDeclarators(), variableType);
 
         // if classNode is not null, the variable declaration is for class declaration. In other words, it is a field declaration
-        ClassNode classNode = ctx.getNodeMetaData(CLASS_DECLARATION_CLASS_NODE);
-
-        if (asBoolean(classNode)) {
+        if (classNode != null) {
             return createFieldDeclarationListStatement(ctx, modifierManager, variableType, declarationExpressionList, classNode);
         }
 
@@ -3409,15 +3442,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<DeclarationExpression> visitVariableDeclarators(final VariableDeclaratorsContext ctx) {
-        ClassNode variableType = ctx.getNodeMetaData(VARIABLE_DECLARATION_VARIABLE_TYPE);
+        return this.visitVariableDeclarators(ctx, ctx.getNodeMetaData(VARIABLE_DECLARATION_VARIABLE_TYPE));
+    }
+
+    private List<DeclarationExpression> visitVariableDeclarators(final VariableDeclaratorsContext ctx, final ClassNode variableType) {
         Objects.requireNonNull(variableType, "variableType should not be null");
 
-        return ctx.variableDeclarator().stream()
-                .map(e -> {
-                    e.putNodeMetaData(VARIABLE_DECLARATION_VARIABLE_TYPE, variableType);
-                    return this.visitVariableDeclarator(e);
-                })
-                .collect(Collectors.toList());
+        return mapToList(ctx.variableDeclarator(), e -> this.visitVariableDeclarator(e, variableType));
     }
 
     /**
@@ -3428,24 +3459,29 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public DeclarationExpression visitVariableDeclarator(final VariableDeclaratorContext ctx) {
-        ClassNode variableType = ctx.getNodeMetaData(VARIABLE_DECLARATION_VARIABLE_TYPE);
+        return this.visitVariableDeclarator(ctx, ctx.getNodeMetaData(VARIABLE_DECLARATION_VARIABLE_TYPE));
+    }
+
+    private DeclarationExpression visitVariableDeclarator(final VariableDeclaratorContext ctx, final ClassNode variableType) {
         Objects.requireNonNull(variableType, "variableType should not be null");
 
         org.codehaus.groovy.syntax.Token token;
-        if (asBoolean(ctx.ASSIGN())) {
-            token = createGroovyTokenByType(ctx.ASSIGN().getSymbol(), Types.ASSIGN);
+        TerminalNode assignNode = ctx.ASSIGN();
+        if (assignNode != null) {
+            token = createGroovyTokenByType(assignNode.getSymbol(), Types.ASSIGN);
         } else {
             token = new org.codehaus.groovy.syntax.Token(Types.ASSIGN, ASSIGN_STR, ctx.start.getLine(), 1);
         }
 
+        VariableDeclaratorIdContext idCtx = ctx.variableDeclaratorId();
         return configureAST(
                 new DeclarationExpression(
                         configureAST(
                                 new VariableExpression(
-                                        this.visitVariableDeclaratorId(ctx.variableDeclaratorId()).getName(),
+                                        this.visitVariableDeclaratorId(idCtx).getName(),
                                         variableType
                                 ),
-                                ctx.variableDeclaratorId()),
+                                idCtx),
                         token,
                         this.visitVariableInitializer(ctx.variableInitializer())),
                 ctx);
@@ -3567,8 +3603,10 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitCommandExpression(final CommandExpressionContext ctx) {
-        boolean hasArgumentList = asBoolean(ctx.enhancedArgumentListInPar());
-        boolean hasCommandArgument = asBoolean(ctx.commandArgument());
+        EnhancedArgumentListInParContext enhancedArgs = ctx.enhancedArgumentListInPar();
+        List<? extends CommandArgumentContext> commandArguments = ctx.commandArgument();
+        boolean hasArgumentList = enhancedArgs != null;
+        boolean hasCommandArgument = !commandArguments.isEmpty();
 
         if ((hasArgumentList || hasCommandArgument) && visitingArrayInitializerCount > 0) {
             // To avoid ambiguities, command chain expression should not be used in array initializer
@@ -3577,7 +3615,12 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             throw createParsingFailedException("Command chain expression can not be used in array initializer", ctx);
         }
 
-        Expression baseExpr = (Expression) this.visit(ctx.expression());
+        ExpressionContext exprCtx = ctx.expression();
+        Expression baseExpr = (Expression) this.visit(exprCtx);
+
+        if (!hasArgumentList && !hasCommandArgument) {
+            return configureAST(baseExpr, ctx);
+        }
 
         // GROOVY-10355: "(name) in x" / "(name) as T" arrive as a cast of the keyword identifier
         // plus an argument list; restore the binary reading
@@ -3597,7 +3640,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             }
         }
 
-        if ((hasArgumentList || hasCommandArgument) && !isInsideParentheses(baseExpr)
+        if (!isInsideParentheses(baseExpr)
                 && baseExpr instanceof BinaryExpression bin
                 && !"[".equals(bin.getOperation().getText())) {
             // `List<Integer name` is parsed as the comparison `List < Integer` plus a
@@ -3610,18 +3653,18 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
                     && "<".equals(bin.getOperation().getText())
                     && looksLikeTypeName(bin.getLeftExpression())
                     && looksLikeTypeName(bin.getRightExpression())) {
-                throw createParsingFailedException("Missing '>'", ctx.enhancedArgumentListInPar());
+                throw createParsingFailedException("Missing '>'", enhancedArgs);
             }
-            throw createParsingFailedException("Unexpected input: '" + getOriginalText(ctx.expression()) + "'", ctx.expression());
+            throw createParsingFailedException("Unexpected input: '" + getOriginalText(exprCtx) + "'", exprCtx);
         }
 
         MethodCallExpression methodCallExpression = null;
 
         if (hasArgumentList) {
-            Expression arguments = this.visitEnhancedArgumentListInPar(ctx.enhancedArgumentListInPar());
+            Expression arguments = this.visitEnhancedArgumentListInPar(enhancedArgs);
 
             if (baseExpr instanceof PropertyExpression) { // e.g. obj.a 1, 2
-                methodCallExpression = configureAST(this.createMethodCallExpression((PropertyExpression) baseExpr, arguments), ctx.expression(), arguments);
+                methodCallExpression = configureAST(this.createMethodCallExpression((PropertyExpression) baseExpr, arguments), exprCtx, arguments);
 
             } else if (baseExpr instanceof MethodCallExpression && !isInsideParentheses(baseExpr)) { // e.g. m {} a, b  OR  m(...) a, b
                 if (asBoolean(arguments)) {
@@ -3636,9 +3679,9 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
                         || (baseExpr instanceof ConstantExpression && isTrue(baseExpr, IS_STRING)))) { // e.g. "m" 1, 2
                 validateInvalidMethodDefinition(baseExpr, arguments);
 
-                methodCallExpression = configureAST(this.createMethodCallExpression(baseExpr, arguments), ctx.expression(), arguments);
+                methodCallExpression = configureAST(this.createMethodCallExpression(baseExpr, arguments), exprCtx, arguments);
             } else { // e.g. a[x] b, new A() b, etc.
-                methodCallExpression = configureAST(this.createCallMethodCallExpression(baseExpr, arguments), ctx.expression(), arguments);
+                methodCallExpression = configureAST(this.createCallMethodCallExpression(baseExpr, arguments), exprCtx, arguments);
             }
 
             methodCallExpression.putNodeMetaData(IS_COMMAND_EXPRESSION, Boolean.TRUE);
@@ -3648,20 +3691,12 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             }
         }
 
-        if (hasCommandArgument) {
-            baseExpr.putNodeMetaData(IS_COMMAND_EXPRESSION, Boolean.TRUE);
-        }
-
+        baseExpr.putNodeMetaData(IS_COMMAND_EXPRESSION, Boolean.TRUE);
         return configureAST(
-                (Expression) ctx.commandArgument().stream()
-                        .map(e -> (Object) e)
+                commandArguments.stream()
                         .reduce(methodCallExpression != null ? methodCallExpression : baseExpr,
-                                (r, e) -> {
-                                    CommandArgumentContext commandArgumentContext = (CommandArgumentContext) e;
-                                    commandArgumentContext.putNodeMetaData(CMD_EXPRESSION_BASE_EXPR, r);
-                                    return this.visitCommandArgument(commandArgumentContext);
-                                }
-                        ),
+                                (r, e) -> this.visitCommandArgument(e, r),
+                                (l, r) -> r),
                 ctx);
     }
 
@@ -3834,11 +3869,14 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     @Override
     public Expression visitCommandArgument(final CommandArgumentContext ctx) {
         // e.g. x y a b     we call "x y" as the base expression
-        Expression baseExpr = ctx.getNodeMetaData(CMD_EXPRESSION_BASE_EXPR);
+        return this.visitCommandArgument(ctx, ctx.getNodeMetaData(CMD_EXPRESSION_BASE_EXPR));
+    }
 
+    private Expression visitCommandArgument(final CommandArgumentContext ctx, final Expression baseExpr) {
         Expression primaryExpr = (Expression) this.visit(ctx.primary());
 
-        if (asBoolean(ctx.enhancedArgumentListInPar())) { // e.g. x y a b
+        EnhancedArgumentListInParContext enhancedArgs = ctx.enhancedArgumentListInPar();
+        if (enhancedArgs != null) { // e.g. x y a b
             if (baseExpr instanceof PropertyExpression) { // the branch should never reach, because a.b.c will be parsed as a path expression, not a method call
                 throw createParsingFailedException("Unsupported command argument: " + ctx.getText(), ctx);
             }
@@ -3848,19 +3886,21 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
                     new MethodCallExpression(
                             baseExpr,
                             this.createConstantExpression(primaryExpr),
-                            this.visitEnhancedArgumentListInPar(ctx.enhancedArgumentListInPar())
+                            this.visitEnhancedArgumentListInPar(enhancedArgs)
                     );
             methodCallExpression.setImplicitThis(false);
 
             return configureAST(methodCallExpression, ctx);
-        } else if (asBoolean(ctx.pathElement())) { // e.g. x y a.b
+        }
+        List<? extends PathElementContext> pathElements = ctx.pathElement();
+        if (!pathElements.isEmpty()) { // e.g. x y a.b
             Expression pathExpression =
                     this.createPathExpression(
                             configureAST(
                                     new PropertyExpression(baseExpr, this.createConstantExpression(primaryExpr)),
                                     primaryExpr
                             ),
-                            ctx.pathElement()
+                            pathElements
                     );
 
             return configureAST(pathExpression, ctx);
@@ -3996,7 +4036,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     public Expression visitPathExpression(final PathExpressionContext ctx) {
         final TerminalNode staticTerminalNode = ctx.STATIC();
         Expression primaryExpr;
-        if (asBoolean(staticTerminalNode)) {
+        if (staticTerminalNode != null) {
             primaryExpr = configureAST(new VariableExpression(staticTerminalNode.getText()), staticTerminalNode);
         } else {
             primaryExpr = (Expression) this.visit(ctx.primary());
@@ -4032,242 +4072,273 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitPathElement(final PathElementContext ctx) {
-        Expression baseExpr = ctx.getNodeMetaData(PATH_EXPRESSION_BASE_EXPR);
+        return this.visitPathElement(ctx, ctx.getNodeMetaData(PATH_EXPRESSION_BASE_EXPR));
+    }
+
+    private Expression visitPathElement(final PathElementContext ctx, final Expression baseExpr) {
         Objects.requireNonNull(baseExpr, "baseExpr is required!");
 
-        if (asBoolean(ctx.namePart())) {
-            Expression namePartExpr = this.visitNamePart(ctx.namePart());
-            GenericsType[] genericsTypes = this.visitNonWildcardTypeArguments(ctx.nonWildcardTypeArguments());
+        NamePartContext namePart = ctx.namePart();
+        if (namePart != null) {
+            return visitPathElementNamePart(ctx, baseExpr, namePart);
+        }
 
-            if (asBoolean(ctx.DOT())) {
-                boolean isSafeChain = isTrue(baseExpr, PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN);
-                return this.createDotExpression(ctx, baseExpr, namePartExpr, genericsTypes, isSafeChain);
-            } else if (asBoolean(ctx.SAFE_DOT())) {
-                return this.createDotExpression(ctx, baseExpr, namePartExpr, genericsTypes, true);
-            } else if (asBoolean(ctx.SAFE_CHAIN_DOT())) { // e.g. obj??.a  OR obj??.@a
-                Expression expression = createDotExpression(ctx, baseExpr, namePartExpr, genericsTypes, true);
-                expression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN, Boolean.TRUE);
-                return expression;
-            } else if (asBoolean(ctx.METHOD_POINTER())) { // e.g. obj.&m
-                return configureAST(new MethodPointerExpression(baseExpr, namePartExpr), ctx);
-            } else if (asBoolean(ctx.METHOD_REFERENCE())) { // e.g. obj::m
-                return configureAST(new MethodReferenceExpression(baseExpr, namePartExpr), ctx);
-            } else if (asBoolean(ctx.SPREAD_DOT())) {
-                if (asBoolean(ctx.AT())) { // e.g. obj*.@a
-                    AttributeExpression attributeExpression = new AttributeExpression(baseExpr, namePartExpr, true);
-                    attributeExpression.setSpreadSafe(true);
-                    return configureAST(attributeExpression, ctx);
-                } else { // e.g. obj*.p
-                    PropertyExpression propertyExpression = new PropertyExpression(baseExpr, namePartExpr, true);
-                    propertyExpression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES, genericsTypes);
-                    propertyExpression.setSpreadSafe(true);
-                    return configureAST(propertyExpression, ctx);
-                }
-            }
-        } else if (asBoolean(ctx.creator())) {
-            CreatorContext creatorContext = ctx.creator();
-            creatorContext.putNodeMetaData(ENCLOSING_INSTANCE_EXPRESSION, baseExpr);
-            if (asBoolean(ctx.nonWildcardTypeArguments())) {
-                creatorContext.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES, this.visitNonWildcardTypeArguments(ctx.nonWildcardTypeArguments()));
-            }
-            return configureAST(this.visitCreator(creatorContext), ctx);
-        } else if (asBoolean(ctx.indexPropertyArgs())) { // e.g. list[1, 3, 5]
-            Tuple2<Token, Expression> tuple = this.visitIndexPropertyArgs(ctx.indexPropertyArgs());
+        ArgumentsContext arguments = ctx.arguments();
+        if (arguments != null) {
+            return visitPathElementArguments(ctx, baseExpr, arguments);
+        }
+
+        ClosureOrLambdaExpressionContext closureOrLambda = ctx.closureOrLambdaExpression();
+        if (closureOrLambda != null) {
+            return visitPathElementClosureOrLambda(ctx, baseExpr, closureOrLambda);
+        }
+
+        IndexPropertyArgsContext indexPropertyArgs = ctx.indexPropertyArgs();
+        if (indexPropertyArgs != null) { // e.g. list[1, 3, 5]
+            Tuple2<Token, Expression> tuple = this.visitIndexPropertyArgs(indexPropertyArgs);
             boolean isSafeChain = isTrue(baseExpr, PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN);
             return configureAST(
-                    new BinaryExpression(baseExpr, createGroovyToken(tuple.getV1()), tuple.getV2(), isSafeChain || asBoolean(ctx.indexPropertyArgs().SAFE_INDEX())),
+                    new BinaryExpression(baseExpr, createGroovyToken(tuple.getV1()), tuple.getV2(), isSafeChain || indexPropertyArgs.SAFE_INDEX() != null),
                     ctx);
-        } else if (asBoolean(ctx.namedPropertyArgs())) { // this is a special way to signify a cast, e.g. Person[name: 'Daniel.Sun', location: 'Shanghai']
-            List<MapEntryExpression> mapEntryExpressionList = this.visitNamedPropertyArgs(ctx.namedPropertyArgs());
+        }
 
-            Expression right;
-            Expression firstKeyExpression;
-            int mapEntryExpressionListSize = mapEntryExpressionList.size();
-            if (mapEntryExpressionListSize == 0) {
-                // expecting list of MapEntryExpressions later so use SpreadMap to smuggle empty MapExpression to later stages
-                right = configureAST(
-                        new SpreadMapExpression(configureAST(new MapExpression(), ctx.namedPropertyArgs())),
-                        ctx.namedPropertyArgs());
-            } else if (mapEntryExpressionListSize == 1 && (firstKeyExpression = mapEntryExpressionList.get(0).getKeyExpression()) instanceof SpreadMapExpression) {
-                right = firstKeyExpression;
-            } else {
-                ListExpression listExpression =
-                        configureAST(
-                                new ListExpression(
-                                        mapEntryExpressionList.stream()
-                                                .map(e -> {
-                                                    if (e.getKeyExpression() instanceof SpreadMapExpression) {
-                                                        return e.getKeyExpression();
-                                                    }
-                                                    return e;
-                                                })
-                                                .collect(Collectors.toList())),
-                                ctx.namedPropertyArgs()
-                        );
-                listExpression.setWrapped(true);
-                right = listExpression;
+        NamedPropertyArgsContext namedPropertyArgs = ctx.namedPropertyArgs();
+        if (namedPropertyArgs != null) { // this is a special way to signify a cast, e.g. Person[name: 'Daniel.Sun', location: 'Shanghai']
+            return visitPathElementNamedPropertyArgs(ctx, baseExpr, namedPropertyArgs);
+        }
+
+        CreatorContext creatorContext = ctx.creator();
+        if (creatorContext != null) {
+            creatorContext.putNodeMetaData(ENCLOSING_INSTANCE_EXPRESSION, baseExpr);
+            NonWildcardTypeArgumentsContext typeArgs = ctx.nonWildcardTypeArguments();
+            if (typeArgs != null) {
+                creatorContext.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES, this.visitNonWildcardTypeArguments(typeArgs));
             }
-
-            NamedPropertyArgsContext namedPropertyArgsContext = ctx.namedPropertyArgs();
-            Token token = (namedPropertyArgsContext.LBRACK() == null
-                            ? namedPropertyArgsContext.SAFE_INDEX()
-                            : namedPropertyArgsContext.LBRACK()).getSymbol();
-            return configureAST(
-                    new BinaryExpression(baseExpr, createGroovyToken(token), right),
-                    ctx);
-        } else if (asBoolean(ctx.arguments())) {
-            Expression argumentsExpr = this.visitArguments(ctx.arguments());
-            configureAST(argumentsExpr, ctx);
-
-            if (isInsideParentheses(baseExpr)) { // e.g. (obj.x)(), (obj.@x)()
-                return configureAST(createCallMethodCallExpression(baseExpr, argumentsExpr), ctx);
-            }
-
-            if (baseExpr instanceof AttributeExpression attributeExpression) { // e.g. obj.@a(1, 2)
-                attributeExpression.setSpreadSafe(false); // whether attributeExpression is spread safe or not, we must reset it as false
-                return configureAST(createCallMethodCallExpression(attributeExpression, argumentsExpr, true), ctx);
-            }
-
-            if (baseExpr instanceof PropertyExpression) { // e.g. obj.a(1, 2)
-                MethodCallExpression methodCallExpression = this.createMethodCallExpression((PropertyExpression) baseExpr, argumentsExpr);
-                return configureAST(methodCallExpression, ctx);
-            }
-
-            if (baseExpr instanceof VariableExpression) { // void and primitive type AST node must be an instance of VariableExpression
-                String baseExprText = baseExpr.getText();
-                if (VOID_STR.equals(baseExprText)) { // e.g. void()
-                    return configureAST(this.createCallMethodCallExpression(this.createConstantExpression(baseExpr), argumentsExpr), ctx);
-                } else if (isPrimitiveType(baseExprText)) { // e.g. int(), long(), float(), etc.
-                    throw this.createParsingFailedException("Primitive type literal: " + baseExprText + " cannot be used as a method name", ctx);
-                }
-            }
-
-            if (baseExpr instanceof VariableExpression // e.g. m()
-                    || baseExpr instanceof GStringExpression // e.g. "$m"()
-                    || (baseExpr instanceof ConstantExpression && isTrue(baseExpr, IS_STRING))) { // e.g. "m"()
-                String baseExprText = baseExpr.getText();
-                if (THIS_STR.equals(baseExprText) || SUPER_STR.equals(baseExprText)) { // e.g. this(...), super(...)
-                    // class declaration is not allowed in the closure,
-                    // so if this and super is inside the closure, it will not be constructor call.
-                    // e.g. src/test/groovy/org/codehaus/groovy/transform/MapConstructorTransformTest.groovy:
-                    // @MapConstructor(pre={ super(args?.first, args?.last); args = args ?: [:] }, post = { first = first?.toUpperCase() })
-                    if (visitingClosureCount > 0) {
-                        return configureAST(
-                                new MethodCallExpression(
-                                        baseExpr,
-                                        baseExprText,
-                                        argumentsExpr
-                                ),
-                                ctx);
-                    }
-
-                    ConstructorCallExpression constructorCallExpression = new ConstructorCallExpression(
-                            SUPER_STR.equals(baseExprText)
-                                    ? ClassNode.SUPER
-                                    : ClassNode.THIS,
-                            argumentsExpr
-                    );
-                    constructorCallExpression.setGenericsTypes(baseExpr.getNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES));
-                    return configureAST(constructorCallExpression, ctx);
-                }
-
-                MethodCallExpression methodCallExpression = this.createMethodCallExpression(baseExpr, argumentsExpr);
-                return configureAST(methodCallExpression, ctx);
-            }
-
-            // e.g. 1(), 1.1(), ((int) 1 / 2)(1, 2), {a, b -> a + b }(1, 2), m()()
-            return configureAST(this.createCallMethodCallExpression(baseExpr, argumentsExpr), ctx);
-
-        } else if (asBoolean(ctx.closureOrLambdaExpression())) {
-            ClosureExpression closureExpression = this.visitClosureOrLambdaExpression(ctx.closureOrLambdaExpression());
-
-            if (baseExpr instanceof MethodCallExpression methodCallExpression) {
-                Expression argumentsExpression = methodCallExpression.getArguments();
-
-                if (argumentsExpression instanceof ArgumentListExpression argumentListExpression) { // normal arguments, e.g. 1, 2
-                    argumentListExpression.getExpressions().add(closureExpression);
-                    return configureAST(methodCallExpression, ctx);
-                }
-
-                if (argumentsExpression instanceof TupleExpression tupleExpression) { // named arguments, e.g. x: 1, y: 2
-                    NamedArgumentListExpression namedArgumentListExpression = (NamedArgumentListExpression) tupleExpression.getExpression(0);
-
-                    if (asBoolean(tupleExpression.getExpressions())) {
-                        methodCallExpression.setArguments(
-                                configureAST(
-                                        new ArgumentListExpression(
-                                                configureAST(
-                                                        new MapExpression(namedArgumentListExpression.getMapEntryExpressions()),
-                                                        namedArgumentListExpression
-                                                ),
-                                                closureExpression
-                                        ),
-                                        tupleExpression
-                                )
-                        );
-                    } else {
-                        // the branch should never reach, because named arguments must not be empty
-                        methodCallExpression.setArguments(
-                                configureAST(
-                                        new ArgumentListExpression(closureExpression),
-                                        tupleExpression
-                                )
-                        );
-                    }
-
-                    return configureAST(methodCallExpression, ctx);
-                }
-            }
-
-            if (baseExpr instanceof PropertyExpression) { // e.g. obj.m { }
-                MethodCallExpression methodCallExpression =
-                        this.createMethodCallExpression(
-                                (PropertyExpression) baseExpr,
-                                configureAST(
-                                        new ArgumentListExpression(closureExpression),
-                                        closureExpression
-                                )
-                        );
-
-                return configureAST(methodCallExpression, ctx);
-            }
-
-            if (baseExpr instanceof VariableExpression // e.g. m { }
-                    || baseExpr instanceof GStringExpression // e.g. "$m" { }
-                    || (baseExpr instanceof ConstantExpression && isTrue(baseExpr, IS_STRING))) { // e.g. "m" { }
-                MethodCallExpression methodCallExpression =
-                        this.createMethodCallExpression(
-                                baseExpr,
-                                configureAST(
-                                        new ArgumentListExpression(closureExpression),
-                                        closureExpression
-                                )
-                        );
-
-                return configureAST(methodCallExpression, ctx);
-            }
-
-            // e.g. 1 { }, 1.1 { }, (1 / 2) { }, m() { }, { -> ... } { }
-            MethodCallExpression methodCallExpression =
-                    this.createCallMethodCallExpression(
-                        baseExpr,
-                        configureAST(
-                                new ArgumentListExpression(closureExpression),
-                                closureExpression)
-                    );
-
-            return configureAST(methodCallExpression, ctx);
+            return configureAST(this.visitCreator(creatorContext), ctx);
         }
 
         throw createParsingFailedException("Unsupported path element: " + ctx.getText(), ctx);
     }
 
+    private Expression visitPathElementNamePart(final PathElementContext ctx, final Expression baseExpr, final NamePartContext namePart) {
+        Expression namePartExpr = this.visitNamePart(namePart);
+        GenericsType[] genericsTypes = this.visitNonWildcardTypeArguments(ctx.nonWildcardTypeArguments());
+
+        if (ctx.DOT() != null) {
+            boolean isSafeChain = isTrue(baseExpr, PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN);
+            return this.createDotExpression(ctx, baseExpr, namePartExpr, genericsTypes, isSafeChain);
+        } else if (ctx.SAFE_DOT() != null) {
+            return this.createDotExpression(ctx, baseExpr, namePartExpr, genericsTypes, true);
+        } else if (ctx.SAFE_CHAIN_DOT() != null) { // e.g. obj??.a  OR obj??.@a
+            Expression expression = createDotExpression(ctx, baseExpr, namePartExpr, genericsTypes, true);
+            expression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN, Boolean.TRUE);
+            return expression;
+        } else if (ctx.METHOD_POINTER() != null) { // e.g. obj.&m
+            return configureAST(new MethodPointerExpression(baseExpr, namePartExpr), ctx);
+        } else if (ctx.METHOD_REFERENCE() != null) { // e.g. obj::m
+            return configureAST(new MethodReferenceExpression(baseExpr, namePartExpr), ctx);
+        } else if (ctx.SPREAD_DOT() != null) {
+            if (ctx.AT() != null) { // e.g. obj*.@a
+                AttributeExpression attributeExpression = new AttributeExpression(baseExpr, namePartExpr, true);
+                attributeExpression.setSpreadSafe(true);
+                return configureAST(attributeExpression, ctx);
+            } else { // e.g. obj*.p
+                PropertyExpression propertyExpression = new PropertyExpression(baseExpr, namePartExpr, true);
+                if (genericsTypes != null) {
+                    propertyExpression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES, genericsTypes);
+                }
+                propertyExpression.setSpreadSafe(true);
+                return configureAST(propertyExpression, ctx);
+            }
+        }
+
+        throw createParsingFailedException("Unsupported path element: " + ctx.getText(), ctx);
+    }
+
+    private Expression visitPathElementNamedPropertyArgs(final PathElementContext ctx, final Expression baseExpr, final NamedPropertyArgsContext namedPropertyArgsContext) {
+        List<MapEntryExpression> mapEntryExpressionList = this.visitNamedPropertyArgs(namedPropertyArgsContext);
+
+        Expression right;
+        Expression firstKeyExpression;
+        int mapEntryExpressionListSize = mapEntryExpressionList.size();
+        if (mapEntryExpressionListSize == 0) {
+            // expecting list of MapEntryExpressions later so use SpreadMap to smuggle empty MapExpression to later stages
+            right = configureAST(
+                    new SpreadMapExpression(configureAST(new MapExpression(), namedPropertyArgsContext)),
+                    namedPropertyArgsContext);
+        } else if (mapEntryExpressionListSize == 1 && (firstKeyExpression = mapEntryExpressionList.get(0).getKeyExpression()) instanceof SpreadMapExpression) {
+            right = firstKeyExpression;
+        } else {
+            ListExpression listExpression = configureAST(
+                    new ListExpression(
+                            mapEntryExpressionList.stream()
+                                    .map(e -> e.getKeyExpression() instanceof SpreadMapExpression ? e.getKeyExpression() : e)
+                                    .collect(Collectors.toList())),
+                    namedPropertyArgsContext);
+            listExpression.setWrapped(true);
+            right = listExpression;
+        }
+
+        TerminalNode lbrack = namedPropertyArgsContext.LBRACK();
+        Token token = (lbrack == null ? namedPropertyArgsContext.SAFE_INDEX() : lbrack).getSymbol();
+        return configureAST(
+                new BinaryExpression(baseExpr, createGroovyToken(token), right),
+                ctx);
+    }
+
+    private Expression visitPathElementArguments(final PathElementContext ctx, final Expression baseExpr, final ArgumentsContext arguments) {
+        Expression argumentsExpr = this.visitArguments(arguments);
+        configureAST(argumentsExpr, ctx);
+
+        if (isInsideParentheses(baseExpr)) { // e.g. (obj.x)(), (obj.@x)()
+            return configureAST(createCallMethodCallExpression(baseExpr, argumentsExpr), ctx);
+        }
+
+        if (baseExpr instanceof AttributeExpression attributeExpression) { // e.g. obj.@a(1, 2)
+            attributeExpression.setSpreadSafe(false); // whether attributeExpression is spread safe or not, we must reset it as false
+            return configureAST(createCallMethodCallExpression(attributeExpression, argumentsExpr, true), ctx);
+        }
+
+        if (baseExpr instanceof PropertyExpression) { // e.g. obj.a(1, 2)
+            MethodCallExpression methodCallExpression = this.createMethodCallExpression((PropertyExpression) baseExpr, argumentsExpr);
+            return configureAST(methodCallExpression, ctx);
+        }
+
+        if (baseExpr instanceof VariableExpression) { // void and primitive type AST node must be an instance of VariableExpression
+            String baseExprText = baseExpr.getText();
+            if (VOID_STR.equals(baseExprText)) { // e.g. void()
+                return configureAST(this.createCallMethodCallExpression(this.createConstantExpression(baseExpr), argumentsExpr), ctx);
+            } else if (isPrimitiveType(baseExprText)) { // e.g. int(), long(), float(), etc.
+                throw this.createParsingFailedException("Primitive type literal: " + baseExprText + " cannot be used as a method name", ctx);
+            }
+        }
+
+        if (baseExpr instanceof VariableExpression // e.g. m()
+                || baseExpr instanceof GStringExpression // e.g. "$m"()
+                || (baseExpr instanceof ConstantExpression && isTrue(baseExpr, IS_STRING))) { // e.g. "m"()
+            String baseExprText = baseExpr.getText();
+            if (THIS_STR.equals(baseExprText) || SUPER_STR.equals(baseExprText)) { // e.g. this(...), super(...)
+                // class declaration is not allowed in the closure,
+                // so if this and super is inside the closure, it will not be constructor call.
+                // e.g. src/test/groovy/org/codehaus/groovy/transform/MapConstructorTransformTest.groovy:
+                // @MapConstructor(pre={ super(args?.first, args?.last); args = args ?: [:] }, post = { first = first?.toUpperCase() })
+                if (visitingClosureCount > 0) {
+                    return configureAST(
+                            new MethodCallExpression(
+                                    baseExpr,
+                                    baseExprText,
+                                    argumentsExpr
+                            ),
+                            ctx);
+                }
+
+                ConstructorCallExpression constructorCallExpression = new ConstructorCallExpression(
+                        SUPER_STR.equals(baseExprText)
+                                ? ClassNode.SUPER
+                                : ClassNode.THIS,
+                        argumentsExpr
+                );
+                constructorCallExpression.setGenericsTypes(baseExpr.getNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES));
+                return configureAST(constructorCallExpression, ctx);
+            }
+
+            MethodCallExpression methodCallExpression = this.createMethodCallExpression(baseExpr, argumentsExpr);
+            return configureAST(methodCallExpression, ctx);
+        }
+
+        // e.g. 1(), 1.1(), ((int) 1 / 2)(1, 2), {a, b -> a + b }(1, 2), m()()
+        return configureAST(this.createCallMethodCallExpression(baseExpr, argumentsExpr), ctx);
+    }
+
+    private Expression visitPathElementClosureOrLambda(final PathElementContext ctx, final Expression baseExpr, final ClosureOrLambdaExpressionContext closureOrLambda) {
+        ClosureExpression closureExpression = this.visitClosureOrLambdaExpression(closureOrLambda);
+
+        if (baseExpr instanceof MethodCallExpression methodCallExpression) {
+            Expression argumentsExpression = methodCallExpression.getArguments();
+
+            if (argumentsExpression instanceof ArgumentListExpression argumentListExpression) { // normal arguments, e.g. 1, 2
+                argumentListExpression.getExpressions().add(closureExpression);
+                return configureAST(methodCallExpression, ctx);
+            }
+
+            if (argumentsExpression instanceof TupleExpression tupleExpression) { // named arguments, e.g. x: 1, y: 2
+                NamedArgumentListExpression namedArgumentListExpression = (NamedArgumentListExpression) tupleExpression.getExpression(0);
+
+                if (asBoolean(tupleExpression.getExpressions())) {
+                    methodCallExpression.setArguments(
+                            configureAST(
+                                    new ArgumentListExpression(
+                                            configureAST(
+                                                    new MapExpression(namedArgumentListExpression.getMapEntryExpressions()),
+                                                    namedArgumentListExpression
+                                            ),
+                                            closureExpression
+                                    ),
+                                    tupleExpression
+                            )
+                    );
+                } else {
+                    // the branch should never reach, because named arguments must not be empty
+                    methodCallExpression.setArguments(
+                            configureAST(
+                                    new ArgumentListExpression(closureExpression),
+                                    tupleExpression
+                            )
+                    );
+                }
+
+                return configureAST(methodCallExpression, ctx);
+            }
+        }
+
+        if (baseExpr instanceof PropertyExpression) { // e.g. obj.m { }
+            MethodCallExpression methodCallExpression =
+                    this.createMethodCallExpression(
+                            (PropertyExpression) baseExpr,
+                            configureAST(
+                                    new ArgumentListExpression(closureExpression),
+                                    closureExpression
+                            )
+                    );
+
+            return configureAST(methodCallExpression, ctx);
+        }
+
+        if (baseExpr instanceof VariableExpression // e.g. m { }
+                || baseExpr instanceof GStringExpression // e.g. "$m" { }
+                || (baseExpr instanceof ConstantExpression && isTrue(baseExpr, IS_STRING))) { // e.g. "m" { }
+            MethodCallExpression methodCallExpression =
+                    this.createMethodCallExpression(
+                            baseExpr,
+                            configureAST(
+                                    new ArgumentListExpression(closureExpression),
+                                    closureExpression
+                            )
+                    );
+
+            return configureAST(methodCallExpression, ctx);
+        }
+
+        // e.g. 1 { }, 1.1 { }, (1 / 2) { }, m() { }, { -> ... } { }
+        MethodCallExpression methodCallExpression =
+                this.createCallMethodCallExpression(
+                        baseExpr,
+                        configureAST(
+                                new ArgumentListExpression(closureExpression),
+                                closureExpression)
+                );
+
+        return configureAST(methodCallExpression, ctx);
+    }
+
     private Expression createDotExpression(final PathElementContext ctx, final Expression baseExpr, final Expression namePartExpr, final GenericsType[] genericsTypes, final boolean safe) {
-        if (asBoolean(ctx.AT())) { // e.g. obj.@a  OR  obj?.@a
+        if (ctx.AT() != null) { // e.g. obj.@a  OR  obj?.@a
             return configureAST(new AttributeExpression(baseExpr, namePartExpr, safe), ctx);
         } else { // e.g. obj.p  OR  obj?.p
             PropertyExpression propertyExpression = new PropertyExpression(baseExpr, namePartExpr, safe);
-            propertyExpression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES, genericsTypes);
+            if (genericsTypes != null) {
+                propertyExpression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_GENERICS_TYPES, genericsTypes);
+            }
             return configureAST(propertyExpression, ctx);
         }
     }
@@ -4288,7 +4359,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public GenericsType[] visitNonWildcardTypeArguments(final NonWildcardTypeArgumentsContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return null;
         }
 
@@ -4303,11 +4374,16 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ClassNode[] visitTypeList(final TypeListContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return ClassNode.EMPTY_ARRAY;
         }
 
-        return ctx.type().stream()
+        List<? extends TypeContext> types = ctx.type();
+        if (types.isEmpty()) {
+            return ClassNode.EMPTY_ARRAY;
+        }
+
+        return types.stream()
                 .map(this::visitType)
                 .toArray(ClassNode[]::new);
     }
@@ -4320,18 +4396,19 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitArguments(final ArgumentsContext ctx) {
-        if (asBoolean(ctx) && asBoolean(ctx.COMMA()) && !asBoolean(ctx.enhancedArgumentListInPar())) {
-            throw createParsingFailedException("Expression expected", ctx.COMMA());
-        }
-
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return new ArgumentListExpression();
         }
-        if (!asBoolean(ctx.enhancedArgumentListInPar())) {
+        EnhancedArgumentListInParContext enhancedArgs = ctx.enhancedArgumentListInPar();
+        if (enhancedArgs == null) {
+            TerminalNode comma = ctx.COMMA();
+            if (comma != null) {
+                throw createParsingFailedException("Expression expected", comma);
+            }
             return configureAST(new ArgumentListExpression(), ctx); // authored `()`
         }
 
-        return configureAST(this.visitEnhancedArgumentListInPar(ctx.enhancedArgumentListInPar()), ctx);
+        return configureAST(this.visitEnhancedArgumentListInPar(enhancedArgs), ctx);
     }
 
     /**
@@ -4343,48 +4420,61 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitEnhancedArgumentListInPar(final EnhancedArgumentListInParContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return null;
         }
 
-        List<Expression> expressionList = new LinkedList<>();
-        List<MapEntryExpression> mapEntryExpressionList = new LinkedList<>();
+        List<? extends EnhancedArgumentListElementContext> elements = ctx.enhancedArgumentListElement();
+        if (elements.size() == 1) {
+            Expression single = this.visitEnhancedArgumentListElement(elements.get(0));
+            if (single instanceof MapEntryExpression mapEntryExpression) {
+                List<MapEntryExpression> mapEntryList = new ArrayList<>(1);
+                mapEntryList.add(mapEntryExpression);
+                return createNamedArgumentTuple(mapEntryList, ctx);
+            }
+            return configureAST(new ArgumentListExpression(single), ctx);
+        }
 
-        ctx.enhancedArgumentListElement().stream()
+        List<Expression> expressionList = new ArrayList<>(elements.size());
+        List<MapEntryExpression> mapEntryExpressionList = new ArrayList<>(0);
+
+        elements.stream()
                 .map(this::visitEnhancedArgumentListElement)
                 .forEach(e -> {
-
                     if (e instanceof MapEntryExpression mapEntryExpression) {
-                        validateDuplicatedNamedParameter(mapEntryExpressionList, mapEntryExpression);
-
+                        if (!mapEntryExpressionList.isEmpty()) {
+                            validateDuplicatedNamedParameter(mapEntryExpressionList, mapEntryExpression);
+                        }
                         mapEntryExpressionList.add(mapEntryExpression);
                     } else {
                         expressionList.add(e);
                     }
                 });
 
-        if (!asBoolean(mapEntryExpressionList)) { // e.g. arguments like  1, 2 OR  someArg, e -> e
+        if (mapEntryExpressionList.isEmpty()) { // e.g. arguments like  1, 2 OR  someArg, e -> e
             return configureAST(
                     new ArgumentListExpression(expressionList),
                     ctx);
         }
 
-        if (!asBoolean(expressionList)) { // e.g. arguments like  x: 1, y: 2
-            return configureAST(
-                    new TupleExpression(
-                            configureAST(
-                                    new NamedArgumentListExpression(mapEntryExpressionList),
-                                    ctx)),
-                    ctx);
+        if (expressionList.isEmpty()) { // e.g. arguments like  x: 1, y: 2
+            return createNamedArgumentTuple(mapEntryExpressionList, ctx);
         }
 
-        if (asBoolean(mapEntryExpressionList) && asBoolean(expressionList)) { // e.g. arguments like x: 1, 'a', y: 2, 'b', z: 3
-            ArgumentListExpression argumentListExpression = new ArgumentListExpression(expressionList);
-            argumentListExpression.getExpressions().add(0, configureAST(new MapExpression(mapEntryExpressionList), ctx));
-            return configureAST(argumentListExpression, ctx);
-        }
+        // e.g. arguments like x: 1, 'a', y: 2, 'b', z: 3
+        ArgumentListExpression argumentListExpression = new ArgumentListExpression(expressionList);
+        argumentListExpression.getExpressions().add(0, configureAST(new MapExpression(mapEntryExpressionList), ctx));
+        return configureAST(argumentListExpression, ctx);
+    }
 
-        throw createParsingFailedException("Unsupported argument list: " + ctx.getText(), ctx);
+    private static TupleExpression createNamedArgumentTuple(
+            final List<MapEntryExpression> mapEntryExpressionList, final EnhancedArgumentListInParContext ctx) {
+        return configureAST(
+                new TupleExpression(
+                        configureAST(
+                                new NamedArgumentListExpression(mapEntryExpressionList),
+                                ctx)),
+                ctx);
     }
 
     private void validateDuplicatedNamedParameter(final List<MapEntryExpression> mapEntryExpressionList, final MapEntryExpression mapEntryExpression) {
@@ -4396,11 +4486,9 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         String parameterName = keyExpression.getText();
         boolean isDuplicatedNamedParameter = mapEntryExpressionList.stream()
                 .anyMatch(m -> m.getKeyExpression().getText().equals(parameterName));
-        if (!isDuplicatedNamedParameter) {
-            return;
+        if (isDuplicatedNamedParameter) {
+            throw createParsingFailedException("Duplicated named parameter '" + parameterName + "' found", mapEntryExpression);
         }
-
-        throw createParsingFailedException("Duplicated named parameter '" + parameterName + "' found", mapEntryExpression);
     }
 
     /**
@@ -4409,16 +4497,19 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitEnhancedArgumentListElement(final EnhancedArgumentListElementContext ctx) {
-        if (asBoolean(ctx.expressionListElement())) {
-            return configureAST(this.visitExpressionListElement(ctx.expressionListElement()), ctx);
+        ExpressionListElementContext exprElem = ctx.expressionListElement();
+        if (exprElem != null) {
+            return configureAST(this.visitExpressionListElement(exprElem), ctx);
         }
 
-        if (asBoolean(ctx.standardLambdaExpression())) {
-            return configureAST(this.visitStandardLambdaExpression(ctx.standardLambdaExpression()), ctx);
+        StandardLambdaExpressionContext lambda = ctx.standardLambdaExpression();
+        if (lambda != null) {
+            return configureAST(this.visitStandardLambdaExpression(lambda), ctx);
         }
 
-        if (asBoolean(ctx.mapEntry())) {
-            return configureAST(this.visitMapEntry(ctx.mapEntry()), ctx);
+        MapEntryContext mapEntry = ctx.mapEntry();
+        if (mapEntry != null) {
+            return configureAST(this.visitMapEntry(mapEntry), ctx);
         }
 
         throw createParsingFailedException("Unsupported enhanced argument list element: " + ctx.getText(), ctx);
@@ -5534,8 +5625,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         configureAST(anonymousInnerClass, ctx);
 
         this.classNodeStack.push(anonymousInnerClass);
-        ctx.classBody().putNodeMetaData(CLASS_DECLARATION_CLASS_NODE, anonymousInnerClass);
-        this.visitClassBody(ctx.classBody());
+        this.visitClassBody(ctx.classBody(), anonymousInnerClass);
         this.classNodeStack.pop();
 
         if (this.classNodeStack.isEmpty())
@@ -5600,21 +5690,11 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<MapEntryExpression> visitMapEntryList(final MapEntryListContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return Collections.emptyList();
         }
 
-        return this.createMapEntryList(ctx.mapEntry());
-    }
-
-    private List<MapEntryExpression> createMapEntryList(final List<? extends MapEntryContext> mapEntryContextList) {
-        if (!asBoolean(mapEntryContextList)) {
-            return Collections.emptyList();
-        }
-
-        return mapEntryContextList.stream()
-                .map(this::visitMapEntry)
-                .collect(Collectors.toList());
+        return mapToList(ctx.mapEntry(), this::visitMapEntry);
     }
 
     /**
@@ -5624,20 +5704,21 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public MapEntryExpression visitMapEntry(final MapEntryContext ctx) {
-        Expression keyExpr;
         Expression valueExpr = this.visitEnhancedExpression(ctx.enhancedExpression());
-
-        if (asBoolean(ctx.MUL())) {
-            keyExpr = configureAST(new SpreadMapExpression(valueExpr), ctx);
-        } else if (asBoolean(ctx.mapEntryLabel())) {
-            keyExpr = this.visitMapEntryLabel(ctx.mapEntryLabel());
-        } else {
-            throw createParsingFailedException("Unsupported map entry: " + ctx.getText(), ctx);
+        if (ctx.MUL() != null) {
+            return configureAST(
+                    new MapEntryExpression(configureAST(new SpreadMapExpression(valueExpr), ctx), valueExpr),
+                    ctx);
         }
 
-        return configureAST(
-                new MapEntryExpression(keyExpr, valueExpr),
-                ctx);
+        MapEntryLabelContext label = ctx.mapEntryLabel();
+        if (label != null) {
+            return configureAST(
+                    new MapEntryExpression(this.visitMapEntryLabel(label), valueExpr),
+                    ctx);
+        }
+
+        throw createParsingFailedException("Unsupported map entry: " + ctx.getText(), ctx);
     }
 
     /**
@@ -5647,10 +5728,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitMapEntryLabel(final MapEntryLabelContext ctx) {
-        if (asBoolean(ctx.keywords())) {
-            return configureAST(this.visitKeywords(ctx.keywords()), ctx);
-        } else if (asBoolean(ctx.primary())) {
-            Expression expression = (Expression) this.visit(ctx.primary());
+        KeywordsContext keywords = ctx.keywords();
+        if (keywords != null) {
+            return configureAST(this.visitKeywords(keywords), ctx);
+        }
+        PrimaryContext primary = ctx.primary();
+        if (primary != null) {
+            Expression expression = (Expression) this.visit(primary);
 
             // if the key is variable and not inside parentheses, convert it to a constant, e.g. [a:1, b:2]
             if (expression instanceof VariableExpression && !isInsideParentheses(expression)) {
@@ -5680,16 +5764,15 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public VariableExpression visitBuiltInType(final BuiltInTypeContext ctx) {
-        String text;
-        if (asBoolean(ctx.VOID())) {
-            text = ctx.VOID().getText();
-        } else if (asBoolean(ctx.BuiltInPrimitiveType())) {
-            text = ctx.BuiltInPrimitiveType().getText();
-        } else {
+        TerminalNode typeNode = ctx.BuiltInPrimitiveType();
+        if (typeNode == null) {
+            typeNode = ctx.VOID();
+        }
+        if (typeNode == null) {
             throw createParsingFailedException("Unsupported built-in type: " + ctx, ctx);
         }
 
-        final VariableExpression variableExpression = new VariableExpression(text);
+        final VariableExpression variableExpression = new VariableExpression(typeNode.getText());
         variableExpression.setNodeMetaData(IS_BUILT_IN_TYPE, Boolean.TRUE);
         return configureAST(variableExpression, ctx);
     }
@@ -5700,13 +5783,14 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ListExpression visitList(final ListContext ctx) {
-        if (asBoolean(ctx.COMMA()) && !asBoolean(ctx.expressionList())) {
+        ExpressionListContext expressionList = ctx.expressionList();
+        if (expressionList == null && ctx.COMMA() != null) {
             throw createParsingFailedException("Empty list constructor should not contain any comma(,)", ctx.COMMA());
         }
 
         return configureAST(
                 new ListExpression(
-                        this.visitExpressionList(ctx.expressionList())),
+                        this.visitExpressionList(expressionList)),
                 ctx);
     }
 
@@ -5716,21 +5800,11 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<Expression> visitExpressionList(final ExpressionListContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return Collections.emptyList();
         }
 
-        return this.createExpressionList(ctx.expressionListElement());
-    }
-
-    private List<Expression> createExpressionList(final List<? extends ExpressionListElementContext> expressionListElementContextList) {
-        if (!asBoolean(expressionListElementContextList)) {
-            return Collections.emptyList();
-        }
-
-        return expressionListElementContextList.stream()
-                .map(this::visitExpressionListElement)
-                .collect(Collectors.toList());
+        return mapToList(ctx.expressionListElement(), this::visitExpressionListElement);
     }
 
     /**
@@ -5745,9 +5819,10 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
 
         validateExpressionListElement(ctx, expression);
 
-        if (asBoolean(ctx.MUL())) {
+        TerminalNode mul = ctx.MUL();
+        if (mul != null) {
             if (!ctx.canSpread) {
-                throw createParsingFailedException("spread operator is not allowed here", ctx.MUL());
+                throw createParsingFailedException("spread operator is not allowed here", mul);
             }
 
             return configureAST(new SpreadExpression(expression), ctx);
@@ -5845,33 +5920,45 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public GStringExpression visitGstring(final GstringContext ctx) {
-        final List<ConstantExpression> stringLiteralList = new LinkedList<>();
-        final String begin = ctx.GStringBegin().getText();
+        TerminalNode beginNode = ctx.GStringBegin();
+        TerminalNode endNode = ctx.GStringEnd();
+        List<? extends TerminalNode> partNodes = ctx.GStringPart();
+        List<? extends GstringValueContext> valueContexts = ctx.gstringValue();
+
+        final List<ConstantExpression> stringLiteralList = new ArrayList<>(partNodes.size() + 2);
+        final String begin = beginNode.getText();
         final String beginQuotation = beginQuotation(begin);
-        stringLiteralList.add(configureAST(new ConstantExpression(parseGStringBegin(ctx, beginQuotation)), ctx.GStringBegin()));
+        final int quotationLength = beginQuotation.length();
+        final int slashyType = getSlashyType(beginQuotation);
+        final boolean multiline = TDQ_STR.equals(beginQuotation) || slashyType != StringUtils.NONE_SLASHY;
 
-        List<ConstantExpression> partStrings =
-                ctx.GStringPart().stream()
-                        .map(e -> configureAST(new ConstantExpression(parseGStringPart(e, beginQuotation)), e))
-                        .collect(Collectors.toList());
-        stringLiteralList.addAll(partStrings);
+        stringLiteralList.add(createGStringLiteral(beginNode, begin, quotationLength, 1, multiline, slashyType));
 
-        stringLiteralList.add(configureAST(new ConstantExpression(parseGStringEnd(ctx, beginQuotation)), ctx.GStringEnd()));
+        if (partNodes.size() == 1) {
+            TerminalNode part = partNodes.get(0);
+            stringLiteralList.add(createGStringLiteral(part, part.getText(), 0, 1, multiline, slashyType));
+        } else if (!partNodes.isEmpty()) {
+            partNodes.stream()
+                    .map(e -> createGStringLiteral(e, e.getText(), 0, 1, multiline, slashyType))
+                    .forEach(stringLiteralList::add);
+        }
 
-        List<Expression> values = ctx.gstringValue().stream()
-                .map(this::visitGstringValue)
-                .collect(Collectors.toList());
+        stringLiteralList.add(createGStringLiteral(endNode, endNode.getText(), 0, quotationLength, multiline, slashyType));
 
-        StringBuilder verbatimText = new StringBuilder(ctx.getText().length());
-        for (int i = 0, n = stringLiteralList.size(), s = values.size(); i < n; i += 1) {
+        List<Expression> values = mapToList(valueContexts, this::visitGstringValue);
+
+        int valueCount = values.size();
+        int estimatedLength = Math.max(16, ctx.getStop().getStopIndex() - ctx.getStart().getStartIndex() + 1);
+        StringBuilder verbatimText = new StringBuilder(estimatedLength);
+        for (int i = 0, n = stringLiteralList.size(); i < n; i += 1) {
             verbatimText.append(stringLiteralList.get(i).getValue());
 
-            if (i == s) {
+            if (i == valueCount) {
                 continue;
             }
 
             Expression value = values.get(i);
-            if (!asBoolean(value)) {
+            if (value == null) {
                 continue;
             }
 
@@ -5885,31 +5972,23 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         return configureAST(new GStringExpression(verbatimText.toString(), stringLiteralList, values), ctx);
     }
 
+    private static ConstantExpression createGStringLiteral(
+            final TerminalNode node, final String text, final int startOffset, final int endTrim,
+            final boolean multiline, final int slashyType) {
+        return configureAST(
+                new ConstantExpression(parseGStringSegment(text.substring(startOffset, text.length() - endTrim), multiline, slashyType)),
+                node);
+    }
+
     private static boolean hasArrow(final GstringValueContext e) {
-        return asBoolean(e.closure().ARROW());
+        return e.closure().ARROW() != null;
     }
 
-    private String parseGStringEnd(final GstringContext ctx, final String beginQuotation) {
-        StringBuilder text = new StringBuilder(ctx.GStringEnd().getText());
-        text.insert(0, beginQuotation);
-
-        return this.parseStringLiteral(text.toString());
-    }
-
-    private String parseGStringPart(final TerminalNode e, final String beginQuotation) {
-        StringBuilder text = new StringBuilder(e.getText());
-        text.deleteCharAt(text.length() - 1);  // remove the tailing $
-        text.insert(0, beginQuotation).append(QUOTATION_MAP.get(beginQuotation));
-
-        return this.parseStringLiteral(text.toString());
-    }
-
-    private String parseGStringBegin(final GstringContext ctx, final String beginQuotation) {
-        StringBuilder text = new StringBuilder(ctx.GStringBegin().getText());
-        text.deleteCharAt(text.length() - 1);  // remove the tailing $
-        text.append(QUOTATION_MAP.get(beginQuotation));
-
-        return this.parseStringLiteral(text.toString());
+    private static String parseGStringSegment(String body, final boolean multiline, final int slashyType) {
+        if (multiline) {
+            body = StringUtils.removeCR(body);
+        }
+        return StringUtils.replaceEscapes(body, slashyType);
     }
 
     private static String beginQuotation(final String text) {
@@ -5937,12 +6016,14 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitGstringValue(final GstringValueContext ctx) {
-        if (asBoolean(ctx.gstringPath())) {
-            return configureAST(this.visitGstringPath(ctx.gstringPath()), ctx);
+        GstringPathContext gstringPath = ctx.gstringPath();
+        if (gstringPath != null) {
+            return configureAST(this.visitGstringPath(gstringPath), ctx);
         }
 
-        if (asBoolean(ctx.closure())) {
-            ClosureExpression closureExpression = this.visitClosure(ctx.closure());
+        ClosureContext closureCtx = ctx.closure();
+        if (closureCtx != null) {
+            ClosureExpression closureExpression = this.visitClosure(closureCtx);
             if (!hasArrow(ctx)) {
                 List<Statement> statementList = ((BlockStatement) closureExpression.getCode()).getStatements();
                 int size = statementList.size();
@@ -5974,12 +6055,14 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitGstringPath(final GstringPathContext ctx) {
-        VariableExpression variableExpression = new VariableExpression(this.visitIdentifier(ctx.identifier()));
+        IdentifierContext identifier = ctx.identifier();
+        VariableExpression variableExpression = new VariableExpression(this.visitIdentifier(identifier));
 
-        if (asBoolean(ctx.GStringPathPart())) {
-            Expression propertyExpression = ctx.GStringPathPart().stream()
+        List<? extends TerminalNode> pathParts = ctx.GStringPathPart();
+        if (!pathParts.isEmpty()) {
+            Expression propertyExpression = pathParts.stream()
                     .map(e -> configureAST((Expression) new ConstantExpression(e.getText().substring(1)), e))
-                    .reduce(configureAST(variableExpression, ctx.identifier()), (r, e) -> configureAST(new PropertyExpression(r, e), e));
+                    .reduce(configureAST(variableExpression, identifier), (r, e) -> configureAST(new PropertyExpression(r, e), e));
 
             return configureAST(propertyExpression, ctx);
         }
@@ -6108,20 +6191,30 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             return Parameter.EMPTY_ARRAY;
         }
 
-        List<Parameter> parameterList = new LinkedList<>();
-
-        if (asBoolean(ctx.thisFormalParameter())) {
-            parameterList.add(this.visitThisFormalParameter(ctx.thisFormalParameter()));
+        ThisFormalParameterContext thisParam = ctx.thisFormalParameter();
+        List<? extends FormalParameterContext> formalParameterList = ctx.formalParameter();
+        int formalCount = formalParameterList.size();
+        if (thisParam == null) {
+            if (formalCount == 0) {
+                return Parameter.EMPTY_ARRAY;
+            }
+            if (formalCount == 1) {
+                return new Parameter[]{this.visitFormalParameter(formalParameterList.get(0))};
+            }
         }
 
-        List<? extends FormalParameterContext> formalParameterList = ctx.formalParameter();
-        if (asBoolean(formalParameterList)) {
+        List<Parameter> parameterList = new ArrayList<>(formalCount + (thisParam != null ? 1 : 0));
+
+        if (thisParam != null) {
+            parameterList.add(this.visitThisFormalParameter(thisParam));
+        }
+
+        if (formalCount > 0) {
             validateVarArgParameter(formalParameterList);
 
-            parameterList.addAll(
-                    formalParameterList.stream()
-                            .map(this::visitFormalParameter)
-                            .collect(Collectors.toList()));
+            formalParameterList.stream()
+                    .map(this::visitFormalParameter)
+                    .forEach(parameterList::add);
         }
 
         validateParameterList(parameterList);
@@ -6132,7 +6225,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     private void validateVarArgParameter(final List<? extends FormalParameterContext> formalParameterList) {
         for (int i = 0, n = formalParameterList.size(); i < n - 1; i += 1) {
             FormalParameterContext formalParameterContext = formalParameterList.get(i);
-            if (asBoolean(formalParameterContext.ELLIPSIS())) {
+            if (formalParameterContext.ELLIPSIS() != null) {
                 String name = formalParameterContext.variableDeclaratorId().getText();
                 throw createParsingFailedException("The var-arg parameter " + name + " must be the last parameter", formalParameterContext);
             }
@@ -6183,8 +6276,9 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<ModifierNode> visitClassOrInterfaceModifiersOpt(final ClassOrInterfaceModifiersOptContext ctx) {
-        if (asBoolean(ctx.classOrInterfaceModifiers())) {
-            return this.visitClassOrInterfaceModifiers(ctx.classOrInterfaceModifiers());
+        ClassOrInterfaceModifiersContext modifiers = ctx.classOrInterfaceModifiers();
+        if (modifiers != null) {
+            return this.visitClassOrInterfaceModifiers(modifiers);
         }
 
         return Collections.emptyList();
@@ -6195,9 +6289,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<ModifierNode> visitClassOrInterfaceModifiers(final ClassOrInterfaceModifiersContext ctx) {
-        return ctx.classOrInterfaceModifier().stream()
-                .map(this::visitClassOrInterfaceModifier)
-                .collect(Collectors.toList());
+        return mapToList(ctx.classOrInterfaceModifier(), this::visitClassOrInterfaceModifier);
     }
 
     /**
@@ -6207,12 +6299,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ModifierNode visitClassOrInterfaceModifier(final ClassOrInterfaceModifierContext ctx) {
-        if (asBoolean(ctx.annotation())) {
-            return configureAST(new ModifierNode(this.visitAnnotation(ctx.annotation()), ctx.getText()), ctx);
+        AnnotationContext annotation = ctx.annotation();
+        if (annotation != null) {
+            return configureAST(new ModifierNode(this.visitAnnotation(annotation), ctx.getText()), ctx);
         }
 
-        if (asBoolean(ctx.m)) {
-            return configureAST(new ModifierNode(ctx.m.getType(), ctx.getText()), ctx);
+        if (ctx.m != null) {
+            return configureAST(new ModifierNode(ctx.m.getType(), ctx.m.getText()), ctx);
         }
 
         throw createParsingFailedException("Unsupported class or interface modifier: " + ctx.getText(), ctx);
@@ -6225,12 +6318,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ModifierNode visitModifier(final ModifierContext ctx) {
-        if (asBoolean(ctx.classOrInterfaceModifier())) {
-            return configureAST(this.visitClassOrInterfaceModifier(ctx.classOrInterfaceModifier()), ctx);
+        ClassOrInterfaceModifierContext classOrInterfaceModifier = ctx.classOrInterfaceModifier();
+        if (classOrInterfaceModifier != null) {
+            return configureAST(this.visitClassOrInterfaceModifier(classOrInterfaceModifier), ctx);
         }
 
-        if (asBoolean(ctx.m)) {
-            return configureAST(new ModifierNode(ctx.m.getType(), ctx.getText()), ctx);
+        if (ctx.m != null) {
+            return configureAST(new ModifierNode(ctx.m.getType(), ctx.m.getText()), ctx);
         }
 
         throw createParsingFailedException("Unsupported modifier: " + ctx.getText(), ctx);
@@ -6241,9 +6335,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<ModifierNode> visitModifiers(final ModifiersContext ctx) {
-        return ctx.modifier().stream()
-                .map(this::visitModifier)
-                .collect(Collectors.toList());
+        return mapToList(ctx.modifier(), this::visitModifier);
     }
 
     /**
@@ -6252,11 +6344,8 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<ModifierNode> visitModifiersOpt(final ModifiersOptContext ctx) {
-        if (asBoolean(ctx.modifiers())) {
-            return this.visitModifiers(ctx.modifiers());
-        }
-
-        return Collections.emptyList();
+        ModifiersContext modifiers = ctx != null ? ctx.modifiers() : null;
+        return modifiers != null ? this.visitModifiers(modifiers) : Collections.emptyList();
     }
 
     /**
@@ -6266,12 +6355,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ModifierNode visitVariableModifier(final VariableModifierContext ctx) {
-        if (asBoolean(ctx.annotation())) {
-            return configureAST(new ModifierNode(this.visitAnnotation(ctx.annotation()), ctx.getText()), ctx);
+        AnnotationContext annotation = ctx.annotation();
+        if (annotation != null) {
+            return configureAST(new ModifierNode(this.visitAnnotation(annotation), ctx.getText()), ctx);
         }
 
-        if (asBoolean(ctx.m)) {
-            return configureAST(new ModifierNode(ctx.m.getType(), ctx.getText()), ctx);
+        if (ctx.m != null) {
+            return configureAST(new ModifierNode(ctx.m.getType(), ctx.m.getText()), ctx);
         }
 
         throw createParsingFailedException("Unsupported variable modifier", ctx);
@@ -6283,8 +6373,9 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<ModifierNode> visitVariableModifiersOpt(final VariableModifiersOptContext ctx) {
-        if (asBoolean(ctx.variableModifiers())) {
-            return this.visitVariableModifiers(ctx.variableModifiers());
+        VariableModifiersContext variableModifiers = ctx.variableModifiers();
+        if (variableModifiers != null) {
+            return this.visitVariableModifiers(variableModifiers);
         }
 
         return Collections.emptyList();
@@ -6295,9 +6386,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<ModifierNode> visitVariableModifiers(final VariableModifiersContext ctx) {
-        return ctx.variableModifier().stream()
-                .map(this::visitVariableModifier)
-                .collect(Collectors.toList());
+        return mapToList(ctx.variableModifier(), this::visitVariableModifier);
     }
 
     // type { ------------------------------------------------------------------
@@ -6618,11 +6707,12 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public BlockStatement visitBlockStatementsOpt(final BlockStatementsOptContext ctx) {
-        if (asBoolean(ctx.blockStatements())) {
-            return configureAST(this.visitBlockStatements(ctx.blockStatements()), ctx);
+        BlockStatementsContext blockStatements = ctx.blockStatements();
+        if (blockStatements != null) {
+            return configureAST(this.visitBlockStatements(blockStatements), ctx);
         }
 
-        return configureAST(this.createBlockStatement(), ctx);
+        return configureAST(new BlockStatement(), ctx);
     }
 
     /**
@@ -6631,13 +6721,20 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public BlockStatement visitBlockStatements(final BlockStatementsContext ctx) {
-        return configureAST(
-                this.createBlockStatement(
-                        ctx.blockStatement().stream()
-                                .map(this::visitBlockStatement)
-                                .filter(Objects::nonNull)
-                                .collect(Collectors.toList())),
-                ctx);
+        List<? extends BlockStatementContext> blockStatements = ctx.blockStatement();
+        BlockStatement bs = new BlockStatement();
+        if (blockStatements.size() == 1) {
+            Statement statement = this.visitBlockStatement(blockStatements.get(0));
+            if (statement != null) {
+                appendStatementToBlockStatement(bs, statement);
+            }
+        } else {
+            blockStatements.stream()
+                    .map(this::visitBlockStatement)
+                    .filter(Objects::nonNull)
+                    .forEach(statement -> appendStatementToBlockStatement(bs, statement));
+        }
+        return configureAST(bs, ctx);
     }
 
     /**
@@ -6670,13 +6767,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<AnnotationNode> visitAnnotationsOpt(final AnnotationsOptContext ctx) {
-        if (!asBoolean(ctx.annotation())) {
-            return Collections.emptyList();
-        }
-
-        return ctx.annotation().stream()
-                .map(this::visitAnnotation)
-                .collect(Collectors.toList());
+        return mapToList(ctx.annotation(), this::visitAnnotation);
     }
 
     /**
@@ -6687,7 +6778,8 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public AnnotationNode visitAnnotation(final AnnotationContext ctx) {
-        String annotationName = this.visitAnnotationName(ctx.annotationName());
+        AnnotationNameContext annotationNameCtx = ctx.annotationName();
+        String annotationName = this.visitAnnotationName(annotationNameCtx);
         AnnotationNode annotationNode = new AnnotationNode(makeClassNode(annotationName));
         List<Tuple2<String, Expression>> annotationElementValues = this.visitElementValues(ctx.elementValues());
 
@@ -6698,7 +6790,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
             }
             annotationNode.addMember(e.getV1(), v2);
         });
-        configureAST(annotationNode.getClassNode(), ctx.annotationName());
+        configureAST(annotationNode.getClassNode(), annotationNameCtx);
         return configureAST(annotationNode, ctx);
     }
 
@@ -6709,19 +6801,23 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public List<Tuple2<String, Expression>> visitElementValues(final ElementValuesContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return Collections.emptyList();
         }
 
-        List<Tuple2<String, Expression>> annotationElementValues = new LinkedList<>();
-
-        if (asBoolean(ctx.elementValuePairs())) {
-            this.visitElementValuePairs(ctx.elementValuePairs()).forEach((key, value) -> annotationElementValues.add(tuple(key, value)));
-        } else if (asBoolean(ctx.elementValue())) {
-            annotationElementValues.add(tuple(VALUE_STR, this.visitElementValue(ctx.elementValue())));
+        ElementValuePairsContext pairs = ctx.elementValuePairs();
+        if (pairs != null) {
+            Map<String, Expression> map = this.visitElementValuePairs(pairs);
+            List<Tuple2<String, Expression>> annotationElementValues = new ArrayList<>(map.size());
+            map.forEach((key, value) -> annotationElementValues.add(tuple(key, value)));
+            return annotationElementValues;
+        }
+        ElementValueContext elementValue = ctx.elementValue();
+        if (elementValue != null) {
+            return Collections.singletonList(tuple(VALUE_STR, this.visitElementValue(elementValue)));
         }
 
-        return annotationElementValues;
+        return Collections.emptyList();
     }
 
     /**
@@ -6767,16 +6863,19 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public Expression visitElementValue(final ElementValueContext ctx) {
-        if (asBoolean(ctx.expression())) {
-            return configureAST((Expression) this.visit(ctx.expression()), ctx);
+        ExpressionContext expression = ctx.expression();
+        if (expression != null) {
+            return configureAST((Expression) this.visit(expression), ctx);
         }
 
-        if (asBoolean(ctx.annotation())) {
-            return configureAST(new AnnotationConstantExpression(this.visitAnnotation(ctx.annotation())), ctx);
+        AnnotationContext annotation = ctx.annotation();
+        if (annotation != null) {
+            return configureAST(new AnnotationConstantExpression(this.visitAnnotation(annotation)), ctx);
         }
 
-        if (asBoolean(ctx.elementValueArrayInitializer())) {
-            return configureAST(this.visitElementValueArrayInitializer(ctx.elementValueArrayInitializer()), ctx);
+        ElementValueArrayInitializerContext arrayInit = ctx.elementValueArrayInitializer();
+        if (arrayInit != null) {
+            return configureAST(this.visitElementValueArrayInitializer(arrayInit), ctx);
         }
 
         throw createParsingFailedException("Unsupported element value: " + ctx.getText(), ctx);
@@ -6811,9 +6910,17 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public String visitQualifiedName(final QualifiedNameContext ctx) {
-        return ctx.qualifiedNameElement().stream()
-                .map(ParseTree::getText)
-                .collect(Collectors.joining(DOT_STR));
+        return joinQualifiedNameElements(ctx.qualifiedNameElement());
+    }
+
+    private static String joinQualifiedNameElements(final List<? extends QualifiedNameElementContext> elements) {
+        return switch (elements.size()) {
+            case 1 -> elements.get(0).getText();
+            case 2 -> elements.get(0).getText() + DOT_STR + elements.get(1).getText();
+            default -> elements.stream()
+                    .map(ParseTree::getText)
+                    .collect(Collectors.joining(DOT_STR));
+        };
     }
 
     /**
@@ -6835,11 +6942,15 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      */
     @Override
     public ClassNode[] visitQualifiedClassNameList(final QualifiedClassNameListContext ctx) {
-        if (!asBoolean(ctx)) {
+        if (ctx == null) {
             return ClassNode.EMPTY_ARRAY;
         }
 
-        return ctx.annotatedQualifiedClassName().stream()
+        List<? extends AnnotatedQualifiedClassNameContext> names = ctx.annotatedQualifiedClassName();
+        if (names.isEmpty()) {
+            return ClassNode.EMPTY_ARRAY;
+        }
+        return names.stream()
                 .map(this::visitAnnotatedQualifiedClassName)
                 .toArray(ClassNode[]::new);
     }
@@ -6984,30 +7095,51 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
                                 )
                         );
         // kept by the builder, not on the parameter: a parse context's parent chain is the whole CST
+        if (parameterModifierManagers == null) {
+            parameterModifierManagers = new IdentityHashMap<>(8);
+            parameterContexts = new IdentityHashMap<>(8);
+        }
         parameterModifierManagers.put(parameter, modifierManager);
         parameterContexts.put(parameter, ctx);
 
-        if (asBoolean(expressionContext)) {
+        if (expressionContext != null) {
             parameter.setInitialExpression((Expression) this.visit(expressionContext));
         }
 
         return parameter;
     }
 
+    private static <T, R> List<R> mapToList(final List<? extends T> items, final Function<? super T, ? extends R> mapper) {
+        if (items.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (items.size() == 1) {
+            List<R> result = new ArrayList<>(1);
+            result.add(mapper.apply(items.get(0)));
+            return result;
+        }
+        return items.stream()
+                .map(mapper)
+                .collect(Collectors.toList());
+    }
+
     private Expression createPathExpression(final Expression primaryExpr, final List<? extends PathElementContext> pathElementContextList) {
-        return (Expression) pathElementContextList.stream()
-                .map(e -> (Object) e)
-                .reduce(primaryExpr,
-                        (r, e) -> {
-                            PathElementContext pathElementContext = (PathElementContext) e;
-                            pathElementContext.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR, r);
-                            Expression expression = this.visitPathElement(pathElementContext);
-                            if (isTrue((Expression) r, PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN)) {
-                                expression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN, Boolean.TRUE);
-                            }
-                            return expression;
-                        }
-                );
+        return switch (pathElementContextList.size()) {
+            case 1 -> this.applyPathElement(primaryExpr, pathElementContextList.get(0));
+            case 2 -> this.applyPathElement(
+                    this.applyPathElement(primaryExpr, pathElementContextList.get(0)),
+                    pathElementContextList.get(1));
+            default -> pathElementContextList.stream()
+                    .reduce(primaryExpr, this::applyPathElement, (l, r) -> r);
+        };
+    }
+
+    private Expression applyPathElement(final Expression baseExpr, final PathElementContext pathElementContext) {
+        Expression expression = this.visitPathElement(pathElementContext, baseExpr);
+        if (isTrue(baseExpr, PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN)) {
+            expression.putNodeMetaData(PATH_EXPRESSION_BASE_EXPR_SAFE_CHAIN, Boolean.TRUE);
+        }
+        return expression;
     }
 
     private GenericsType createGenericsType(final ClassNode classNode) {
@@ -7047,11 +7179,7 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     }
 
     BlockStatement createBlockStatement(final Statement... statements) {
-        return this.createBlockStatement(Arrays.asList(statements));
-    }
-
-    private BlockStatement createBlockStatement(final List<Statement> statementList) {
-        return this.appendStatementsToBlockStatement(new BlockStatement(), statementList);
+        return this.appendStatementsToBlockStatement(new BlockStatement(), statements);
     }
 
     /**
@@ -7060,22 +7188,18 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
      * statement is added as itself.
      */
     public BlockStatement appendStatementsToBlockStatement(final BlockStatement bs, final Statement... statements) {
-        return this.appendStatementsToBlockStatement(bs, Arrays.asList(statements));
+        for (Statement statement : statements) {
+            appendStatementToBlockStatement(bs, statement);
+        }
+        return bs;
     }
 
-    private BlockStatement appendStatementsToBlockStatement(final BlockStatement bs, final List<Statement> statementList) {
-        return (BlockStatement) statementList.stream()
-                .reduce(bs, (r, e) -> {
-                    BlockStatement blockStatement = (BlockStatement) r;
-
-                    if (e instanceof DeclarationListStatement) {
-                        ((DeclarationListStatement) e).getDeclarationStatements().forEach(blockStatement::addStatement);
-                    } else {
-                        blockStatement.addStatement(e);
-                    }
-
-                    return blockStatement;
-                });
+    private static void appendStatementToBlockStatement(final BlockStatement bs, final Statement statement) {
+        if (statement instanceof DeclarationListStatement dls) {
+            dls.getDeclarationStatements().forEach(bs::addStatement);
+        } else {
+            bs.addStatement(statement);
+        }
     }
 
     private boolean isAnnotationDeclaration(final ClassNode classNode) {
@@ -7158,19 +7282,91 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     }
 
     private org.codehaus.groovy.syntax.Token createGroovyToken(final Token token, final int cardinality) {
-        String tokenText = token.getText();
         int tokenType = token.getType();
-        String text = 1 == cardinality ? tokenText : StringGroovyMethods.multiply(tokenText, cardinality);
+        if (1 == cardinality) {
+            String text = token.getText();
+            return new org.codehaus.groovy.syntax.Token(
+                    groovyTokenType(tokenType, text),
+                    text,
+                    token.getLine(),
+                    token.getCharPositionInLine() + 1
+            );
+        }
+        String text;
+        int groovyType;
+        if (LT == tokenType && 2 == cardinality) {
+            text = "<<";
+            groovyType = Types.LEFT_SHIFT;
+        } else if (GT == tokenType && 2 == cardinality) {
+            text = ">>";
+            groovyType = Types.RIGHT_SHIFT;
+        } else if (GT == tokenType && 3 == cardinality) {
+            text = ">>>";
+            groovyType = Types.RIGHT_SHIFT_UNSIGNED;
+        } else {
+            text = cardinality > 0 ? token.getText().repeat(cardinality) : "";
+            groovyType = Types.lookup(text, Types.ANY);
+        }
         return new org.codehaus.groovy.syntax.Token(
-                RANGE_EXCLUSIVE_FULL == tokenType || RANGE_EXCLUSIVE_LEFT == tokenType || RANGE_EXCLUSIVE_RIGHT == tokenType || RANGE_INCLUSIVE == tokenType
-                        ? Types.RANGE_OPERATOR
-                        : SAFE_INDEX == tokenType
-                        ? Types.LEFT_SQUARE_BRACKET
-                        : Types.lookup(text, Types.ANY),
+                groovyType,
                 text,
                 token.getLine(),
                 token.getCharPositionInLine() + 1
         );
+    }
+
+    static int groovyTokenType(final int tokenType, final String text) {
+        return switch (tokenType) {
+            case RANGE_EXCLUSIVE_FULL, RANGE_EXCLUSIVE_LEFT, RANGE_EXCLUSIVE_RIGHT, RANGE_INCLUSIVE -> Types.RANGE_OPERATOR;
+            case SAFE_INDEX, LBRACK -> Types.LEFT_SQUARE_BRACKET;
+            case ASSIGN -> Types.EQUAL;
+            case ADD -> Types.PLUS;
+            case SUB -> Types.MINUS;
+            case MUL -> Types.MULTIPLY;
+            case DIV -> Types.DIVIDE;
+            case MOD -> Types.REMAINDER;
+            case POWER -> Types.POWER;
+            case EQUAL -> Types.COMPARE_EQUAL;
+            case NOTEQUAL -> Types.COMPARE_NOT_EQUAL;
+            case IDENTICAL -> Types.COMPARE_IDENTICAL;
+            case NOT_IDENTICAL -> Types.COMPARE_NOT_IDENTICAL;
+            case LT -> Types.COMPARE_LESS_THAN;
+            case LE -> Types.COMPARE_LESS_THAN_EQUAL;
+            case GT -> Types.COMPARE_GREATER_THAN;
+            case GE -> Types.COMPARE_GREATER_THAN_EQUAL;
+            case SPACESHIP -> Types.COMPARE_TO;
+            case IN -> Types.KEYWORD_IN;
+            case NOT_IN -> Types.COMPARE_NOT_IN;
+            case INSTANCEOF -> Types.KEYWORD_INSTANCEOF;
+            case NOT_INSTANCEOF -> Types.COMPARE_NOT_INSTANCEOF;
+            case AND -> Types.LOGICAL_AND;
+            case OR -> Types.LOGICAL_OR;
+            case IMPLIES -> Types.IMPLIES;
+            case BITAND -> Types.BITWISE_AND;
+            case BITOR -> Types.PIPE;
+            case XOR -> Types.BITWISE_XOR;
+            case INC -> Types.PLUS_PLUS;
+            case DEC -> Types.MINUS_MINUS;
+            case NOT -> Types.NOT;
+            case BITNOT -> Types.REGEX_PATTERN;
+            case REGEX_FIND -> Types.FIND_REGEX;
+            case REGEX_MATCH -> Types.MATCH_REGEX;
+            case ADD_ASSIGN -> Types.PLUS_EQUAL;
+            case SUB_ASSIGN -> Types.MINUS_EQUAL;
+            case MUL_ASSIGN -> Types.MULTIPLY_EQUAL;
+            case DIV_ASSIGN -> Types.DIVIDE_EQUAL;
+            case MOD_ASSIGN -> Types.REMAINDER_EQUAL;
+            case POWER_ASSIGN -> Types.POWER_EQUAL;
+            case AND_ASSIGN -> Types.BITWISE_AND_EQUAL;
+            case OR_ASSIGN -> Types.BITWISE_OR_EQUAL;
+            case XOR_ASSIGN -> Types.BITWISE_XOR_EQUAL;
+            case LSHIFT_ASSIGN -> Types.LEFT_SHIFT_EQUAL;
+            case RSHIFT_ASSIGN -> Types.RIGHT_SHIFT_EQUAL;
+            case URSHIFT_ASSIGN -> Types.RIGHT_SHIFT_UNSIGNED_EQUAL;
+            case ELVIS_ASSIGN -> Types.ELVIS_EQUAL;
+            case NULL_COALESCE_ASSIGN -> Types.NULL_COALESCE_EQUAL;
+            default -> Types.lookup(text, Types.ANY);
+        };
     }
 
     private String getOriginalText(final ParserRuleContext context) {
@@ -7296,16 +7492,16 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         public List<ExpressionStatement> getDeclarationStatements() {
             List<String> declarationListStatementLabels = this.getStatementLabels();
 
-            this.declarationStatements.forEach(e -> {
-                if (null != declarationListStatementLabels) {
+            if (null != declarationListStatementLabels) {
+                this.declarationStatements.forEach(e -> {
                     // clear existing statement labels before setting labels
                     if (null != e.getStatementLabels()) {
                         e.getStatementLabels().clear();
                     }
 
                     declarationListStatementLabels.forEach(e::addStatementLabel);
-                }
-            });
+                });
+            }
 
             return this.declarationStatements;
         }
@@ -7334,13 +7530,13 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     private final boolean moduleDescriptor;
 
     private final List<ClassNode> classNodeList = new ArrayList<>();
-    private final Deque<ClassNode> classNodeStack = new ArrayDeque<>();
-    private final Deque<List<InnerClassNode>> anonymousInnerClassesDefinedInMethodStack = new ArrayDeque<>();
-    private final Deque<GroovyParserRuleContext> switchExpressionRuleContextStack = new ArrayDeque<>();
-    private final Map<Parameter, GroovyParserRuleContext> parameterContexts = new IdentityHashMap<>();
-    private final Map<Parameter, ModifierManager> parameterModifierManagers = new IdentityHashMap<>();
+    private final Deque<ClassNode> classNodeStack = new ArrayDeque<>(4);
+    private final Deque<List<InnerClassNode>> anonymousInnerClassesDefinedInMethodStack = new ArrayDeque<>(4);
+    private final Deque<GroovyParserRuleContext> switchExpressionRuleContextStack = new ArrayDeque<>(4);
+    private Map<Parameter, GroovyParserRuleContext> parameterContexts;
+    private Map<Parameter, ModifierManager> parameterModifierManagers;
     /** one entry per enclosing closure/lambda: TRUE if it is the closure of an {@code async} expression */
-    private final Deque<Boolean> asyncClosureStack = new ArrayDeque<>();
+    private final Deque<Boolean> asyncClosureStack = new ArrayDeque<>(4);
     /** set just before visiting the closure/lambda of an {@code async} expression; consumed by the closure/lambda visit */
     private boolean nextClosureIsAsync;
 
@@ -7365,21 +7561,11 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     private static final String SUPER_STR = "super";
     private static final String VOID_STR = "void";
     private static final String SLASH_STR = "/";
-    private static final String SLASH_DOLLAR_STR = "/$";
     private static final String TDQ_STR = "\"\"\"";
     private static final String TSQ_STR = "'''";
     private static final String SQ_STR = "'";
     private static final String DQ_STR = "\"";
     private static final String DOLLAR_SLASH_STR = "$/";
-
-    private static final Map<String, String> QUOTATION_MAP = Maps.of(
-            DQ_STR, DQ_STR,
-            SQ_STR, SQ_STR,
-            TDQ_STR, TDQ_STR,
-            TSQ_STR, TSQ_STR,
-            SLASH_STR, SLASH_STR,
-            DOLLAR_SLASH_STR, SLASH_DOLLAR_STR
-    );
 
     // GROOVY-10355: a binary expression rebuilt from a "(name) +/- x" cast mis-parse; parents
     // re-associate it so the textual left-to-right grouping is preserved

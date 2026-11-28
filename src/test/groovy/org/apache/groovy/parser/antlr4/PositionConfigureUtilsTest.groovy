@@ -74,6 +74,66 @@ final class PositionConfigureUtilsTest {
     }
 
     @Test
+    void endPositionCountsSupplementarySurrogatePairsAsSingleCodePoints() {
+        // single-line: "a😀b" is 4 UTF-16 chars but 3 code points
+        def (line1, col1) = PositionConfigureUtils.endPosition(token('a\uD83D\uDE00b', 1, 2))
+        assert line1 == 1
+        assert col1 == 6
+
+        // multiline: surrogate pair before and after the last newline
+        def (line2, col2) = PositionConfigureUtils.endPosition(token('\uD83D\uDE00\nb\uD83D\uDE00c', 3, 5))
+        assert line2 == 4
+        assert col2 == 4
+
+        // lone high surrogate at end and before newline counts as 1 code unit each
+        def (line3, col3) = PositionConfigureUtils.endPosition(token('a\uD83D', 2, 0))
+        assert line3 == 2
+        assert col3 == 3
+
+        def (line4, col4) = PositionConfigureUtils.endPosition(token('\uD83D\n\uD83Dx', 2, 0))
+        assert line4 == 3
+        assert col4 == 3
+
+        def node = new ASTNode()
+        PositionConfigureUtils.configureEndPosition(node, token('\uD83D\uDE00\nb\uD83D\uDE00c', 3, 5))
+        assert node.lastLineNumber == 4
+        assert node.lastColumnNumber == 4
+    }
+
+    @Test
+    void endPositionTreatsBareCrAsLineTerminatorAndCrLfAsSingleBreak() {
+        // standalone \r (not followed by \n) advances line by 1
+        def (l1, c1) = PositionConfigureUtils.endPosition(token('a\rb', 5, 2))
+        assert l1 == 6
+        assert c1 == 2
+
+        // trailing standalone \r at end of token
+        def (l2, c2) = PositionConfigureUtils.endPosition(token('a\r', 5, 2))
+        assert l2 == 6
+        assert c2 == 1
+
+        // \r\n is a single line terminator
+        def (l3, c3) = PositionConfigureUtils.endPosition(token('a\r\nb', 5, 2))
+        assert l3 == 6
+        assert c3 == 2
+
+        // trailing \r\n at end of token
+        def (l4, c4) = PositionConfigureUtils.endPosition(token('a\r\n', 5, 2))
+        assert l4 == 6
+        assert c4 == 1
+
+        // consecutive bare \r followed by \r\n and supplementary code points
+        def (l5, c5) = PositionConfigureUtils.endPosition(token('a\r\r\nb\uD83D\uDE00c', 2, 0))
+        assert l5 == 4
+        assert c5 == 4
+
+        // bare \r followed by supplementary code point
+        def (l6, c6) = PositionConfigureUtils.endPosition(token('\uD83D\uDE00\rb\uD83D\uDE00c', 3, 5))
+        assert l6 == 4
+        assert c6 == 4
+    }
+
+    @Test
     void configureASTWithNullTokenTextUsesStartColumn() {
         CommonToken token = new CommonToken(Token.EOF)
         token.setLine(3)

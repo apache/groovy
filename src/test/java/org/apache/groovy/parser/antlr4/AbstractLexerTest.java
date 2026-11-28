@@ -766,6 +766,110 @@ final class AbstractLexerTest {
         assertFalse(tokens.stream().anyMatch(t -> t.getType() == DIV), texts(tokens).toString());
     }
 
+    @Test
+    void deepDelimiterNestingSpillsAndResizesParenOverflowBits() {
+        // Depth 64 spills into parenOverflowBits (initial 4 words = 256 overflow bits);
+        // depth 330 forces Arrays.copyOf growth across multiple overflow words.
+        int depth = 330;
+        StringBuilder parenSrc = new StringBuilder();
+        parenSrc.append("(".repeat(depth));
+        parenSrc.append("a\nb");
+        parenSrc.append(")".repeat(depth));
+        List<Token> parenTokens = defaultChannel(parenSrc.toString());
+        assertTrue(parenTokens.stream().noneMatch(t -> t.getType() == NL),
+                "newlines inside deeply nested () must be hidden: " + texts(parenTokens));
+
+        // Same depth ending with a brace block: newlines inside {...} remain on DEFAULT_CHANNEL
+        StringBuilder braceSrc = new StringBuilder();
+        braceSrc.append("(".repeat(depth));
+        braceSrc.append("{\na\n}");
+        braceSrc.append(")".repeat(depth));
+        List<Token> braceTokens = defaultChannel(braceSrc.toString());
+        assertTrue(braceTokens.stream().anyMatch(t -> t.getType() == NL),
+                "newlines inside {...} nested beyond 64 delimiters must remain visible");
+
+        // try (...) does not hide newlines; reset() clears deep nesting state
+        List<Token> tryTokens = defaultChannel("try (def r = a\ndef s = b) {}");
+        assertTrue(tryTokens.stream().anyMatch(t -> t.getType() == NL),
+                "newlines inside try (...) must remain visible");
+
+        GroovyLangLexer reusable = lexer("(".repeat(70) + "x");
+        drain(reusable);
+        reusable.setInputStream(CharStreams.fromString("a\nb"));
+        List<Token> afterReset = defaultChannel(reusable);
+        assertTrue(afterReset.stream().anyMatch(t -> t.getType() == NL),
+                "reset() must clear parenDepth/parenBits");
+    }
+
+    @Test
+    void tripleQuotedStringsAndGStringsPreserveAllTrailingQuoteCounts() {
+        for (String lit : List.of(
+                "\"\"\"\"\"\"",
+                "\"\"\"a\"b\"\"c\"\"\"",
+                "\"\"\"a\"\"\"\"",
+                "\"\"\"a\"\"\"\"\"",
+                "'''a'b''c'''",
+                "'''a''''",
+                "'''a'''''")) {
+            List<Token> tokens = defaultChannel(lit);
+            assertEquals(1, tokens.size(), lit);
+            assertEquals(StringLiteral, tokens.get(0).getType(), lit);
+            assertEquals(lit, tokens.get(0).getText());
+        }
+
+        // Triple-double-quoted GString with interior quotes, trailing 4/5 quotes, and nested interpolation
+        List<Token> tdqGString = defaultChannel("\"\"\"a\"b\"\"$x\"c\"\"${\"inner $y\"}\"\"\"\"\"");
+        assertEquals(GStringBegin, tdqGString.get(0).getType());
+        assertEquals(GStringEnd, tdqGString.get(tdqGString.size() - 1).getType());
+
+        // Slashy GString starting directly with $identifier and after body text
+        List<Token> slashyGString = defaultChannel("/$x/ + /ab$y/");
+        assertEquals(GStringBegin, slashyGString.get(0).getType());
+        assertTrue(slashyGString.stream().anyMatch(t -> t.getType() == GStringEnd));
+    }
+
+    @Test
+    void gstringIdentifiersAcceptNonAsciiAndSupplementaryLetters() {
+        List<Token> bmp = defaultChannel("\"$αβ\"");
+        assertTrue(bmp.stream().anyMatch(t -> t.getType() == Identifier && "αβ".equals(t.getText())), texts(bmp).toString());
+
+        List<Token> supp = defaultChannel("\"$\uD801\uDC28\uD801\uDC29\"");
+        assertTrue(supp.stream().anyMatch(t -> t.getType() == Identifier && "\uD801\uDC28\uD801\uDC29".equals(t.getText())), texts(supp).toString());
+    }
+
+    @Test
+    void gstringDollarAtEofThrowsDedicatedSyntaxError() {
+        GroovyLangLexer lex = lexer("\"hello$");
+        GroovySyntaxError err = assertThrows(GroovySyntaxError.class, () -> drain(lex));
+        assertEquals("Illegal string body character after dollar sign", err.getMessage());
+    }
+
+    @Test
+    void notInAndNotInstanceofRespectDelimiterRules() {
+        List<Token> notIn = defaultChannel("a !in [1, 2] && a !in (b) && a !in {1} && !internal");
+        assertEquals(3, notIn.stream().filter(t -> t.getType() == GroovyLexer.NOT_IN).count());
+        assertTrue(notIn.stream().anyMatch(t -> t.getType() == Identifier && "internal".equals(t.getText())));
+
+        List<Token> notInstanceof = defaultChannel("a !instanceof String && !instanceofX");
+        assertEquals(1, notInstanceof.stream().filter(t -> t.getType() == GroovyLexer.NOT_INSTANCEOF).count());
+        assertTrue(notInstanceof.stream().anyMatch(t -> t.getType() == Identifier && "instanceofX".equals(t.getText())));
+    }
+
+    @Test
+    void baseGroovyLexerConstructorPopModeAndBoundsGuards() throws Exception {
+        GroovyLexer direct = new GroovyLexer(CharStreams.fromString("a + 1"), true);
+        assertEquals(Identifier, direct.nextToken().getType());
+        assertEquals(Integer.MIN_VALUE, direct.popMode());
+        direct.rollbackOneChar();
+
+        for (String name : List.of("isDivisionOperand", "isStatementIntroducer", "isMemberSelector")) {
+            Method m = GroovyLexer.class.getDeclaredMethod(name, int.class);
+            m.setAccessible(true);
+            assertFalse((Boolean) m.invoke(null, -1), name + "(-1)");
+            assertFalse((Boolean) m.invoke(null, 9999), name + "(9999)");
+        }
+    }
+
     private static void assertNoSlashy(final String src) {
         List<Token> tokens = defaultChannel(src);
         assertTrue(tokens.stream().anyMatch(t -> t.getType() == DIV), texts(tokens).toString());

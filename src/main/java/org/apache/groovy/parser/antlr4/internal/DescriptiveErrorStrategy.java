@@ -137,4 +137,16 @@ public class DescriptiveErrorStrategy extends AbstractFriendlyErrorStrategy {
     public void sync(final Parser recognizer) {
         // intentionally empty
     }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * {@link #sync(Parser)} is an intentional no-op, so generated parser code can
+     * bypass virtual sync dispatch on the hot path (matching {@link BailErrorStrategy}).
+     * </p>
+     */
+    @Override
+    public boolean isSyncRequired() {
+        return false;
+    }
 }
