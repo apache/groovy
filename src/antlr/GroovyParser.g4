@@ -42,11 +42,21 @@ options {
 @header {
     import java.util.Map;
     import org.codehaus.groovy.ast.NodeMetaDataHandler;
+    import org.codehaus.groovy.util.ListHashMap;
 }
 
 @members {
     private int inSwitchExpressionLevel = 0;
     private int inAsyncClosureLevel = 0;
+    /**
+     * Nesting depth of constructs where a top-level {@code :} terminates the enclosed
+     * expression ({@code assert}, {@code case}, and the then-branch of {@code ?:}).
+     * While positive, the named-argument SLL gate in {@code firstArgumentListElement} /
+     * {@code argumentListElement} is disabled so an outer {@code :} is never mistaken for
+     * a named argument label; error recovery leaving this positive degrades safely to
+     * unpruned parsing.
+     */
+    private int colonSensitiveLevel = 0;
 
     public static class GroovyParserRuleContext extends ParserRuleContext implements NodeMetaDataHandler {
         private Map metaDataMap = null;
@@ -66,6 +76,29 @@ options {
         public void setMetaDataMap(Map<?, ?> metaDataMap) {
             this.metaDataMap = metaDataMap;
         }
+
+        @Override
+        public Map<?, ?> newMetaDataMap() {
+            return new ListHashMap<>();
+        }
+    }
+
+    /**
+     * Package-private constructor allowing subclasses (such as {@link GroovyLangParser})
+     * to supply the shared managed {@link ATN} directly without allocating a throwaway
+     * {@link ParserATNSimulator}.
+     */
+    GroovyParser(TokenStream input, ATN atn) {
+        super(input);
+        _interp = new ParserATNSimulator(this, atn);
+    }
+
+    @Override
+    public void reset() {
+        super.reset();
+        this.inSwitchExpressionLevel = 0;
+        this.inAsyncClosureLevel = 0;
+        this.colonSensitiveLevel = 0;
     }
 
     @Override
@@ -132,11 +165,21 @@ options {
 // of the compilation unit (for example, "import long" must stay
 // Unexpected input: 'long', not 'import long').
 compilationUnit
+@init {
+    inSwitchExpressionLevel = 0;
+    inAsyncClosureLevel = 0;
+    colonSensitiveLevel = 0;
+}
     :   NL* (packageDeclaration sep?)? scriptStatements? EOF
     ;
 
 // starting point for a JPMS module descriptor (module-info.groovy / module-info.java)
 moduleCompilationUnit
+@init {
+    inSwitchExpressionLevel = 0;
+    inAsyncClosureLevel = 0;
+    colonSensitiveLevel = 0;
+}
     :   NL* modularCompilationUnit EOF
     ;
 
@@ -325,7 +368,6 @@ classDeclaration
 locals[ int t ]
     :   (   CLASS        { $t = 0; }
         |   INTERFACE    { $t = 1; }
-        |   ENUM         { $t = 2; }
         |   AT INTERFACE { $t = 3; }
         |   TRAIT        { $t = 4; }
         |   RECORD       { $t = 5; }
@@ -337,21 +379,38 @@ locals[ int t ]
         (NL* IMPLEMENTS NL* is=typeList)?
         (NL* PERMITS NL* ps=typeList)?
         NL* classBody[$t]
+    |   ENUM { $t = 2; }
+        identifier
+        (NL* typeParameters)?
+        (NL* formalParameters)?
+        (NL* EXTENDS NL* scs=typeList)?
+        (NL* IMPLEMENTS NL* is=typeList)?
+        (NL* PERMITS NL* ps=typeList)?
+        NL* enumClassBody
     ;
 
 classBody[int t]
     :   LBRACE NL*
+        (classBodyDeclaration[$t] (sep classBodyDeclaration[$t])* )?
+        sep? RBRACE
+    ;
+
+// Split from classBody so non-enum declarations never pay predicate-gated enumConstant lookahead;
+// baseContext = classBody keeps ClassBodyContext and AstBuilder binary/visitor compatible.
+enumClassBody
+options { baseContext = classBody; }
+@init { _localctx.t = 2; }
+    :   LBRACE NL*
         (
-            { $t == 2 }?
             enumConstants (
                 (NL* COMMA)?
             |
                 // GROOVY-7773, GROOVY-9306:
                 ((NL* COMMA)? NL* SEMI)? NL*
-                classBodyDeclaration[$t] (sep classBodyDeclaration[$t])*
+                classBodyDeclaration[2] (sep classBodyDeclaration[2])*
             )
         |
-            (classBodyDeclaration[$t] (sep classBodyDeclaration[$t])* )?
+            (classBodyDeclaration[2] (sep classBodyDeclaration[2])* )?
         )
         sep? RBRACE
     ;
@@ -717,7 +776,7 @@ conditionalStatement
     ;
 
 ifElseStatement
-    :   IF expressionInPar NL* tb=statement ((NL* | sep) ELSE NL* fb=statement)?
+    :   IF expressionInPar NL* tb=statement (sep? ELSE NL* fb=statement)?
     ;
 
 switchStatement
@@ -752,7 +811,7 @@ tryCatchStatement
     ;
 
 assertStatement
-    :   ASSERT ce=expression (NL* (COLON | COMMA) NL* me=expression)?
+    :   ASSERT { colonSensitiveLevel++; } ce=expression { colonSensitiveLevel--; } (NL* (COLON | COMMA) NL* me=expression)?
     ;
 
 statement
@@ -812,12 +871,12 @@ resource
 switchBlockStatementGroup
     :   switchLabel (NL* switchLabel)* NL*
         (   blockStatements
-        |   { _input.LT(1).getType() == RBRACE }?
+        |   { _input.LA(1) == RBRACE }?
         )
     ;
 
 switchLabel
-    :   CASE expression COLON
+    :   CASE { colonSensitiveLevel++; } expression { colonSensitiveLevel--; } COLON
     |   DEFAULT COLON
     ;
 
@@ -912,7 +971,7 @@ switchBlockStatementExpressionGroup
     ;
 
 switchExpressionLabel
-    :   (   CASE (casePattern | expressionList[true])
+    :   (   CASE { colonSensitiveLevel++; } (casePattern | expressionList[true]) { colonSensitiveLevel--; }
         |   DEFAULT
         ) ac=(ARROW | COLON)
     ;
@@ -943,7 +1002,7 @@ recordPatternComponent
     :   recordPattern
     |   (DEF | VAR) identifier
     |   typePattern
-    |   { "_".equals(_input.LT(1).getText()) }? identifier
+    |   { _input.LA(1) == Identifier && "_".equals(_input.LT(1).getText()) }? identifier
     ;
 
 // a `[...]` label parses as a list pattern whenever its elements fit; whether it
@@ -993,7 +1052,7 @@ mapPatternEntry
     ;
 
 caseGuard
-    :   { "when".equals(_input.LT(1).getText()) }? identifier NL* expression
+    :   { _input.LA(1) == Identifier && "when".equals(_input.LT(1).getText()) }? identifier NL* expression
     ;
 
 expression
@@ -1082,7 +1141,7 @@ expression
 
     // conditional test (level 14)
     |   <assoc=right> con=expression NL*
-        (   QUESTION NL* tb=expression NL* COLON NL*
+        (   QUESTION NL* { colonSensitiveLevel++; } tb=expression { colonSensitiveLevel--; } NL* COLON NL*
         |   ELVIS NL*
         |   NULL_COALESCE NL*   // null-coalescing:  x ?? y  ===  x != null ? x : y (x evaluated once)
         )
@@ -1180,7 +1239,7 @@ pathExpression returns [int t]
             primary
         |
             // if 'static' followed by DOT, we can treat them as identifiers, e.g. static.unused = { -> }
-            { _input.LT(2).getType() == DOT }?
+            { _input.LA(2) == DOT }?
             STATIC
         ) (pathElement { $t = $pathElement.t; })*
     ;
@@ -1452,13 +1511,15 @@ enhancedArgumentListInPar
 
 firstArgumentListElement
 options { baseContext = enhancedArgumentListElement; }
-    :   expressionListElement[true]
+    :   { colonSensitiveLevel > 0 || !SemanticPredicates.isNamedArg(_input) }?
+        expressionListElement[true]
     |   namedArg
     ;
 
 argumentListElement
 options { baseContext = enhancedArgumentListElement; }
-    :   expressionListElement[true]
+    :   { colonSensitiveLevel > 0 || !SemanticPredicates.isNamedPropertyArg(_input) }?
+        expressionListElement[true]
     |   namedPropertyArg
     ;
 

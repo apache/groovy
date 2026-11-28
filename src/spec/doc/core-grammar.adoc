@@ -552,21 +552,21 @@ A string with **no** interpolating `$` is `StringLiteral`:
 StringLiteral ::=
       '"'  DqStringCharacter*  '"'
     | "'"  SqStringCharacter*  "'"
-    | '/'  SlashyStringCharacter+ '/'     /* R1; at least one inner char */
-    | '"""' TdqStringCharacter* '"""'
-    | "'''" TsqStringCharacter* "'''"
+    | '/'  SlashyFirstCharacter SlashyStringCharacter* '/' /* R1; excludes '/*' */
+    | '"""' TdqBody '"""' ('"' /* R3 */ | '""' /* R3 */)?
+    | "'''" TsqBody "'''" ("'" /* R3 */ | "''" /* R3 */)?
     | '$/' DollarSlashyStringCharacter+ '/$'
 
 fragment DqStringCharacter ::= ~["\r\n\\$] | EscapeSequence
 fragment SqStringCharacter ::= ~['\r\n\\]  | EscapeSequence
-fragment TdqStringCharacter ::=
-      ~["\\$]
-    | '"' /* R3 */
-    | EscapeSequence
-fragment TsqStringCharacter ::=
-      ~['\\]
-    | "'" /* R3 */
-    | EscapeSequence
+fragment TdqNonQuote ::= ~["\\$] | EscapeSequence
+fragment TdqBody ::= (TdqNonQuote | '"' TdqNonQuote | '""' TdqNonQuote)*
+fragment TsqNonQuote ::= ~['\\]  | EscapeSequence
+fragment TsqBody ::= (TsqNonQuote | "'" TsqNonQuote | "''" TsqNonQuote)*
+fragment SlashyFirstCharacter ::=
+      '\\' '/'
+    | '$'                 /* R2 fails */
+    | ~[/*$\u0000]
 fragment SlashyStringCharacter ::=
       '\\' '/'
     | '$'                 /* R2 fails */
@@ -668,12 +668,12 @@ GStringBegin ::=
     /* push DQ_GSTRING_MODE, GSTRING_TYPE_SELECTOR_MODE */
 
 TdqGStringBegin ::=
-    '"""' TdqStringCharacter* '$'
+    '"""' TdqBody ('"' '"'?)? '$'
     /* type(GStringBegin);
        push TDQ_GSTRING_MODE, GSTRING_TYPE_SELECTOR_MODE */
 
 SlashyGStringBegin ::=                 /* R1; R2 on the interpolating '$' */
-    '/' SlashyStringCharacter* '$'
+    '/' ('$' | SlashyFirstCharacter SlashyStringCharacter* '$')
     /* type(GStringBegin);
        push SLASHY_GSTRING_MODE, GSTRING_TYPE_SELECTOR_MODE */
 
@@ -683,33 +683,40 @@ DollarSlashyGStringBegin ::=           /* R2 on the interpolating '$' */
        push DOLLAR_SLASHY_GSTRING_MODE, GSTRING_TYPE_SELECTOR_MODE */
 ----
 
-Quote bodies accumulate with `-> more` (not parser tokens). Every
-body mode has a character rule:
+Quote bodies match whole segments before `$` or the closing delimiter,
+with `-> more` fallback rules (not parser tokens):
 
 [source,ebnf]
 ----
 <DQ_GSTRING_MODE>
-GStringEnd       ::= '"'               /* popMode */
-GStringPart      ::= '$'               /* push GSTRING_TYPE_SELECTOR_MODE */
-GStringCharacter ::= DqStringCharacter /* more */
+GStringEnd       ::= DqStringCharacter* '"'  /* popMode */
+GStringPart      ::= DqStringCharacter* '$'  /* push GSTRING_TYPE_SELECTOR_MODE */
+GStringCharacter ::= DqStringCharacter+      /* more */
 
 <TDQ_GSTRING_MODE>
-TdqGStringEnd       ::= '"""'          /* type(GStringEnd), popMode */
-TdqGStringPart      ::= '$'            /* type(GStringPart);
-                                          push GSTRING_TYPE_SELECTOR_MODE */
-TdqGStringCharacter ::= TdqStringCharacter /* more */
+TdqGStringEnd       ::= TdqBody '"""' ('"' /* R3 */ | '""' /* R3 */)?
+                                             /* type(GStringEnd), popMode */
+TdqGStringPart      ::= TdqBody ('"' '"'?)? '$'
+                                             /* type(GStringPart);
+                                                push GSTRING_TYPE_SELECTOR_MODE */
+TdqGStringCharacter ::= ((TdqNonQuote | '"' TdqNonQuote | '""' TdqNonQuote)+
+                        | '"' '"'?)          /* more */
 
 <SLASHY_GSTRING_MODE>
-SlashyGStringEnd       ::= '$'? '/'    /* type(GStringEnd), popMode */
-SlashyGStringPart      ::= '$'         /* R2; type(GStringPart);
-                                          push GSTRING_TYPE_SELECTOR_MODE */
-SlashyGStringCharacter ::= SlashyStringCharacter /* more */
+SlashyGStringEnd       ::= SlashyStringCharacter* '$'? '/'
+                                             /* type(GStringEnd), popMode */
+SlashyGStringPart      ::= SlashyStringCharacter* '$'
+                                             /* R2; type(GStringPart);
+                                                push GSTRING_TYPE_SELECTOR_MODE */
+SlashyGStringCharacter ::= SlashyStringCharacter+ /* more */
 
 <DOLLAR_SLASHY_GSTRING_MODE>
-DollarSlashyGStringEnd       ::= '/$'  /* type(GStringEnd), popMode */
-DollarSlashyGStringPart      ::= '$'   /* R2; type(GStringPart);
-                                          push GSTRING_TYPE_SELECTOR_MODE */
-DollarSlashyGStringCharacter ::= DollarSlashyStringCharacter /* more */
+DollarSlashyGStringEnd       ::= DollarSlashyStringCharacter* '/$'
+                                             /* type(GStringEnd), popMode */
+DollarSlashyGStringPart      ::= DollarSlashyStringCharacter* '$'
+                                             /* R2; type(GStringPart);
+                                                push GSTRING_TYPE_SELECTOR_MODE */
+DollarSlashyGStringCharacter ::= DollarSlashyStringCharacter+ /* more */
 ----
 
 Selector and path:
@@ -748,9 +755,10 @@ emits `LBRACE`, and pushes `DEFAULT_MODE`. The parser matches
 Conversion may unwrap a no-arrow single expression; that unwrap is not
 this grammar.
 
-Because `'('`, `'['`, `'{'`, and `'?['` all `pushMode(DEFAULT_MODE)`,
-an interpolation may contain nested strings and GStrings. That is mode
-nesting, not a CFG of characters.
+When nested inside a GString interpolation (`!_modeStack.isEmpty()`),
+`'('`, `'['`, `'{'`, and `'?['` push `DEFAULT_MODE` and `')'`, `']'`,
+`'}'` pop it, so an interpolation may contain nested strings and
+GStrings. That is mode nesting, not a CFG of characters.
 
 ==== Dollar vs interpolation (R2)
 
@@ -778,8 +786,8 @@ value, so `/` is division (`isSlashyForbidden`):
   `IntegerLiteral`, `FloatingPointLiteral`, `Identifier`,
   `CapitalizedIdentifier`
 * keywords that can end a value and do not introduce an expression
-  (`class`, `super`, `var`, `int`, `new`, ...). The set is
-  `REGEX_CHECK_SET` in `GroovyLexer.g4`
+  (`class`, `super`, `var`, `int`, `new`, ...). These flags live in
+  `TOKEN_FLAGS` (`FLAG_DIVISION_OPERAND`) in `GroovyLexer.g4`
 
 Keywords that introduce an expression or a statement stay *out* of
 that set, so the slashy is kept:
@@ -817,12 +825,13 @@ Each restriction cites its implementation site. They are not CFG.
 
 === Lexical
 
-**R1** (`isRegexAllowed`, `LA(1) != '*'`)::
+**R1** (`isRegexAllowed`, `SlashyFirstCharacter`)::
 `/.../` is a slashy string only if `isSlashyForbidden` is false for
 the previous default-channel token (the value set above, with the
 `return` / `in` exceptions), and the character after the opening
-`/` is not `*`. `isUnclosedSlashy` applies the same rule through
-`NL` when `/` reaches EOF.
+`/` is not `*` (enforced directly in `SlashyFirstCharacter`).
+`isUnclosedSlashy` applies the same rule through `NL` when `/` reaches
+EOF.
 
 **R2** (`isFollowedByJavaLetterInGString`)::
 In slashy and dollar-slashy *text* (including the interpolating `$` of
@@ -833,15 +842,14 @@ letter, or a non-ASCII Java identifier part (surrogate pairs included).
 Otherwise `$` is a string character. Double-quoted GString `$`
 (unescaped) always starts interpolation.
 
-**R3** (`TdqStringCharacter` / `TsqStringCharacter`)::
-An interior `"` (resp. `'`) is a character when the g4 lookahead holds:
-
-    LA(1) != Q || LA(2) != Q
-      || LA(3) == Q && (LA(4) != Q || LA(5) != Q)
-
-where `Q` is the quote. That is the four-/five-quote exception: a run
-that looks like a closer is a character plus a closer when a fourth
-quote follows. It is not merely "not the start of `"""` / `'''`".
+**R3** (trailing quotes on triple-quoted strings)::
+Interior 1- and 2-quote runs inside `TdqBody` / `TsqBody` are matched
+predicate-free by the DFA. At the closing `"""` / `'''`, one or two
+additional trailing quotes are absorbed into the literal only when they
+do not start an adjacent triple-quote closer (`LA(1) != Q || LA(2) != Q`
+for one extra quote, `LA(1) != Q` for two extra quotes, where `Q` is `"`
+or `'`). That preserves the four-/five-quote rule (e.g. `"""a""""` and
+`"""a"""""`) without evaluating a predicate on interior quotes.
 
 **R4** (`DollarSlashyStringCharacter`)::
 Ordered, predicated alternatives:
@@ -851,9 +859,10 @@ Ordered, predicated alternatives:
 * `/` as a character only if `LA(1) != '$'`;
 * `$` as a character only if R2 *fails*.
 
-**R5** (`VAL : 'val' {isValEnabled()}?`)::
-If `groovy.val.enabled` is `false` (default `true`), `val` is
-`Identifier`, not `VAL`.
+**R5** (`VAL` remapping in `emit()`)::
+If `groovy.val.enabled` is `false` (default `true`), `GroovyLexer.emit()`
+rewrites `VAL` to `Identifier` without gating the lexer DFA with a
+predicate.
 
 **R6** (`NOT_INSTANCEOF`, `NOT_IN`)::
 `!instanceof` is one token only if followed by space / tab / CR / LF.
@@ -897,10 +906,10 @@ like a command rather than a typed local. The predicate:
 
 * walks a dotted name (`foo.Bar`) and then inspects the last segment;
 * treats the construct as a local if that segment is a primitive, a
-  modifier, starts with an uppercase code point, is `@` (unless it is
-  an annotated `for` / `while` / `do`), or is followed by `'='` /
-  `'<'` / `'['` at the documented `LT` offsets (`string x = 1` is a
-  local; `string x` is a command).
+  modifier, `void` (so invalid `void x = ...` reaches conversion),
+  `CapitalizedIdentifier`, `@` (unless it is an annotated `for` /
+  `while` / `do`), or is followed by `'='` / `'<'` / `'['` (`string x = 1`
+  is a local; `string x` is a command).
 
 Consequence: `String x` and `java.lang.String x` are locals;
 `string x` and `java.lang.string x` are commands.
@@ -910,9 +919,12 @@ Consequence: `String x` and `java.lang.String x` are locals;
 not attempted when `LT(1)` is in FIRST(`elementValuePairName`) and
 `LT(2)` is `'='` (GROOVY-12398 / AdaptivePredict).
 
-**R15** (`classBody` `{ $t == 2 }?`)::
-Enum bodies may start with `enumConstants`. Other `classBody` values
-may not.
+**R15** (`enumClassBody` split from `classBody`)::
+Enum declarations dispatch directly to `enumClassBody`
+(`options { baseContext = classBody; }` with `_localctx.t = 2`), which
+may start with `enumConstants`. Non-enum declarations use `classBody`,
+which admits only `classBodyDeclaration` items without predicate-gated
+enum lookahead.
 
 **R16** (`methodDeclaration` `{ $ct == 3 }?`)::
 `default` annotation element values only when the enclosing type is
@@ -1297,14 +1309,22 @@ One production `classDeclaration` with local `t` set from the keyword:
 [source,ebnf]
 ----
 classDeclaration ::=
-    ( 'class' | 'interface' | 'enum' | '@' 'interface' | 'trait' | 'record' )
-    identifier
-    (NL* typeParameters)?
-    (NL* formalParameters)?            /* record header; illegal for others at conversion */
-    (NL* 'extends'    NL* typeList)?
-    (NL* 'implements' NL* typeList)?
-    (NL* 'permits'    NL* typeList)?
-    NL* classBody                      /* R15: enum vs others */
+      ( 'class' | 'interface' | '@' 'interface' | 'trait' | 'record' )
+      identifier
+      (NL* typeParameters)?
+      (NL* formalParameters)?            /* record header; illegal for others at conversion */
+      (NL* 'extends'    NL* typeList)?
+      (NL* 'implements' NL* typeList)?
+      (NL* 'permits'    NL* typeList)?
+      NL* classBody
+    | 'enum'
+      identifier
+      (NL* typeParameters)?
+      (NL* formalParameters)?
+      (NL* 'extends'    NL* typeList)?
+      (NL* 'implements' NL* typeList)?
+      (NL* 'permits'    NL* typeList)?
+      NL* enumClassBody                  /* R15: baseContext = classBody, t = 2 */
 ----
 
 [cols="1,1,2", options="header"]
@@ -1323,7 +1343,7 @@ classDeclaration ::=
 
 | 2
 | `'enum'`
-| R15: may start with `enumConstants`
+| R15: `enumClassBody` (`baseContext = classBody`), may start with `enumConstants`
 
 | 3
 | `'@' 'interface'`
@@ -1345,8 +1365,13 @@ annotations plus AST transforms, not additional keywords.
 ----
 classBody ::=
     '{' NL*
+    (classBodyDeclaration (sep classBodyDeclaration)*)?
+    sep? '}'
+
+enumClassBody ::=                      /* baseContext = classBody, t = 2 */
+    '{' NL*
     (
-        enumConstants                  /* R15, t == 2 */
+        enumConstants
         ( (NL* ',')?
         | ((NL* ',')? NL* ';')? NL*
           classBodyDeclaration (sep classBodyDeclaration)*
@@ -1529,7 +1554,7 @@ conditionalStatement ::=
 
 ifElseStatement ::=
     'if' expressionInPar NL* statement
-    ((NL* | sep) 'else' NL* statement)?
+    (sep? 'else' NL* statement)?
 
 switchStatement ::=
     'switch' expressionInPar NL*
@@ -2005,10 +2030,12 @@ argumentList ::=                        /* command / chain args; restricted form
     (',' NL* argumentListElement)*
 
 firstArgumentListElement ::=
-    expressionListElement | namedArg
+    expressionListElement              /* gated by !isNamedArg when colonSensitiveLevel == 0 */
+  | namedArg
 
 argumentListElement ::=
-    expressionListElement | namedPropertyArg
+    expressionListElement              /* gated by !isNamedPropertyArg when colonSensitiveLevel == 0 */
+  | namedPropertyArg
 
 namedArg ::=
       namedArgLabel ':' NL* enhancedExpression
@@ -2162,9 +2189,9 @@ closure.
 | one production; keyword choice is syntax
 
 | `classBody[t]`
-| `t == 2` gates `enumConstants`
-| **yes** (R15)
-| one production with R15
+| passed through
+| no (enum split to `enumClassBody`)
+| one production; `t` is forwarded to `classBodyDeclaration`
 
 | `classBodyDeclaration[t]` `memberDeclaration[t]`
 | passed through
@@ -2265,6 +2292,10 @@ Each is still a distinct production and is listed above:
 | `firstArgumentListElement` `argumentListElement`
 | `enhancedArgumentListElement`
 | as above
+
+| `enumClassBody`
+| `classBody`
+| enum body allowing leading `enumConstants` (`_localctx.t = 2`)
 |===
 
 [[grammar-overapprox]]
@@ -2374,7 +2405,7 @@ rules follow this index.
   `classOrInterfaceModifiersOpt`, `classOrInterfaceModifiers`,
   `classOrInterfaceModifier`, `variableModifier`,
   `variableModifiersOpt`, `variableModifiers`, `classDeclaration`,
-  `classBody`, `enumConstants`, `enumConstant`,
+  `classBody`, `enumClassBody`, `enumConstants`, `enumConstant`,
   `classBodyDeclaration`, `memberDeclaration`, `methodDeclaration`,
   `compactConstructorDeclaration`, `methodName`, `returnType`,
   `fieldDeclaration`, `variableDeclarators`, `variableDeclarator`,
@@ -2498,8 +2529,8 @@ the parser never sees the original name.
 
 Every fragment used by a token:
 
-`DqStringCharacter`, `SqStringCharacter`, `TdqStringCharacter`,
-`TsqStringCharacter`, `SlashyStringCharacter`,
+`DqStringCharacter`, `SqStringCharacter`, `TdqNonQuote`, `TdqBody`,
+`TsqNonQuote`, `TsqBody`, `SlashyFirstCharacter`, `SlashyStringCharacter`,
 `DollarSlashyStringCharacter`, `BOOLEAN`, `BYTE`, `CHAR`, `DOUBLE`,
 `FLOAT`, `INT`, `LONG`, `SHORT`, `DecimalIntegerLiteral`,
 `HexIntegerLiteral`, `OctalIntegerLiteral`, `BinaryIntegerLiteral`,
