@@ -22,6 +22,7 @@ import org.apache.groovy.contracts.annotations.meta.Postcondition;
 import org.apache.groovy.contracts.ast.visitor.AnnotationClosureVisitor;
 import org.apache.groovy.contracts.ast.visitor.BaseVisitor;
 import org.apache.groovy.contracts.util.AnnotationUtils;
+import org.apache.groovy.contracts.util.OldProperties;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
@@ -37,6 +38,7 @@ import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.control.io.ReaderSource;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +50,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.boolX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callThisX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.declS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ifS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.localVarX;
@@ -101,7 +104,7 @@ public class PostconditionGenerator extends BaseGenerator {
         // method calls which might be subject to cycling boolean expressions -> no inline mode possible
         final boolean useExecutionTracker = originalBlockStatement == null || Boolean.TRUE.equals(originalBlockStatement.getNodeMetaData(AnnotationClosureVisitor.META_DATA_USE_EXECUTION_TRACKER));
 
-        if (!useExecutionTracker && Boolean.TRUE.equals(method.getNodeMetaData(inlineModeKey(Postcondition.class)))) {
+        if (!useExecutionTracker && !method.getDeclaringClass().isInterface() && Boolean.TRUE.equals(method.getNodeMetaData(inlineModeKey(Postcondition.class)))) {
             blockStatement = getInlineModeBlockStatement(originalBlockStatement);
         } else {
             blockStatement = wrapAssertionBooleanExpression(method.getDeclaringClass(), method, postconditionBooleanExpression, "postcondition");
@@ -138,7 +141,9 @@ public class PostconditionGenerator extends BaseGenerator {
         ensureBlockBody(method);
         final BlockStatement block = (BlockStatement) method.getCode();
 
-        Expression contractsEnabled = localVarX(BaseVisitor.GCONTRACTS_ENABLED_VAR, ClassHelper.boolean_TYPE);
+        Expression contractsEnabled = method.getDeclaringClass().isInterface()
+                ? contractsEnabled(method.getDeclaringClass())
+                : localVarX(BaseVisitor.GCONTRACTS_ENABLED_VAR, ClassHelper.boolean_TYPE);
 
         if (!isPrimitiveVoid(method.getReturnType())) {
             // if return type is not void, then a "result" variable is provided in the postcondition
@@ -181,15 +186,51 @@ public class PostconditionGenerator extends BaseGenerator {
             }
             return;
         }
-        // Snapshot instance field state into a local variable: Map old = $_gc_computeOldVariables()
         final List<Statement> oldSetup = new ArrayList<>();
-        oldSetup.add(assignS(oldVariableExpression, callThisX(OldVariableGenerationUtility.OLD_VARIABLES_METHOD)));
+        if (method.getDeclaringClass().isInterface()) {
+            // an interface has no fields to snapshot and its implementer need not have the old-variables
+            // method (a lambda, a Java class), so read the properties referenced via old.<name>
+            // (reading a name that was not recorded is an error)
+            oldSetup.add(assignS(oldVariableExpression, ctorX(ClassHelper.make(OldProperties.class),
+                    args(constX(method.getDeclaringClass().getName() + "." + method.getName())))));
+            oldSetup.addAll(propertySnapshotStatements(method));
+        } else {
+            // Snapshot instance field state into a local variable: Map old = $_gc_computeOldVariables()
+            oldSetup.add(assignS(oldVariableExpression, callThisX(OldVariableGenerationUtility.OLD_VARIABLES_METHOD)));
+        }
         // GROOVY-12078: also snapshot the entry values of parameters referenced via old.<name>, so a
         // postcondition can compare against an argument that the method body reassigns
         oldSetup.addAll(parameterSnapshotStatements(method));
 
         block.getStatements().add(0, declS(oldVariableExpression, ConstantExpression.NULL));
         block.getStatements().add(1, ifS(boolX(contractsEnabled), block(new VariableScope(), oldSetup)));
+    }
+
+    /**
+     * Builds {@code old.put('name', getName())} statements for each interface property referenced via
+     * {@code old.<name>} in the postconditions of an interface method, including those inherited from
+     * the interfaces it overrides the method of.
+     *
+     * @param method the interface method whose postcondition is being generated
+     * @return the list of snapshot statements (possibly empty)
+     */
+    private static List<Statement> propertySnapshotStatements(final MethodNode method) {
+        final ClassNode type = method.getDeclaringClass();
+        final Set<String> names = new LinkedHashSet<>();
+        for (ClassNode face : type.getAllInterfaces()) { // includes the interface itself
+            MethodNode declared = face.getDeclaredMethod(method.getName(), method.getParameters());
+            Set<String> references = declared == null ? null : declared.getNodeMetaData(AnnotationClosureVisitor.OLD_PROPERTIES_KEY);
+            if (references != null) names.addAll(references);
+        }
+
+        final List<Statement> statements = new ArrayList<>();
+        for (String name : names) {
+            MethodNode getter = AnnotationClosureVisitor.findInterfaceGetter(type, name);
+            if (getter == null) continue;
+            Expression snapshot = OldVariableGenerationUtility.snapshotExpression(getter.getReturnType(), callThisX(getter.getName()));
+            statements.add(stmt(callX(varX("old"), "put", args(constX(name), snapshot))));
+        }
+        return statements;
     }
 
     /**
