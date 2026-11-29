@@ -194,10 +194,18 @@ public class ClosureExpressionEvaluationASTTransformation extends BaseASTTransfo
 
             annotationClosureVisitor.visitClass(classNode);
             markClassNodeAsContracted(classNode);
-            if (classNode.isInterface()) continue;
+            // an interface needs the flag only for a check woven into a method body of its own
+            if (classNode.isInterface() && !declaresConcreteMethod(classNode)) continue;
 
             new ConfigurationSetup().init(classNode);
         }
+    }
+
+    private static boolean declaresConcreteMethod(final ClassNode classNode) {
+        for (MethodNode methodNode : classNode.getMethods()) {
+            if (!methodNode.isAbstract()) return true;
+        }
+        return false;
     }
 
     private void markClassNodeAsContracted(final ClassNode classNode) {
