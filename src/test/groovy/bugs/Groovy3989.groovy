@@ -18,14 +18,16 @@
  */
 package bugs
 
-import gls.CompilableTestSupport
+import org.codehaus.groovy.control.CompilationFailedException
 import org.junit.jupiter.api.Test
 
-final class Groovy3989 extends CompilableTestSupport {
+import static groovy.test.GroovyAssert.shouldFail
+
+final class Groovy3989 {
 
     @Test
     void testOverridingFinalMethods() {
-        shouldNotCompile '''
+        shouldFail CompilationFailedException, '''
             class A {
                 def foo() {}
                 final def bar() {}
