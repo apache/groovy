@@ -18,13 +18,25 @@
  */
 package bugs
 
+import org.codehaus.groovy.control.CompilerConfiguration
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 
-@Disabled('requires a specific configuration, see: https://issues.apache.org/jira/browse/GROOVY-4393 for details')
-class Groovy4393Bug {
+/**
+ * Requires specific configuration; see https://issues.apache.org/jira/browse/GROOVY-4393 for details.
+ *
+ * @see /src/test-resources/META-INF/services/org.codehaus.groovy.source.Extensions
+ */
+final class Groovy4393 {
+
     @Test
-    void testIfSourceFilesWithOtherExtensionsGotCompiledFine() {
-        assert Groovy4393BugV1 != null
+    void testScriptExtensions() {
+        Set<String> extensions = new CompilerConfiguration().getScriptExtensions()
+        assert extensions.contains('foogroovy')
+    }
+
+    @Disabled @Test
+    void testSourceFilesWithOtherExtensionsGotCompiledFine() {
+        assert Groovy4393BugV1
     }
 }
