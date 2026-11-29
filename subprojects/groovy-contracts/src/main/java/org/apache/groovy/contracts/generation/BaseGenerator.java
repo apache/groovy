@@ -36,7 +36,7 @@ import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
-import org.codehaus.groovy.ast.stmt.TryCatchStatement;
+import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.control.io.ReaderSource;
 
 import java.lang.annotation.Annotation;
@@ -179,17 +179,18 @@ public abstract class BaseGenerator {
                 )
         );
 
-        TryCatchStatement lockTryCatchStatement = tryCatchS(
-                ifS(
-                        boolX(callX(classX(ClassHelper.make(ContractExecutionTracker.class)), "track", args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE))),
-                        ifBlockStatement),
-                block(new VariableScope(), stmt(callX(
-                        classX(ClassHelper.make(ContractExecutionTracker.class)),
-                        "clear",
-                        args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE)
-                ))));
+        // only the check that was tracked is cleared; a nested one that was refused must leave the outer one tracked
+        Statement trackedStatement = ifS(
+                boolX(callX(classX(ClassHelper.make(ContractExecutionTracker.class)), "track", args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE))),
+                tryCatchS(
+                        ifBlockStatement,
+                        block(new VariableScope(), stmt(callX(
+                                classX(ClassHelper.make(ContractExecutionTracker.class)),
+                                "clear",
+                                args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE)
+                        )))));
 
-        return block(ifS(boolX(contractsEnabled(type)), lockTryCatchStatement));
+        return block(ifS(boolX(contractsEnabled(type)), trackedStatement));
     }
 
     /**
