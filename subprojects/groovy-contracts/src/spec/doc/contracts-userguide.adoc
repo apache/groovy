@@ -112,6 +112,9 @@ e.g. class-invariants are used to check an object's state before and after each 
 * Postconditions may reference class fields, arguments, the `result` and
 the old value of class fields using the syntax `old.fieldname`.
 
+While a contract is being evaluated, calls back to the same contract
+are not checked, including calls on other instances of the class.
+
 Old values of class fields will only be stored where Groovy
 contracts knows how to make a copy. Currently, this means
 fields with a `Cloneable` class type, primitives, the primitive
