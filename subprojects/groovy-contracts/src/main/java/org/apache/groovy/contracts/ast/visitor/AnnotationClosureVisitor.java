@@ -34,12 +34,14 @@ import org.apache.groovy.contracts.util.AnnotationUtils;
 import org.apache.groovy.contracts.util.ExpressionUtils;
 import org.apache.groovy.contracts.util.FieldValues;
 import org.apache.groovy.contracts.util.Validate;
+import org.apache.groovy.util.BeanUtils;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassCodeExpressionTransformer;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
+import org.codehaus.groovy.ast.CodeVisitorSupport;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
@@ -65,6 +67,7 @@ import org.codehaus.groovy.ast.stmt.EmptyStatement;
 import org.codehaus.groovy.ast.stmt.ExpressionStatement;
 import org.codehaus.groovy.ast.stmt.ReturnStatement;
 import org.codehaus.groovy.ast.stmt.Statement;
+import org.codehaus.groovy.ast.tools.GeneralUtils;
 import org.codehaus.groovy.classgen.VariableScopeVisitor;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.control.io.ReaderSource;
@@ -228,6 +231,8 @@ public class AnnotationClosureVisitor extends BaseVisitor implements ASTNodeMeta
         ClosureExpression closureExpression = getOriginalCondition(annotationNode);
         if (closureExpression == null) return;
 
+        if (methodNode.getDeclaringClass().isInterface()) recordOldProperties(methodNode, closureExpression);
+
         ClassCodeExpressionTransformer transformer = new OldPropertyExpressionTransformer(methodNode);
         TransformingCodeVisitor visitor = new TransformingCodeVisitor(transformer);
         visitor.visitClosureExpression(closureExpression);
@@ -276,6 +281,47 @@ public class AnnotationClosureVisitor extends BaseVisitor implements ASTNodeMeta
         value.setSourcePosition(annotationNode);
         replaceCondition(annotationNode, value);
         markClosureReplaced(methodNode);
+    }
+
+    /**
+     * Records the names referenced via {@code old.<name>} in the postcondition of an interface method.
+     */
+    private static void recordOldProperties(final MethodNode methodNode, final ClosureExpression closureExpression) {
+        closureExpression.getCode().visit(new CodeVisitorSupport() {
+            @Override
+            public void visitPropertyExpression(final PropertyExpression expression) {
+                if (expression.getObjectExpression() instanceof VariableExpression objectVar
+                        && "old".equals(objectVar.getName()) && expression.getPropertyAsString() != null) {
+                    Set<String> names = methodNode.getNodeMetaData(OLD_PROPERTIES_KEY);
+                    if (names == null) {
+                        names = new LinkedHashSet<>();
+                        methodNode.putNodeMetaData(OLD_PROPERTIES_KEY, names);
+                    }
+                    names.add(expression.getPropertyAsString());
+                }
+                super.visitPropertyExpression(expression);
+            }
+        });
+    }
+
+    /**
+     * Finds the instance getter for a property of an interface or of the interfaces it extends.
+     *
+     * @param type the interface
+     * @param name the property name
+     * @return the getter, or {@code null} if the interface has no such property
+     */
+    public static MethodNode findInterfaceGetter(final ClassNode type, final String name) {
+        for (String getterName : List.of(GeneralUtils.getGetterName(name), "is" + BeanUtils.capitalize(name))) {
+            boolean booleanOnly = getterName.startsWith("is");
+            for (ClassNode face : type.getAllInterfaces()) { // includes the interface itself
+                MethodNode getter = face.getDeclaredMethod(getterName, Parameter.EMPTY_ARRAY);
+                if (getter == null || getter.isStatic() || getter.isVoidMethod()) continue;
+                if (booleanOnly && !ClassHelper.isPrimitiveBoolean(getter.getReturnType())) continue;
+                return getter;
+            }
+        }
+        return null;
     }
 
     /**
@@ -617,6 +663,15 @@ public class AnnotationClosureVisitor extends BaseVisitor implements ASTNodeMeta
                     && AnnotationUtils.hasAnnotationOfType(annotationNode.getClassNode(), POSTCONDITION_TYPE_NAME)
                     && getParameterByName(expression.getPropertyAsString()) == null) {
                 addError("[groovy-contracts] 'old' in a postcondition of a static method may only reference a method parameter.", expression);
+            } else if (!secondPass && methodNode != null && !methodNode.isStatic() && !methodNode.isAbstract()
+                    && classNode.isInterface()
+                    && expression.getObjectExpression() instanceof VariableExpression objectVar
+                    && "old".equals(objectVar.getName())
+                    && expression.getPropertyAsString() != null
+                    && AnnotationUtils.hasAnnotationOfType(annotationNode.getClassNode(), POSTCONDITION_TYPE_NAME)
+                    && getParameterByName(expression.getPropertyAsString()) == null
+                    && findInterfaceGetter(classNode, expression.getPropertyAsString()) == null) {
+                addError("[groovy-contracts] 'old' in a postcondition of an interface method with a body may only reference a method parameter or a property of the interface.", expression);
             }
 
             super.visitPropertyExpression(expression);
@@ -790,6 +845,9 @@ public class AnnotationClosureVisitor extends BaseVisitor implements ASTNodeMeta
     /** Node metadata key for the set of field names referenced via {@code old.xxx} in postconditions. */
     public static final String OLD_REFERENCES_KEY = "groovy.contracts.oldReferences";
 
+    /** Node metadata key for the set of names referenced via {@code old.xxx} in an interface method's postconditions. */
+    public static final String OLD_PROPERTIES_KEY = "groovy.contracts.oldProperties";
+
     private static class OldPropertyExpressionTransformer extends ClassCodeExpressionTransformer {
         private final MethodNode methodNode;
         private CastExpression currentCast;
@@ -857,6 +915,15 @@ public class AnnotationClosureVisitor extends BaseVisitor implements ASTNodeMeta
                         ClassNode declaringClass = methodNode.getDeclaringClass();
                         if (declaringClass != null && declaringClass.getField(propName) != null) {
                             CastExpression adjusted = new CastExpression(declaringClass.getField(propName).getType(), expr);
+                            adjusted.setSourcePosition(expr);
+                            expr.setNodeMetaData(PROCESSED, Boolean.TRUE);
+                            return adjusted;
+                        }
+                        // a default method's snapshot is of the interface's property
+                        MethodNode getter = declaringClass != null && declaringClass.isInterface() && !methodNode.isAbstract()
+                                ? findInterfaceGetter(declaringClass, propName) : null;
+                        if (getter != null) {
+                            CastExpression adjusted = new CastExpression(getter.getReturnType(), expr);
                             adjusted.setSourcePosition(expr);
                             expr.setNodeMetaData(PROCESSED, Boolean.TRUE);
                             return adjusted;
