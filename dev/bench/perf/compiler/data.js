@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795849311036,
+  "lastUpdate": 1795935250640,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -10501,6 +10501,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 492.49333333333334,
             "range": "±22.96",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Daniel Sun",
+            "username": "daniellansun",
+            "email": "sunlan@apache.org"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "494d161bb13d832e65136174312ea6609867d869",
+          "message": "GROOVY-3351: keep default-parameter overloads of a curried method closure (#3343)\n\nAssigning a curried MethodClosure to a metaClass registered only the longest remaining signature, so calls that rely on a default parameter were missing. Register each overload the curry can still reach, and keep rcurry lazy when the curried closure is copied.",
+          "timestamp": "2026-11-28T12:04:55Z",
+          "url": "https://github.com/apache/groovy/commit/494d161bb13d832e65136174312ea6609867d869"
+        },
+        "date": 1795935244177,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 272.5833333333333,
+            "range": "±12.19",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 413.22333333333336,
+            "range": "±141.72",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 364.62,
+            "range": "±95.12",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 303.39333333333326,
+            "range": "±24.24",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 306.0766666666667,
+            "range": "±18.98",
             "unit": "ms",
             "extra": "6.0.0"
           }
