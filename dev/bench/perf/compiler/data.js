@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795935250640,
+  "lastUpdate": 1796022886285,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -10558,6 +10558,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 306.0766666666667,
             "range": "±18.98",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Eric Milles",
+            "username": "eric-milles",
+            "email": "eric.milles@thomsonreuters.com"
+          },
+          "committer": {
+            "name": "Eric Milles",
+            "username": "eric-milles",
+            "email": "eric.milles@thomsonreuters.com"
+          },
+          "id": "db02775aa1f59477edb0129108d90ff0d96f3f67",
+          "message": "read new and old extension resources",
+          "timestamp": "2026-11-29T21:14:41Z",
+          "url": "https://github.com/apache/groovy/commit/db02775aa1f59477edb0129108d90ff0d96f3f67"
+        },
+        "date": 1796022878520,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 479.5,
+            "range": "±18",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 672.35,
+            "range": "±216.38",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 582.0566666666666,
+            "range": "±156.14",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 471.38,
+            "range": "±21.66",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 476.5466666666667,
+            "range": "±20.3",
             "unit": "ms",
             "extra": "6.0.0"
           }
