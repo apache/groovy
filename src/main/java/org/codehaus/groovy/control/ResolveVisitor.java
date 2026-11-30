@@ -90,7 +90,6 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -862,23 +861,10 @@ public class ResolveVisitor extends ClassCodeExpressionTransformer {
             if (setRedirect(type, cn)) return true;
         }
 
-        // Another case we want to check here is if we are in a
-        // nested class A$B$C and want to access B without
-        // qualifying it by A.B. A alone will work, since that
-        // is the qualified (minus package) name of that class
-        // anyway.
-
-        List<ClassNode> outerClasses = currentClass.getOuterClasses();
-        if (!outerClasses.isEmpty()) {
-            // Since we have B and want to get A we start with the most
-            // outer class, put them together and then see if that does
-            // already exist. In case of B from within A$B we are done
-            // after the first step already. In case of for example
-            // A.B.C.D.E.F and accessing E from F we test A$E=failed,
-            // A$B$E=failed, A$B$C$E=fail, A$B$C$D$E=success.
-
-            for (ListIterator<ClassNode> it = outerClasses.listIterator(outerClasses.size()); it.hasPrevious(); ) {
-                cn = it.previous();
+        // JLS 6.5.5.1: walk enclosing classes from innermost to outermost, searching each
+        // enclosing class and the supertypes from which it inherits member types.
+        for (ClassNode outer : currentClass.getOuterClasses()) {
+            for (cn = outer; cn != null && cycleCheck.add(cn) && !ClassHelper.isObjectType(cn); cn = cn.getSuperClass()) {
                 if (setRedirect(type, cn)) return true;
             }
         }

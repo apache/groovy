@@ -5493,7 +5493,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12771: A member class inherited by a class is not resolved by its simple name in a class nested within it
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12771() {
         assertScript '''
             class Outer {

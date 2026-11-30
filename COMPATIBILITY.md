@@ -2526,6 +2526,13 @@ declared as `Holder<T extends List>`, a field `Class<? extends T> type` is a
 `Class`, so `Class<? extends List<String>> c = holder.type` is an unchecked
 conversion.
 
+### Groovy 7 — inherited member classes resolve by simple name inside nested classes (GROOVY-12771)
+
+In a nested class declared inside a subclass
+(`class Sub extends Outer { static class Nested { StaticInner b; Inner c } }`),
+unqualified type names now search enclosing classes from innermost to
+outermost along their superclass hierarchies, as in Java (JLS §6.5.5.1).
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

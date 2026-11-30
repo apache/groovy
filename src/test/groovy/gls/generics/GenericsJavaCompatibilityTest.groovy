@@ -6503,6 +6503,32 @@ final class GenericsJavaCompatibilityTest {
         assertPositive(className, javaSrc, 'ok')
     }
 
+    // GROOVY-12771
+    @Test
+    void testInheritedMemberClassInNestedClassOfGenericSubclass() {
+        final String className = 'gls.generics.test.InheritedMemberInNested'
+        final String javaSrc = '''
+            package gls.generics.test;
+            public class InheritedMemberInNested {
+                public static class Outer<T> {
+                    public class Inner {}
+                    public static class StaticInner {}
+                }
+                public static class Sub extends Outer<String> {
+                    public Inner a;
+                    public static class Nested {
+                        public StaticInner b;
+                        public Inner c;
+                    }
+                }
+                public static String test() {
+                    return Sub.Nested.class.getDeclaredFields().length > 0 ? "ok" : "bad";
+                }
+            }
+        '''
+        assertPositive(className, javaSrc, 'ok')
+    }
+
     // =========================================================================
     // Test Harness Helper Methods
     // =========================================================================

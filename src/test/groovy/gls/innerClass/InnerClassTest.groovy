@@ -3552,6 +3552,115 @@ final class InnerClassTest {
             assert box.m() == 'pmpm'
         '''
     }
+
+    // GROOVY-12771
+    @Test
+    void testInheritedMemberClassResolvedInNestedClass() {
+        // direct superclass, static and non-static nested classes
+        assertScript '''
+            class Outer {
+                class Inner {}
+                static class StaticInner {}
+            }
+            class Sub extends Outer {
+                Inner a
+                static class Nested {
+                    StaticInner b
+                    Inner c
+                }
+                class NonStaticNested {
+                    StaticInner d
+                    Inner e
+                }
+            }
+            assert Sub.Nested.getDeclaredField('b').type == Outer.StaticInner
+            assert Sub.Nested.getDeclaredField('c').type == Outer.Inner
+            assert Sub.NonStaticNested.getDeclaredField('d').type == Outer.StaticInner
+            assert Sub.NonStaticNested.getDeclaredField('e').type == Outer.Inner
+        '''
+
+        // multi-level inheritance and deeply nested class + interface member class
+        assertScript '''
+            interface HasMember {
+                class InterfaceMember {}
+            }
+            class Grand implements HasMember {
+                static class GrandInner {}
+            }
+            class Parent extends Grand {
+                static class ParentInner {}
+            }
+            class Child extends Parent {
+                static class Mid {
+                    static class Deep {
+                        GrandInner g
+                        ParentInner p
+                        InterfaceMember i
+                    }
+                }
+            }
+            assert Child.Mid.Deep.getDeclaredField('g').type == Grand.GrandInner
+            assert Child.Mid.Deep.getDeclaredField('p').type == Parent.ParentInner
+            assert Child.Mid.Deep.getDeclaredField('i').type == HasMember.InterfaceMember
+        '''
+
+        // JLS 6.5.5.1: innermost enclosing scope shadows outer enclosing scope
+        assertScript '''
+            class Outer {
+                static class Shared { String id = 'outer' }
+                static class Mid {
+                    static class Shared { String id = 'mid' }
+                    static class Deep {
+                        Shared s = new Shared()
+                    }
+                }
+            }
+            assert new Outer.Mid.Deep().s.id == 'mid'
+        '''
+
+        // subclass member shadows superclass member in nested class
+        assertScript '''
+            class Base {
+                static class Item { String from = 'base' }
+            }
+            class Derived extends Base {
+                static class Item { String from = 'derived' }
+                static class Nested {
+                    Item item = new Item()
+                }
+            }
+            assert new Derived.Nested().item.from == 'derived'
+        '''
+
+        // private member class of superclass is not inherited into subclass's nested class,
+        // while protected member class is visible
+        assertScript '''
+            class Base {
+                protected static class ProtInner {}
+            }
+            class Sub extends Base {
+                private static class OwnPriv {}
+                static class Nested {
+                    ProtInner p
+                    OwnPriv o
+                }
+            }
+            assert Sub.Nested.getDeclaredField('p').type == Base.ProtInner
+            assert Sub.Nested.getDeclaredField('o').type == Sub.OwnPriv
+        '''
+
+        def err = shouldFail '''
+            class Base {
+                private static class Secret {}
+            }
+            class Sub extends Base {
+                static class Nested {
+                    Secret s
+                }
+            }
+        '''
+        assert err.message.contains('unable to resolve class Secret')
+    }
 }
 
 //------------------------------------------------------------------------------
