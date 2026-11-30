@@ -1488,7 +1488,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 }
                 if (instanceOfGuards.contains(expression)) pushInstanceOfTypeInfo(leftExpression, rightExpression);
             } else if (op == COMPARE_NOT_INSTANCEOF) { // GROOVY-6429, GROOVY-8321, GROOVY-8412, GROOVY-8523, GROOVY-9931
-                if (instanceOfGuards.contains(expression)) putNotInstanceOfTypeInfo(extractTemporaryTypeInfoKey(leftExpression), Set.of(rightExpression.getType()));
+                if (instanceOfGuards.contains(expression)) putNotInstanceOfTypeInfo(extractTemporaryTypeInfoKey(leftExpression), Set.of(narrowedInstanceOfType(rightExpression.getType())));
             }
             if (!isEmptyDeclaration) {
                 storeType(expression, resultType);
@@ -10548,9 +10548,22 @@ trying: for (ClassNode[] signature : signatures) {
      */
     protected void pushInstanceOfTypeInfo(final Expression objectExpression, final Expression typeExpression) {
         var tti = typeCheckingContext.peekTemporaryTypeInfo(extractTemporaryTypeInfoKey(objectExpression));
-        ClassNode type = typeExpression.getType();
+        ClassNode type = narrowedInstanceOfType(typeExpression.getType());
         tti.removeIf(type::isDerivedFrom); // x instanceof Number && x instanceof Integer; Number is redundant
         tti.add(type);
+    }
+
+    /**
+     * Narrows a raw {@code Class} operand of an {@code instanceof} check (or
+     * {@code switch} type case) to {@code Class<?>}, matching JLS 15.20.2 so
+     * that the narrowed value is not silently accepted as any parameterized
+     * {@code Class<T>} or {@code Class<? extends T>}.
+     */
+    private static ClassNode narrowedInstanceOfType(final ClassNode type) {
+        if (isClassType(type) && type.getGenericsTypes() == null) {
+            return GenericsUtils.makeClassSafe0(CLASS_Type, GenericsUtils.buildWildcardType((ClassNode[]) null));
+        }
+        return type;
     }
 
     private void putNotInstanceOfTypeInfo(final Object key, final Collection<ClassNode> types) {
@@ -10661,7 +10674,7 @@ trying: for (ClassNode[] signature : signatures) {
             return null;
         }
         BinaryExpression check = (BinaryExpression) expr;
-        types.add(check.getRightExpression().getType());
+        types.add(narrowedInstanceOfType(check.getRightExpression().getType()));
         return extractTemporaryTypeInfoKey(check.getLeftExpression());
     }
 

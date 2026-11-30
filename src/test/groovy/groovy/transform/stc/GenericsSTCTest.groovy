@@ -6822,8 +6822,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12770: compiles with 5.1.3 and 6.0.0, and fails at run time
-    @NotYetImplemented
+    // GROOVY-12770
     @Test
     void testClassAfterInstanceofIsCheckedAsClass() {
         shouldFailWithMessages '''

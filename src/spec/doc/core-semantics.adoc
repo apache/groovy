@@ -2219,6 +2219,13 @@ Use `asSubclass`, which checks the class when the code runs:
 include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_class_assubclass,indent=0]
 ----
 
+An `instanceof Class` check narrows a value to `Class<?>` rather than raw `Class`, so assigning it to a bounded `Class` requires `asSubclass` as well:
+
+[source,groovy]
+----
+include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_class_instanceof_fail,indent=0]
+----
+
 The class of a value, `value.getClass()` or `value.class`, has the type `Class<? extends T>`, where `T` is the type
 of the value without its type arguments:
 

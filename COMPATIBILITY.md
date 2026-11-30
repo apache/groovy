@@ -2533,6 +2533,15 @@ In a nested class declared inside a subclass
 unqualified type names now search enclosing classes from innermost to
 outermost along their superclass hierarchies, as in Java (JLS §6.5.5.1).
 
+### Groovy 7 — `instanceof Class` narrows to `Class<?>` instead of raw `Class` (GROOVY-12770)
+
+Under `@TypeChecked` and `@CompileStatic`, after `o instanceof Class` (including
+negated guards such as `o !instanceof Class`, `!(o instanceof Class)`, and
+`switch` `case Class`), `o` is narrowed to `Class<?>` rather than raw `Class`.
+Assigning `o` to `Class<? extends Number>` or `Class<String>` without checking
+is now a compile error, as in Java; use `o.asSubclass(Number)` when a runtime
+subtype check is intended, or keep `Class<?>` / raw `Class`.
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

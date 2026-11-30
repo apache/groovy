@@ -2245,4 +2245,81 @@ class STCAssignmentTest extends StaticTypeCheckingTestCase {
             m()
         '''
     }
+
+    // GROOVY-12770
+    @Test
+    void testInstanceOfClassNarrowsToWildcard() {
+        assertScript '''
+            void check(Serializable s, Class<String> exact) {
+                if (s instanceof Class) {
+                    Class<?> wild = s
+                    Class raw = s
+                    assert wild.simpleName == 'String'
+                    assert raw == String
+                    Class<? extends CharSequence> sub = s.asSubclass(CharSequence)
+                    assert sub == String
+                }
+                if (s !instanceof Class) {
+                    assert false
+                } else {
+                    Class<?> wild = s
+                    assert wild == String
+                }
+                if (exact instanceof Class) {
+                    Class<String> preserved = exact
+                    assert preserved == String
+                }
+            }
+            check(String, String)
+        '''
+
+        shouldFailWithMessages '''
+            void test(Serializable s) {
+                if (s instanceof Class) {
+                    Class<? extends Number> c1 = s
+                    Class<String> c2 = s
+                }
+            }
+        ''',
+            'Cannot assign java.lang.Class<?> to: java.lang.Class<? extends java.lang.Number>',
+            'Cannot assign java.lang.Class<?> to: java.lang.Class<java.lang.String>'
+
+        shouldFailWithMessages '''
+            void test(Serializable s) {
+                if (s !instanceof Class) return
+                Class<? extends Number> c = s
+            }
+        ''',
+            'Cannot assign java.lang.Class<?> to: java.lang.Class<? extends java.lang.Number>'
+
+        shouldFailWithMessages '''
+            void test(Serializable s) {
+                if (!(s instanceof Class)) return
+                Class<? extends Number> c = s
+            }
+        ''',
+            'Cannot assign java.lang.Class<?> to: java.lang.Class<? extends java.lang.Number>'
+
+        shouldFailWithMessages '''
+            void accept(Class<? extends Number> c) {}
+            void accept(Integer i) {}
+            void test(Serializable s) {
+                if (!(!(s instanceof Class) && !(s instanceof Integer))) {
+                    accept(s)
+                }
+            }
+        ''',
+            '#accept(java.lang.Class<?> or java.lang.Integer)'
+
+        shouldFailWithMessages '''
+            void test(Serializable s) {
+                switch (s) {
+                    case Class:
+                        Class<? extends Number> c = s
+                        break
+                }
+            }
+        ''',
+            'Cannot assign java.lang.Class<?> to: java.lang.Class<? extends java.lang.Number>'
+    }
 }

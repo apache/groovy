@@ -5478,7 +5478,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12770: STC: after instanceof Class, a value is accepted as any parameterized Class
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12770() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked

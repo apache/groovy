@@ -1461,6 +1461,17 @@ import groovy.transform.stc.FirstParam
             // end::stc_generics_class_assubclass[]
             assert textType('java.lang.String') == String
         '''
+
+        shouldFailWithMessages '''
+            // tag::stc_generics_class_instanceof_fail[]
+            Class<? extends Number> numberType(Object value) {
+                if (value instanceof Class) {
+                    return value                        // fails: value is Class<?>
+                }
+                Integer
+            }
+            // end::stc_generics_class_instanceof_fail[]
+        ''', 'Incompatible generic argument types. Cannot assign java.lang.Class<?> to: java.lang.Class<? extends java.lang.Number>'
     }
 
     @Test
