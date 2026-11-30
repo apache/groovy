@@ -39,12 +39,14 @@ import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.codehaus.groovy.ast.tools.GeneralUtils.assignX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.bytecodeX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.propX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.varX;
+import static org.codehaus.groovy.ast.tools.ParameterUtils.parametersEqual;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.DIRECT_METHOD_CALL_TARGET;
 import static org.objectweb.asm.Opcodes.ALOAD;
 import static org.objectweb.asm.Opcodes.ASTORE;
@@ -88,6 +90,11 @@ public class ConstructorCallTransformer {
                             return staticCompilationTransformer.superTransform(expr);
                         }
                     }
+                    // a map that is not a literal is passed to a constructor generated for default arguments,
+                    // for example, new Foo(map) calls Foo(Map) generated from Foo(Map opts, String s = 'x')
+                    if (!(expression instanceof MapExpression) && isDefaultArgumentVariant(declaringClass, node)) {
+                        return staticCompilationTransformer.superTransform(expr);
+                    }
                     // replace call to <init>(Map) or <init>(this, Map)
                     // with a call to <init>() or <init>(this) + appropriate setters
                     // for example, foo(x:1, y:2) is replaced with:
@@ -102,6 +109,27 @@ public class ConstructorCallTransformer {
         }
 
         return staticCompilationTransformer.superTransform(expr);
+    }
+
+    private static boolean isDefaultArgumentVariant(final ClassNode declaringClass, final ConstructorNode node) {
+        for (ConstructorNode constructorNode : declaringClass.getDeclaredConstructors()) {
+            Parameter[] parameters = constructorNode.getParameters();
+            long n = Arrays.stream(parameters).filter(Parameter::hasInitialExpression).count();
+            for (int i = 1; i <= n; i += 1) { // drop parameters with value from right to left, as Verifier does
+                Parameter[] newParams = new Parameter[parameters.length - i];
+                int j = 1, index = 0;
+                for (Parameter parameter : parameters) {
+                    if (j <= n - i || !parameter.hasInitialExpression()) {
+                        newParams[index++] = parameter;
+                    }
+                    if (parameter.hasInitialExpression()) j += 1;
+                }
+                if (parametersEqual(newParams, node.getParameters())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private class MapStyleConstructorCall extends BytecodeExpression {

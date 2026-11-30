@@ -658,6 +658,75 @@ class ConstructorsSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12454: a non-literal map selects a constructor generated for default arguments
+    void testNonLiteralMapWithDefaultArgumentConstructor() {
+        assertScript '''
+            class C {
+                final boolean enabled
+                final String env
+                C() { env = 'none' }
+                C(Map opts, String env = 'default') {
+                    this.enabled = opts.enabled as boolean
+                    this.env = env
+                }
+            }
+            Map map(Map value) { value }
+
+            Map m = [enabled: true]
+            def c = new C(m)
+            assert c.enabled && c.env == 'default'
+
+            c = new C((Map) [enabled: true])
+            assert c.enabled && c.env == 'default'
+
+            c = new C(map([enabled: true]))
+            assert c.enabled && c.env == 'default'
+
+            Map config = [:]
+            c = new C((Map) config.opts ?: Collections.emptyMap())
+            assert !c.enabled && c.env == 'default'
+
+            c = new C(m, 'other')
+            assert c.enabled && c.env == 'other'
+        '''
+    }
+
+    // GROOVY-12454: no no-arg constructor is required to pass a map subtype
+    void testNonLiteralMapSubtypeWithDefaultArgumentConstructor() {
+        assertScript '''
+            class Config extends LinkedHashMap<String,Object> {
+            }
+            class C {
+                final Config config
+                final String kind
+                C(Config config, String kind = 'process') {
+                    this.config = config
+                    this.kind = kind
+                }
+            }
+
+            def config = new Config()
+            config.put('cpus', 2)
+            def c = new C(config)
+            assert c.config.cpus == 2 && c.kind == 'process'
+        '''
+    }
+
+    // GROOVY-12454: a map-style call still applies when only a no-arg constructor exists
+    void testNonLiteralMapWithDefaultArgumentConstructorOfOtherType() {
+        assertScript '''
+            class C {
+                String name
+                C() {}
+                C(String name, int age = 0) { this.name = name }
+            }
+
+            Map m = [name: 'fred']
+            def c = new C(m)
+            assert c.name == 'fred'
+        '''
+    }
+
     // GROOVY-9422
     void testInnerClassConstructorCallWithinClosure() {
         assertScript '''
