@@ -406,6 +406,8 @@ to the no-arg constructor followed by calls to the setter for each supplied name
 * When the first argument is a Map, Groovy combines all named parameters into a Map (regardless of ordering)
 and supplies the map as the first parameter. This can be a good approach if your properties are declared as
 `final` (since they will be set in the constructor rather than after the fact with setters).
+* If a class has both, a constructor that accepts the map is used, including one that results from
+default arguments. The no-arg constructor and setters are used only if there is no such constructor.
 * You can support both named and positional construction
 by supply both positional constructors as well as a no-arg or Map constructor.
 * You can support hybrid construction by having a constructor where the first argument

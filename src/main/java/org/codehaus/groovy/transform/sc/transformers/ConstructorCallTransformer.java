@@ -92,9 +92,9 @@ public class ConstructorCallTransformer {
                             return staticCompilationTransformer.superTransform(expr);
                         }
                     }
-                    // a map that is not a literal is passed to a constructor generated for default arguments,
-                    // for example, new Foo(map) calls Foo(Map) generated from Foo(Map opts, String s = 'x')
-                    if (!(expression instanceof MapExpression) && isDefaultArgumentVariant(declaringClass, node)) {
+                    // or to the constructors generated for default arguments, for example,
+                    // new Foo(map) and new Foo(x:1) call Foo(Map) generated from Foo(Map opts, String s = 'x')
+                    if (isDefaultArgumentVariant(declaringClass, node)) {
                         return staticCompilationTransformer.superTransform(expr);
                     }
                     // replace call to <init>(Map) or <init>(this, Map)
