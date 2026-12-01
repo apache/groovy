@@ -1531,6 +1531,35 @@ unchecked, is now checked against the invariant too.
 gets the method's result. A `@Synchronized` method that leaves the object
 violating its invariant now throws `ClassInvariantViolation`.
 
+### Groovy 6.0.2 — statically compiled named arguments use a map constructor generated for default arguments (GROOVY-12846)
+
+Given `C(Map opts, String env = 'x')`, named arguments or a map literal, as in
+`new C(a: 1)` or `new C([a: 1])`, now call the generated constructor `C(Map)`
+under `@CompileStatic`, as in dynamic and `@TypeChecked` code. Before, when `C`
+was compiled together with the call, the no-arg constructor and then the
+setters were called, which failed with `NoSuchMethodError` if there was no
+no-arg constructor. If `C` was compiled earlier, `C(Map)` was already called.
+Calls that do not match a constructor still use the no-arg constructor and
+setters.
+
+A map that is not a literal, as in `new C(map)`, calls `C(Map)` again. That was
+a regression in 6.0.1.
+
+**Who is affected.** `@CompileStatic` code that relied on the setters being
+called for a class whose map constructor has default arguments. The map
+constructor now has to set the properties. Nothing is reported at compile time.
+Two cases are easy to miss:
+
+- The constructor can be a generated one. With `@TupleConstructor` and a first
+  property of type `LinkedHashMap`, named arguments all become the value of
+  that property.
+- A constructor such as `C(Map opts = null, int i = 1)`, where every parameter
+  has a default value, now receives the map. It was called with `null` before,
+  and then the setters were called.
+
+To set the properties as before, call the no-arg constructor and then the
+setters: `new C().tap { a = 1 }`.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)
