@@ -385,6 +385,7 @@ import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isUsin
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isWildcardLeftHandSide;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.mentionsAnyTypeVariable;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.missesGenericsTypes;
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.preserveTypeVariableOrBound;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.prettyPrintCapture;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.prettyPrintType;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.prettyPrintTypeName;
@@ -1589,7 +1590,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
         if (isClosureWithType(target)) {
             if (source instanceof ClosureExpression) {
                 GenericsType returnType = target.getGenericsTypes()[0];
-                storeInferredReturnType(source, getCombinedBoundType(returnType));
+                storeInferredReturnType(source, preserveTypeVariableOrBound(returnType));
             }
         } else if (isFunctionalInterface(target)) {
             if (source instanceof ClosureExpression) {
@@ -1957,7 +1958,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
         for (int i = 0, n = tupleExpressions.size(); i < n; i += 1) {
             Expression tupleExpression = tupleExpressions.get(i);
-            ClassNode valueType = getType(valueExpressions.get(i));
+            Expression valueExpr = valueExpressions.get(i);
+            ClassNode valueType = getType(valueExpr);
             // GROOVY-12455: assign a property through its setter, not its getter
             Boolean setterError = ensureValidSetterForMultipleAssignmentTarget(tupleExpression, valueType);
             if (setterError != null) {
@@ -1965,20 +1967,26 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 continue;
             }
             ClassNode targetType = getType(tupleExpression);
-            if (!isAssignableTo(valueType, targetType)) {
+            if (!isMultipleAssignmentCompatible(targetType, valueType, valueExpr)) {
                 addStaticTypeError("Cannot assign value of type " + prettyPrintType(valueType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                 return false;
             }
             // GROOVY-12228: check for implicit conversion like "String a = 123" or "Long b = 1";
             // as for single assignment, the target then holds its declared type, not the value type
             ClassNode originType = getOriginalDeclarationType(tupleExpression);
-            if (!implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(valueType), wrapTypeIfNecessary(originType))) {
+            if (isNullConstant(valueExpr) || !implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(valueType), wrapTypeIfNecessary(originType))) {
                 valueType = originType;
             }
             storeType(tupleExpression, valueType);
         }
 
         return true;
+    }
+
+    private static boolean isMultipleAssignmentCompatible(final ClassNode targetType, final ClassNode valueType, final Expression valueExpression) {
+        return isGenericsPlaceHolderOrArrayOf(targetType)
+                ? checkCompatibleAssignmentTypes(targetType, valueType, valueExpression, false)
+                : isAssignableTo(valueType, targetType);
     }
 
     /**
@@ -2054,13 +2062,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         // Fixed slots before the rest binding: pairwise from index 0.
         for (int i = 0; i < restIndex; i++) {
             if (i >= valueSize) break;
-            ClassNode valueType = getType(valueExpressions.get(i));
+            Expression valueExpr = valueExpressions.get(i);
+            ClassNode valueType = getType(valueExpr);
             ClassNode targetType = getType(tupleExpressions.get(i));
-            if (!isAssignableTo(valueType, targetType)) {
+            if (!isMultipleAssignmentCompatible(targetType, valueType, valueExpr)) {
                 addStaticTypeError("Cannot assign value of type " + prettyPrintType(valueType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                 return false;
             }
-            storeType(tupleExpressions.get(i), valueType);
+            storeType(tupleExpressions.get(i), isNullConstant(valueExpr) ? targetType : valueType);
         }
 
         // Fixed slots after the rest binding: anchored to the right of the value list.
@@ -2068,13 +2077,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             int lhsIdx = restIndex + 1 + j;
             int rhsIdx = valueSize - fixedAfter + j;
             if (rhsIdx < 0 || rhsIdx >= valueSize) continue;
-            ClassNode valueType = getType(valueExpressions.get(rhsIdx));
+            Expression valueExpr = valueExpressions.get(rhsIdx);
+            ClassNode valueType = getType(valueExpr);
             ClassNode targetType = getType(tupleExpressions.get(lhsIdx));
-            if (!isAssignableTo(valueType, targetType)) {
+            if (!isMultipleAssignmentCompatible(targetType, valueType, valueExpr)) {
                 addStaticTypeError("Cannot assign value of type " + prettyPrintType(valueType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                 return false;
             }
-            storeType(tupleExpressions.get(lhsIdx), valueType);
+            storeType(tupleExpressions.get(lhsIdx), isNullConstant(valueExpr) ? targetType : valueType);
         }
 
         // Rest position: container type derived from the LUB of absorbed value types.
@@ -2141,7 +2151,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         for (int i = 0; i < tupleSize; i++) {
             if (i == restIndex) continue;
             ClassNode targetType = getType(tupleExpressions.get(i));
-            if (!isAssignableTo(elementType, targetType)) {
+            if (!isMultipleAssignmentCompatible(targetType, elementType, null)) {
                 addStaticTypeError("Cannot assign value of type " + prettyPrintType(elementType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                 return false;
             }
@@ -2179,8 +2189,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private boolean checkRestAssignability(final Expression restExpr, final ClassNode inferredRestType, final Expression rightExpression) {
         if (!(restExpr instanceof Variable v)) return true;
         ClassNode declared = v.getOriginType();
-        if (declared == null || ClassHelper.isDynamicTyped(declared) || declared.equals(OBJECT_TYPE)) return true;
-        if (!isAssignableTo(inferredRestType, declared)) {
+        if (declared == null || ClassHelper.isDynamicTyped(declared)
+                || (declared.equals(OBJECT_TYPE) && !declared.isGenericsPlaceHolder())) return true;
+        if (!isMultipleAssignmentCompatible(declared, inferredRestType, null)) {
             addStaticTypeError("Cannot assign rest value of type " + prettyPrintType(inferredRestType)
                     + " to variable of type " + prettyPrintType(declared), rightExpression);
             return false;
@@ -2254,11 +2265,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             ClassNode targetType = getType(e);
             if (valueExpr != null) {
                 ClassNode valueType = getType(valueExpr);
-                if (!isAssignableTo(valueType, targetType)) {
+                if (!isMultipleAssignmentCompatible(targetType, valueType, valueExpr)) {
                     addStaticTypeError("Cannot assign value of type " + prettyPrintType(valueType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                     return false;
                 }
-                storeType(e, valueType);
+                storeType(e, isNullConstant(valueExpr) ? targetType : valueType);
             } else {
                 // Missing key — runtime semantics give null. Store Object as inferred type so
                 // any read uses the broadest type; declared types on binders are preserved.
@@ -2274,12 +2285,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         // Map<K, V> RHS: every binder resolves to V. STC won't complain about static "missing keys"
         // because Map keys aren't statically known.
         if (isOrImplements(rhsType, MAP_TYPE)) {
-            ClassNode parameterized = rhsType.equals(MAP_TYPE) ? rhsType : GenericsUtils.parameterizeType(rhsType, MAP_TYPE);
+            ClassNode parameterized = parameterizeMapType(rhsType);
             GenericsType[] gts = parameterized.getGenericsTypes();
-            ClassNode valueType = (gts != null && gts.length == 2) ? getCombinedBoundType(gts[1]) : OBJECT_TYPE;
+            ClassNode valueType = (gts != null && gts.length == 2) ? preserveTypeVariableOrBound(gts[1]) : OBJECT_TYPE;
             for (Expression e : tuple.getExpressions()) {
                 ClassNode targetType = getType(e);
-                if (!isAssignableTo(valueType, targetType)) {
+                if (!isMultipleAssignmentCompatible(targetType, valueType, null)) {
                     addStaticTypeError("Cannot assign value of type " + prettyPrintType(valueType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                     return false;
                 }
@@ -2299,7 +2310,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             visitPropertyExpression(pexp); // resolves type or records "No such property"
             ClassNode resolvedType = getType(pexp);
             ClassNode targetType = getType(e);
-            if (resolvedType != null && !isAssignableTo(resolvedType, targetType)) {
+            if (resolvedType != null && !isMultipleAssignmentCompatible(targetType, resolvedType, null)) {
                 addStaticTypeError("Cannot assign value of type " + prettyPrintType(resolvedType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                 ok = false;
                 continue;
@@ -2391,7 +2402,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
     }
 
-    private void addMapAssignmentConstructorErrors(final ClassNode leftRedirect, final Expression leftExpression, final MapExpression rightExpression) {
+    private void addMapAssignmentConstructorErrors(final ClassNode leftRedirect, final ClassNode leftExpressionType, final Expression leftExpression, final MapExpression rightExpression) {
         if (implementsInterfaceOrIsSubclassOf(LinkedHashMap_TYPE, leftRedirect)
                 || literalDefaultImplementation(leftRedirect, rightExpression) != null) {
             // GROOVY-11309: (? super LinkedHashMap) x = map literal
@@ -2403,7 +2414,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             ClassNode[] argTypes = {getType(rightExpression)};
             checkGroovyStyleConstructor(leftRedirect, argTypes, rightExpression);
             // perform additional type checking on arguments
-            checkGroovyConstructorMap(leftExpression, leftRedirect, rightExpression);
+            checkGroovyConstructorMap(leftExpression, leftExpressionType, rightExpression);
         }
     }
 
@@ -2572,7 +2583,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         if (rightExpression instanceof ListExpression) {
             addListAssignmentConstructorErrors(lTypeRedirect, leftExpressionType, rightExpressionType, rightExpression, assignmentExpression);
         } else if (rightExpression instanceof MapExpression) {
-            addMapAssignmentConstructorErrors(lTypeRedirect, leftExpression, (MapExpression) rightExpression);
+            addMapAssignmentConstructorErrors(lTypeRedirect, leftExpressionType, leftExpression, (MapExpression) rightExpression);
         }
         if (hasGStringStringError(leftExpressionType, rType, rightExpression)) {
             return false;
@@ -3139,10 +3150,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return null;
     }
 
+    private static ClassNode parameterizeMapType(final ClassNode type) {
+        if (isRawType(type)) return MAP_TYPE.getPlainNodeReference();
+        return type.equals(MAP_TYPE) ? type : GenericsUtils.parameterizeType(type, MAP_TYPE);
+    }
+
     private ClassNode getTypeForMapPropertyExpression(final ClassNode testClass, final PropertyExpression pexp) {
         if (isOrImplements(testClass, MAP_TYPE)) {
-            ClassNode mapType = testClass.equals(MAP_TYPE) ? testClass
-                    : GenericsUtils.parameterizeType(testClass, MAP_TYPE);
+            ClassNode mapType = parameterizeMapType(testClass);
             GenericsType[] gts = mapType.getGenericsTypes();//<K,V> params
             if (gts == null || gts.length != 2) gts = new GenericsType[] {
                 OBJECT_TYPE.asGenericsType(), OBJECT_TYPE.asGenericsType()
@@ -3151,7 +3166,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (!pexp.isSpreadSafe()) {
                 if (pexp.isImplicitThis() && isThisExpression(pexp.getObjectExpression()))
                     pexp.putNodeMetaData(DYNAMIC_RESOLUTION,Boolean.TRUE); // GROOVY-11387
-                return getCombinedBoundType(gts[1]);
+                return preserveTypeVariableOrBound(gts[1]);
             } else {
                 // map*.property syntax acts on Entry
                 switch (pexp.getPropertyAsString()) {
@@ -3630,7 +3645,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 componentType = inferComponentType(collectionType, null);
                 if (componentType == null) {
                     componentType = OBJECT_TYPE;
-                } else if (getUnwrapper(componentType).equals(forLoopVariableType)) {
+                } else if (isPrimitiveType(forLoopVariableType) && getUnwrapper(componentType).equals(forLoopVariableType)) {
                     componentType = forLoopVariableType; // prefer the primitive type
                 }
             }
@@ -3666,24 +3681,20 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             componentType = collectionType.getComponentType();
 
         } else if (isOrImplements(collectionType, ITERABLE_TYPE)) {
-            ClassNode col = GenericsUtils.parameterizeType(collectionType, ITERABLE_TYPE);
-            componentType = loopElementType(col.getGenericsTypes()[0]);
+            componentType = inferCollectionElementType(collectionType, ITERABLE_TYPE);
 
         } else if (isOrImplements(collectionType, MAP_TYPE)) { // GROOVY-6240
-            ClassNode col = GenericsUtils.parameterizeType(collectionType, MAP_TYPE);
+            ClassNode col = parameterizeMapType(collectionType);
             componentType = GenericsUtils.makeClassSafe0(MAP_ENTRY_TYPE, col.getGenericsTypes());
 
         } else if (isOrImplements(collectionType, STREAM_TYPE)) { // GROOVY-10476
-            ClassNode col = GenericsUtils.parameterizeType(collectionType, STREAM_TYPE);
-            componentType = loopElementType(col.getGenericsTypes()[0]);
+            componentType = inferCollectionElementType(collectionType, STREAM_TYPE);
 
         } else if (isOrImplements(collectionType, Iterator_TYPE)) { // GROOVY-10712
-            ClassNode col = GenericsUtils.parameterizeType(collectionType, Iterator_TYPE);
-            componentType = loopElementType(col.getGenericsTypes()[0]);
+            componentType = inferCollectionElementType(collectionType, Iterator_TYPE);
 
         } else if (isOrImplements(collectionType, ENUMERATION_TYPE)) { // GROOVY-6123
-            ClassNode col = GenericsUtils.parameterizeType(collectionType, ENUMERATION_TYPE);
-            componentType = loopElementType(col.getGenericsTypes()[0]);
+            componentType = inferCollectionElementType(collectionType, ENUMERATION_TYPE);
 
         } else if (isStringType(collectionType)) {
             componentType = STRING_TYPE;
@@ -3693,10 +3704,10 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return componentType;
     }
 
-    private static ClassNode loopElementType(final GenericsType elementArg) {
-        return elementArg.isPlaceholder() && !isInferencePlaceholder(elementArg)
-                ? elementArg.getType()
-                : getCombinedBoundType(elementArg);
+    private static ClassNode inferCollectionElementType(final ClassNode collectionType, final ClassNode targetInterface) {
+        if (isRawType(collectionType)) return OBJECT_TYPE;
+        ClassNode col = GenericsUtils.parameterizeType(collectionType, targetInterface);
+        return preserveTypeVariableOrBound(col.getGenericsTypes()[0]);
     }
 
     /**
@@ -4418,6 +4429,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                         dummy.setSourcePosition(expression);
                         dummy.visit(this);
                     }
+                    FunctorSignatureResolver.checkMethodPointerReturnType(this, expression, expression.getNodeMetaData(PARAMETER_TYPE),
+                            Collections.singletonList(type), type);
                 }
                 return;
             }
@@ -8578,7 +8591,7 @@ trying: for (ClassNode[] signature : signatures) {
                 if (isOrImplements(iteratorType, Iterator_TYPE) && (iteratorGenerics != null
                         // ignore the iterator(Object) extension method, since it makes *everything* appear iterable
                         || !mce.<MethodNode>getNodeMetaData(DIRECT_METHOD_CALL_TARGET).getDeclaringClass().equals(OBJECT_TYPE))) {
-                    componentType = iteratorGenerics != null ? loopElementType(iteratorGenerics[0]) : OBJECT_TYPE;
+                    componentType = iteratorGenerics != null ? preserveTypeVariableOrBound(iteratorGenerics[0]) : OBJECT_TYPE;
                 }
             }
         }
@@ -9137,12 +9150,13 @@ trying: for (ClassNode[] signature : signatures) {
     }
 
     private static ClassNode makeSelf(final ClassNode trait) {
-        Set<ClassNode> selfTypes = Traits.collectSelfTypes(trait, new LinkedHashSet<>());
+        ClassNode parameterizedTrait = isRawType(trait) ? trait.redirect() : trait;
+        Set<ClassNode> selfTypes = Traits.collectSelfTypes(parameterizedTrait, new LinkedHashSet<>());
         if (!selfTypes.isEmpty()) {
-            selfTypes.add(trait);
+            selfTypes.add(parameterizedTrait);
             return newIntersectionTypeClassNode(selfTypes);
         }
-        return trait;
+        return parameterizedTrait;
     }
 
     private ClassNode makeSuper() {

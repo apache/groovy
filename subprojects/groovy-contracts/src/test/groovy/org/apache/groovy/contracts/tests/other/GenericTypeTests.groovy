@@ -126,7 +126,11 @@ class GenericTypeTests extends BaseTestClass {
             @groovy.transform.CompileStatic
             @Invariant({ property.size() >= 0 })
             class A<T extends java.util.List> {
-                T property = []
+                T property
+
+                A(T property) {
+                    this.property = property
+                }
 
                 @Ensures({ result != null })
                 public <U> U m(U ref) { ref }
@@ -134,7 +138,7 @@ class GenericTypeTests extends BaseTestClass {
             }
         """
 
-        def a = create_instance_of(source)
+        def a = create_instance_of(source, [[]])
         assert a.m('test') == 'test'
     }
 }

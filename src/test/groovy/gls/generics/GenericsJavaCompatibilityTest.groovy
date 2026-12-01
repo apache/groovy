@@ -6791,7 +6791,7 @@ final class GenericsJavaCompatibilityTest {
                     return x;
                 }
             }
-        ''', 'incompatible types', 'Incompatible generic argument types')
+        ''', 'incompatible types', 'Cannot assign value of type java.lang.String to variable of type T')
 
         assertNegativeCompile('gls.generics.test.PecsNestedLowerBoundMismatch', '''
             package gls.generics.test;

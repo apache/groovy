@@ -676,6 +676,10 @@ public abstract class StaticTypeCheckingSupport {
      * use {@link #isAssignableTo(ClassNode, ClassNode)}, and casts use {@code StaticTypeCheckingVisitor#checkCast}.
      * A new check of a value against a type should use the one of these that matches, rather than rules of its own,
      * so that the same value is accepted in the same context everywhere.
+     * <p>
+     * When {@code left} is a rigid (in-scope) type variable, only {@code null}, an adaptable inference placeholder
+     * whose upper bound admits {@code left}, or a type variable whose upper-bound chain reaches {@code left} is
+     * compatible (JLS §4.10.2).
      *
      * @param left  the class to be assigned to
      * @param right the assignee class
@@ -714,15 +718,10 @@ public abstract class StaticTypeCheckingSupport {
                 return true; // addPrecisionErrors checks values
             }
             if (GeneralUtils.isOrImplements(right, Collection_TYPE)) {
-                var elementType = GenericsUtils.parameterizeType(right, Collection_TYPE).getGenericsTypes()[0];
-                return isObjectType(leftItemType) // Object[] can accept any collection element type(s)
-                    || (elementType.getLowerBound() == null && isCovariant(extractType(elementType), getWrapper(leftItemType)));
-                    //  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ GROOVY-8984: "? super T" is only compatible with an Object[] target
+                return isCollectionElementAssignableToArrayComponent(leftItemType, extractCollectionElementType(right, Collection_TYPE));
             }
             if (GeneralUtils.isOrImplements(right, BaseStream_TYPE)) {
-                var elementType = GenericsUtils.parameterizeType(right, BaseStream_TYPE).getGenericsTypes()[0];
-                return isObjectType(leftItemType) // Object[] can accept any stream API element type(s)
-                    || (elementType.getLowerBound() == null && isCovariant(extractType(elementType), getWrapper(leftItemType)));
+                return isCollectionElementAssignableToArrayComponent(leftItemType, extractCollectionElementType(right, BaseStream_TYPE));
             }
         }
 
@@ -733,6 +732,9 @@ public abstract class StaticTypeCheckingSupport {
         // erasure, so redirect identity is not type-variable identity.
         if (GenericsType.areDistinctTypeVariables(left, right)) {
             return false;
+        }
+        if (left.isGenericsPlaceHolder()) { // must precede redirect equality and concrete conversions
+            return checkCompatiblePlaceholderAssignment(left, right, leftRedirect, rightRedirect);
         }
         if (leftRedirect == rightRedirect) return true;
 
@@ -757,11 +759,6 @@ public abstract class StaticTypeCheckingSupport {
             if (isNumberType(rightRedirect) || isBigDecimalType(rightRedirect)) {
                 return true;
             }
-        } else if (left.isGenericsPlaceHolder()) { // must precede non-final types
-            return right.getUnresolvedName().charAt(0) != '#' // RHS not adaptable
-                    ? left.asGenericsType().isCompatibleWith(right) // GROOVY-7307, GROOVY-9952, GROOVY-11026
-                    : implementsInterfaceOrSubclassOf(leftRedirect, rightRedirect); // GROOVY-10067, GROOVY-10342
-
         } else if (isBigDecimalType(leftRedirect) || Number_TYPE.equals(leftRedirect)) {
             // BigDecimal or Number can be assigned any derivative of java.lang.Number
             if (isNumberType(rightRedirect) || rightRedirect.isDerivedFrom(Number_TYPE)) {
@@ -803,10 +800,24 @@ public abstract class StaticTypeCheckingSupport {
         return right.isGenericsPlaceHolder() && right.asGenericsType().isCompatibleWith(left);
     }
 
-    private static boolean isGroovyConstructorCompatible(final Expression rightExpression) {
-        return rightExpression instanceof ListExpression
-                || rightExpression instanceof MapExpression
-                || rightExpression instanceof ArrayExpression;
+    private static GenericsType extractCollectionElementType(final ClassNode source, final ClassNode targetInterface) {
+        Map<GenericsTypeName, GenericsType> connections = new HashMap<>(2);
+        extractGenericsConnections(connections, source, targetInterface.redirect());
+        GenericsType element = connections.get(new GenericsTypeName(targetInterface.redirect().getGenericsTypes()[0].getName()));
+        return element != null ? element : OBJECT_TYPE.asGenericsType();
+    }
+
+    private static boolean isCollectionElementAssignableToArrayComponent(final ClassNode leftItemType, final GenericsType elementType) {
+        if (isObjectType(leftItemType) && !leftItemType.isGenericsPlaceHolder()) {
+            return true; // Object[] can accept any collection/stream element type(s)
+        }
+        if (elementType.getLowerBound() != null) {
+            return false; // GROOVY-8984: "? super T" is only compatible with an Object[] target
+        }
+        if (leftItemType.isGenericsPlaceHolder()) {
+            return isSubtypeOfRigidTypeVariable(preserveTypeVariableOrBound(elementType), leftItemType);
+        }
+        return isCovariant(extractType(elementType), getWrapper(leftItemType));
     }
 
     /**
@@ -820,6 +831,22 @@ public abstract class StaticTypeCheckingSupport {
             return type.getGenericsTypes() != null ? type : GenericsUtils.makeClassSafe0(type, genericsType);
         }
         return getCombinedBoundType(genericsType);
+    }
+
+    private static boolean checkCompatiblePlaceholderAssignment(final ClassNode left, final ClassNode right, final ClassNode leftRedirect, final ClassNode rightRedirect) {
+        if (isInferencePlaceholder(left)) {
+            return left.asGenericsType().isCompatibleWith(right);
+        }
+        if (isInferencePlaceholder(right)) {
+            return implementsInterfaceOrSubclassOf(leftRedirect, rightRedirect); // GROOVY-10067, GROOVY-10342
+        }
+        return isSubtypeOfRigidTypeVariable(right, left); // GROOVY-7307, GROOVY-9952, GROOVY-11026
+    }
+
+    private static boolean isGroovyConstructorCompatible(final Expression rightExpression) {
+        return rightExpression instanceof ListExpression
+                || rightExpression instanceof MapExpression
+                || rightExpression instanceof ArrayExpression;
     }
 
     /**
@@ -2114,7 +2141,7 @@ out:    for (ClassNode type : todo) {
      * a type variable is not a subtype of one. So {@code Class<? extends List>} is
      * not a {@code Class<? extends List<String>>}, and {@code Class<? extends Number>}
      * is not a {@code Class<? extends T>} for {@code T extends Number}. A type variable
-     * is taken as its bound, and within the bounds a raw type argument is not a
+     * is taken as its bounds, and within the bounds a raw type argument is not a
      * parameterized one: {@code List<List>} is not a {@code List<List<String>>}.
      * A raw type that is not within the bound of a wildcard stays an unchecked conversion.
      *

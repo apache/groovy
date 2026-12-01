@@ -41,7 +41,7 @@ final class Groovy12469 {
 
             @CompileStatic
             <T extends Annotation> T getRetention(Class<T> clazz) {
-                Target.getAnnotation(Target)
+                (T) Target.getAnnotation(Target)
             }
 
             @CompileStatic

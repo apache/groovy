@@ -2682,6 +2682,22 @@ conversion now follow JLS §4.5.1 and §5.1.10 (Producer-Extends, Consumer-Super
 - `ClassTag.of(...)` rejects unresolved wildcard type arguments instead of
   erasing them.
 
+### Groovy 7 — assigning concrete values to a rigid type variable is rejected consistently (GROOVY-9952)
+
+Under `@TypeChecked` and `@CompileStatic`, assigning a concrete value (or an
+unrelated type variable) to a rigid in-scope type variable `T` is now rejected
+in `StaticTypeCheckingSupport.checkCompatibleAssignmentTypes` and across all
+target contexts that share assignment semantics: fields, properties, explicit
+setters, local variables, map-style constructors, `for` loops,
+array/collection/stream conversions into `T[]`, multiple/destructuring
+assignments, `Closure<T>` return types, and constructor/method references
+targeting `T`. Previously, only direct assignments and method returns caught a
+subset of these via generic-argument checks, while the remaining contexts
+compiled and failed at run time with `ClassCastException`. Valid code using
+`null`, explicit casts `(T) value`, the same or subtype type variable
+(`<U extends T>`), adaptable generic method returns, or raw types (`Map`,
+`List`, raw generic classes) continues to compile.
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

@@ -25,6 +25,7 @@ import org.codehaus.groovy.ast.GenericsType
 import org.codehaus.groovy.ast.tools.GenericsUtils
 import org.codehaus.groovy.control.MultipleCompilationErrorsException
 import org.codehaus.groovy.tools.javac.JavaAwareCompilationUnit
+import org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport
 import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -9536,7 +9537,246 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
                     item = 123
                 }
             }
-        ''', 'Incompatible generic argument types. Cannot assign java.lang.Integer to: T'
+        ''', 'Cannot assign value of type java.lang.Integer to variable of type T'
+    }
+
+    // GROOVY-9952
+    @Test
+    void testTypeVariableAssignmentCompatibility() {
+        // Original GROOVY-9952 reproducer: assigning concrete type Y to field of type T
+        shouldFailWithMessages '''
+            class Y {}
+            class X<T> {
+                T x
+                X() {
+                    this.x = new Y()
+                }
+                T foo() { return this.x }
+            }
+        ''',
+            'Cannot assign value of type Y to variable of type T'
+
+        // Direct field, attribute, initializer, local, setter, return, closure, lambda, and anonymous class targets
+        for (code in [
+            'class Y {}; class X<T> { private T x; X() { this.x = new Y() } }',
+            'class Y {}; class X<T> { T x; X() { x = new Y() } }',
+            'class Y {}; class X<T> { T x; X() { this.@x = new Y() } }',
+            'class Y {}; class X<T> { T x = new Y() }',
+            'class Y {}; class X<T> { void m() { T x = new Y() } }',
+            'class X<T> { void m() { T x = new Object() } }',
+            'class Y {}; class X<T> { void setX(T v) {}; void m() { this.x = new Y() } }',
+            'class Y {}; class X<T> { T m() { return new Y() } }',
+            'class X<T> { void m() { T x = { -> 1 } } }',
+            'class X<T> { void m() { T x = new Object() {} } }',
+            'class X<T> { T m() { return { -> 1 } } }',
+            'class X<T> { T m() { return new Object() {} } }',
+            'class X<T, U> { void m(U u) { T x = u } }',
+            'class X<T> { def <U extends Number> U makeNum() { null }; void m() { T x = makeNum() } }',
+            'class Y {}; class X<T> { T x; void m() { new X<T>(x: new Y()) } }',
+            'class Y {}; class X<T> { T x; void m() { X<T> o = [x: new Y()] } }',
+            'class Y {}; class X<T> { void setX(T v) {}; void m() { new X<T>(x: new Y()) } }',
+            'class Y {}; record Rec<T>(T x) { void m() { new Rec<T>(new Y()) } }',
+            'class Y {}; record Rec<T>(T x) { void m() { Rec<T> r = [x: new Y()] } }',
+        ]) {
+            shouldFailWithMessages code, 'Cannot'
+        }
+
+        // Loops and array/collection/stream conversions into T / T[]
+        shouldFailWithMessages '''
+            import java.util.stream.Stream
+            class Y {}
+            class X<T> {
+                void loops(List<Object> objs, Y[] ys) {
+                    for (T a in objs) {}
+                    for (T b : ys) {}
+                }
+                void arrays(Object[] objs, Y[] ys, List<Y> yList, Stream<Y> yStream, List<? super T> superList, List rawList) {
+                    T[] a1 = objs
+                    T[] a2 = ys
+                    T[] a3 = [new Y()]
+                    T[] a4 = yList
+                    T[] a5 = yStream
+                    T[] a6 = superList
+                    T[] a7 = rawList
+                }
+            }
+        ''',
+            'Cannot loop with element of type T with collection of type java.util.List<java.lang.Object>',
+            'Cannot loop with element of type T with collection of type Y[]',
+            'Cannot assign value of type java.lang.Object[] to variable of type T[]',
+            'Cannot assign value of type Y[] to variable of type T[]',
+            'Cannot assign value of type Y into array of type T[]',
+            'Cannot assign value of type java.util.List<Y> to variable of type T[]',
+            'Cannot assign value of type java.util.stream.Stream<Y> to variable of type T[]',
+            'Cannot assign value of type java.util.List<? super T> to variable of type T[]',
+            'Cannot assign value of type java.util.List to variable of type T[]'
+
+        // Multiple / destructuring assignments (positional, rest literal & declared, map-style literal & declared)
+        shouldFailWithMessages '''
+            class Y {}
+            class Bean { Y v }
+            class X<T> {
+                void m(List<Object> objs, Map<String, Object> map, Bean bean) {
+                    def (T a, T b) = [new Y(), new Y()]
+                    def (T[] arr) = [new Y[0]]
+                    def (T h, *r1) = [new Y(), new Y()]
+                    def (*r2, T tail) = [new Y(), new Y()]
+                    def (first, T *r3) = [1, 2]
+                    def (T fromList, *r4) = objs
+                    def (k: T m1) = [k: new Y()]
+                    def (k: T m2) = map
+                    def (v: T m3) = bean
+                }
+            }
+        ''',
+            'Cannot assign value of type Y to variable of type T',
+            'Cannot assign value of type Y[] to variable of type T[]',
+            'Cannot assign value of type Y to variable of type T',
+            'Cannot assign value of type Y to variable of type T',
+            'Cannot assign rest value of type java.util.List<java.lang.Integer> to variable of type T',
+            'Cannot assign value of type java.lang.Object to variable of type T',
+            'Cannot assign value of type Y to variable of type T',
+            'Cannot assign value of type java.lang.Object to variable of type T',
+            'Cannot assign value of type Y to variable of type T'
+
+        // Closure<T> and Supplier<T> method/constructor reference and pointer return types
+        shouldFailWithMessages '''
+            import java.util.function.*
+            class Y {}
+            class X<T, U> {
+                static Y mkY() { new Y() }
+                U getU() { null }
+                void m() {
+                    Closure<T> c = { -> new Y() }
+                    Supplier<T> s1 = Y::new
+                    Supplier<T> s2 = X.&mkY
+                    Supplier<T> s3 = this::getU
+                    Supplier<String> s4 = Object::new
+                    IntSupplier s5 = String::new
+                }
+            }
+        ''',
+            'Cannot return value of type Y for closure expecting T',
+            'Invalid return type: Y is not convertible to T',
+            'Invalid return type: Y is not convertible to T',
+            'Invalid return type: U is not convertible to T',
+            'Invalid return type: java.lang.Object is not convertible to java.lang.String',
+            'Invalid return type: java.lang.String is not convertible to int'
+
+        // Valid programs: raw types, null, explicit cast, same/subtype type variables, generic calls, void/compatible ::new
+        assertScript '''
+            import java.util.function.*
+            import java.util.stream.Stream
+            class Y {}
+            class Bean<E> { E v }
+            class X<T, S extends T> {
+                T x
+                X() {}
+                X(T x) { this.x = x }
+                def <R> R make() { null }
+                S getS() { null }
+                T check(T t, S s, List<T> tList, List<S> sList, List<? extends T> extList, Stream<T> tStream,
+                        Map<String, T> tMap, Map<String, S> sMap, Bean<T> bean, List rawList) {
+                    this.x = t
+                    this.x = s
+                    this.x = null
+                    this.x = (T) new Y()
+                    T fromGeneric = make()
+                    T fromMap = tMap.k
+                    T fromSubMap = sMap.k
+                    for (T e in tList) { T v = e }
+                    for (T e in sList) { T v = e }
+                    for (T e in extList) { T v = e }
+                    T[] a1 = tList
+                    T[] a2 = sList
+                    T[] a3 = extList
+                    T[] a4 = tStream
+                    T[] a5 = [t, s, null]
+                    Object[] objs = [new Y()]
+                    Object[] objsFromList = tList
+                    Object[] objsFromRaw = rawList
+                    def (T p1, T p2) = [t, null]
+                    T fromNullPos = p2
+                    def (T p3, List<T> *r1, T p4) = [null, t, null]
+                    def (T p5, Object *r2) = tList
+                    def (k: T p6) = [k: t]
+                    def (k: T p6n) = [k: null]
+                    def (k: T p7) = [:]
+                    def (k: T p8) = tMap
+                    def (k: T p9) = sMap
+                    def (v: T p10) = bean
+                    Closure<T> c1 = { -> t }
+                    Closure<T> c2 = { -> s }
+                    Supplier<T> sup1 = this::getS
+                    Supplier<T> sup2 = this::make
+                    def unassignedRef = StringBuilder::new
+                    Consumer<String> voidCtor = StringBuilder::new
+                    Supplier<List<String>> listCtor = ArrayList::new
+                    IntFunction<List<String>[]> arrCtor = List[]::new
+                    voidCtor.accept('ok')
+                    assert unassignedRef != null && listCtor.get().isEmpty()
+                    assert arrCtor.apply(1).length == 1
+                    assert c1.call().is(t) && c2.call().is(s)
+                    assert sup1.get() == null && sup2.get() == null
+                    assert fromGeneric == null && fromMap == null && fromSubMap == null && fromNullPos == null
+                    assert a1.length == 1 && a2.length == 1 && a3.length == 1 && a4.length == 1 && a5.length == 3
+                    assert objs.length == 1 && objsFromList.length == 1 && objsFromRaw.length == 0
+                    assert p1.is(t) && p2 == null && p3 == null && p4 == null && p5.is(t) && p6.is(t) && p6n == null && p7 == null && p8 == null && p9 == null && p10 == null
+                    assert r1.size() == 1 && r2 instanceof List
+                    t
+                }
+                <U extends T, V extends U> T transitive(Map<String, V> vMap, V v) {
+                    T a = v
+                    T b = vMap.k
+                    a
+                }
+            }
+            Map rawMap = [:]
+            rawMap['k'] = 'v'
+            rawMap.m = 'w'
+            HashMap rawHashMap = [:]
+            rawHashMap.foo = 1
+            TreeMap rawTreeMap = [a: 1]
+            TreeMap<String, Integer> typedTreeMap = [b: 2, a: 1]
+            def (foo: Object rawVal) = rawHashMap
+            ArrayList rawArrayList = ['x']
+            for (Object e in rawArrayList) { assert e == 'x' }
+            for (Map.Entry e in rawHashMap) { assert e.key == 'foo' && e.value == 1 }
+            List rawList = []
+            rawList[0] = 'x'
+            X rawBox = new X()
+            rawBox.x = new Y()
+            trait Holder<T> {
+                T hold
+                T getHoldValue() { hold }
+                T copyHold() { getHoldValue() }
+            }
+            class StringHolder implements Holder<String> {}
+            def holder = new StringHolder()
+            holder.hold = 'ok'
+            def box = new X<String, String>('init')
+            assert box.check('a', 'b', ['a'], ['b'], ['a'], Stream.of('a'), [:], [:], new Bean<String>(), []) == 'a'
+            assert box.transitive([:], 'v') == 'v'
+            assert rawMap == [k: 'v', m: 'w'] && rawHashMap == [foo: 1] && rawTreeMap == [a: 1] && typedTreeMap.firstKey() == 'a'
+            assert rawVal == 1 && rawList == ['x'] && rawBox.x instanceof Y && holder.copyHold() == 'ok'
+        '''
+
+        shouldFailWithMessages '''
+            TreeMap<String, Integer> m = [a: 'bad']
+            trait BadHolder<T> {
+                T bad() { 'not-T' }
+            }
+        ''',
+            'Cannot assign value of type java.lang.String to variable of type java.lang.Integer',
+            'Cannot return value of type java.lang.String for method returning T'
+
+        // Direct API check for adaptable inference-placeholder target (#T)
+        def numInference = ClassHelper.makeWithoutCaching('#T').tap {
+            genericsPlaceHolder = true
+            genericsTypes = [new GenericsType(it, [ClassHelper.Number_TYPE] as ClassNode[], null).tap { placeholder = true }] as GenericsType[]
+        }
+        assert StaticTypeCheckingSupport.checkCompatibleAssignmentTypes(numInference, ClassHelper.Integer_TYPE)
+        assert !StaticTypeCheckingSupport.checkCompatibleAssignmentTypes(numInference, ClassHelper.STRING_TYPE)
     }
 
     @Test
