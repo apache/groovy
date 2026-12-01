@@ -555,6 +555,19 @@ enum, for a protected constructor of another package, and for a protected or pac
 that a `GroovyClassLoader` defined in another compilation, such as a class of an earlier `GroovyShell` parse. In a
 GraalVM native image, these run-time cases still need reflection metadata for the constructors.
 
+Likewise, for overloaded methods, static compilation (`@CompileStatic`) selects the target method at compile time
+using the declared parameter types of the functional interface, matching Java. Under dynamic Groovy and
+`@TypeChecked` (which preserves dynamic runtime semantics), `::` behaves like `.&` and selects among overloads at
+run time using the actual argument types; `@TypeChecked` therefore verifies that every overload selectable at run
+time satisfies the functional interface's return type:
+
+[source,groovy]
+----
+include::../test/OperatorsTest.groovy[tags=method_refs_overload_dispatch,indent=0]
+----
+<1> `@CompileStatic` binds `pick(Object)` from the declared `Function<Object, String>` parameter type
+<2> `@TypeChecked` keeps dynamic dispatch, selecting `pick(String)` from the runtime argument `'x'`
+
 == Regular expression operators
 
 === Pattern operator

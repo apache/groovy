@@ -889,6 +889,162 @@ final class MethodReferenceTest {
         assert err.message =~ /Possible loss of precision from long to int/
     }
 
+    // GROOVY-12781
+    @Test
+    void testOverloadedMethodReferenceStaticVsDynamicDispatchAndSoundness() {
+        assertScript shell, '''
+            class C {
+                static String pick(String s) { 'String' }
+                static String pick(Object o) { 'Object' }
+                static Integer narrow(String s) { 1 }
+                static List narrow(Object o) { ['Object'] }
+                Integer inst(String s) { 1 }
+                List inst(Object o) { ['Object'] }
+            }
+            class Base {
+                Object value() { 'base' }
+            }
+            class Sub extends Base {
+                @Override
+                String value() { 'sub' }
+            }
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+
+            @CompileStatic
+            void checkStatic() {
+                Function<Object, String> f = C::pick
+                assert f.apply('x') == 'Object'
+                Function<Object, List> g = C::narrow
+                assert g.apply('x') == ['Object']
+                Function<Object, List> h = toFunction(C::narrow)
+                assert h.apply('x') == ['Object']
+                BiFunction<C, Object, List> inst = C::inst
+                assert inst.apply(new C(), 'x') == ['Object']
+                Supplier<String> sup = new Sub().&value
+                assert sup.get() == 'sub'
+            }
+
+            @TypeChecked
+            void checkTypeChecked() {
+                Function<Object, String> f = C::pick
+                assert f.apply('x') == 'String'
+                Function<String, Integer> exact = C::narrow
+                assert exact.apply('x') == 1
+                Function<Object, Object> common = C::narrow
+                assert common.apply('x') == 1
+                assert common.apply(42) == ['Object']
+                Supplier<String> sup = new Sub().&value
+                assert sup.get() == 'sub'
+            }
+
+            checkStatic()
+            checkTypeChecked()
+        '''
+
+        for (code in [
+            '@TypeChecked void m() { Function<Object, List> f = C::narrow }',
+            '@TypeChecked void m() { Function<Object, List> f = C.&narrow }',
+            '@CompileStatic void m() { Function<Object, List> f = C.&narrow }',
+            '@TypeChecked void m() { BiFunction<C, Object, List> f = C::inst }',
+            '@TypeChecked void m() { BiFunction<C, Object, List> f = C.&inst }',
+            '@CompileStatic void m() { BiFunction<C, Object, List> f = C.&inst }',
+            '@TypeChecked void m() { Function<Number, Integer> f = Math.&abs }',
+            '@CompileStatic void m() { Function<Number, Integer> f = Math.&abs }'
+        ]) {
+            def err = shouldFail shell, """
+                class C {
+                    static Integer narrow(String s) { 1 }
+                    static List narrow(Object o) { [] }
+                    Integer inst(String s) { 1 }
+                    List inst(Object o) { [] }
+                }
+                $code
+            """
+            assert err.message.contains('Invalid return type')
+        }
+
+        def err = shouldFail shell, '''
+            class C {
+                static Integer narrow(String s) { 1 }
+                static List narrow(Object o) { [] }
+            }
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+            @TypeChecked
+            void m() {
+                Function<Object, List> f = toFunction(C::narrow)
+            }
+        '''
+        assert err.message.contains('Incompatible generic argument types')
+    }
+
+    @Test
+    void testDynamicMethodPointerAndReferenceEmptySelectableSetAndOpenCall() {
+        // Dynamic dispatch (.& and @TypeChecked ::) must reject when no overload matches the SAM parameters
+        for (code in [
+            '@CompileStatic void m(C c) { Function<Date, String> f = c.&takeString }',
+            '@TypeChecked void m(C c) { Function<Date, String> f = c.&takeString }',
+            '@CompileStatic void m() { Function<Date, String> f = C.&staticTakeString }',
+            '@TypeChecked void m() { Function<Date, String> f = C::staticTakeString }',
+            '@CompileStatic void m() { Supplier<String> s = C.&staticTakeString }',
+            '@TypeChecked void m() { Supplier<String> s = C::staticTakeString }',
+        ]) {
+            def err = shouldFail shell, """
+                class C {
+                    String takeString(String s) { s }
+                    static String staticTakeString(String s) { s }
+                }
+                $code
+            """
+            assert err.message.contains('Cannot find matching method')
+        }
+
+        // Open generic call wrapping dynamic method pointer or @TypeChecked method reference,
+        // plus explicit type arguments and concrete SAM parameter types (not open)
+        for (code in [
+            '@CompileStatic void m() { Function<Object, List> f = toFunction(C.&narrow) }',
+            '@TypeChecked void m() { Function<Object, List> f = toFunction(C.&narrow) }',
+            '@CompileStatic void m(C c) { Function<Date, String> f = toFunction(c.&takeString) }',
+            '@TypeChecked void m() { Function<Date, String> f = toFunction(C::staticTakeString) }',
+            '@CompileStatic void m() { Function<Date, String> f = this.<Date, String>toFunction(C.&staticTakeString) }',
+            '@CompileStatic void m() { Function<Date, String> f = takeDate(C.&staticTakeString) }',
+        ]) {
+            def err = shouldFail shell, """
+                class C {
+                    static Integer narrow(String s) { 1 }
+                    static List narrow(Object o) { [] }
+                    String takeString(String s) { s }
+                    static String staticTakeString(String s) { s }
+                }
+                def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+                def <R> Function<Date, R> takeDate(Function<Date, R> fn) { fn }
+                $code
+            """
+            assert err.message.contains('Incompatible generic argument types') || err.message.contains('Cannot find matching method')
+        }
+
+        assertScript shell, '''
+            class C {
+                static Integer narrow(String s) { 1 }
+                static List narrow(Object o) { ['obj'] }
+            }
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+            def <T, R> Consumer<T> consumeFrom(Function<T, R> fn) { { T t -> fn.apply(t) } }
+
+            @TypeChecked
+            void checkTypeChecked() {
+                Function<String, Integer> exact = toFunction(C::narrow)
+                assert exact.apply('a') == 1
+                Function<Object, Object> common = toFunction(C::narrow)
+                assert common.apply('a') == 1
+                assert common.apply(42) == ['obj']
+                Consumer<CharSequence> consumed = consumeFrom(C::narrow)
+                consumed.accept('a')
+                consumed.accept(new StringBuilder('b'))
+            }
+            checkTypeChecked()
+        '''
+    }
+
     // GROOVY-12623: a method pointer still selects its method at run time
     @Test
     void testMethodPointerFromTypeParameterReturnType() {

@@ -2641,6 +2641,17 @@ Under `@TypeChecked` and `@CompileStatic`:
   now compile under both `@TypeChecked` and `@CompileStatic`, while raw,
   unbounded, or non-comparable targets remain compile errors.
 
+### Groovy 7 — dynamically dispatched overloaded method references and pointers check every runtime-selectable overload (GROOVY-12781)
+
+Under `@TypeChecked`, `::` keeps dynamic runtime dispatch (like `.&`), while
+under `@CompileStatic`, `::` selects the overload at compile time from the
+functional interface's declared parameter types (matching Java). Where
+dispatch is dynamic (`::` under `@TypeChecked`, or `.&`), the type checker
+now rejects calls where no overload is selectable for the functional
+interface's parameter types and verifies that every overload selectable at run
+time returns a compatible type, rejecting cases where a narrower overload
+would fail at run time with a cast error.
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

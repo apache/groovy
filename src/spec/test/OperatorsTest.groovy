@@ -406,6 +406,37 @@ assert user.@name == 'Bob'                   // <1>
     }
 
     @Test
+    void testMethodReferenceOverloadDispatch() {
+        assertScript '''
+            // tag::method_refs_overload_dispatch[]
+            import groovy.transform.CompileStatic
+            import groovy.transform.TypeChecked
+            import java.util.function.Function
+
+            class Picker {
+                static String pick(String s) { 'String' }
+                static String pick(Object o) { 'Object' }
+            }
+
+            @CompileStatic
+            String pickStatic() {
+                Function<Object, String> f = Picker::pick
+                f.apply('x')
+            }
+
+            @TypeChecked
+            String pickTypeChecked() {
+                Function<Object, String> f = Picker::pick
+                f.apply('x')
+            }
+
+            assert pickStatic() == 'Object'       // <1>
+            assert pickTypeChecked() == 'String'  // <2>
+            // end::method_refs_overload_dispatch[]
+        '''
+    }
+
+    @Test
     void testRegularExpressionOperators() {
         def pattern = 'foo'
         // tag::pattern_op[]

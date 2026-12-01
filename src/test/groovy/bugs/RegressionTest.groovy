@@ -5657,7 +5657,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12781: A method reference to overloaded methods selects by declared parameter types under @CompileStatic and by argument types under @TypeChecked
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12781() {
         assertScript '''
             import java.util.function.Function
@@ -5670,9 +5670,37 @@ def cfg = new ConfigSlurper().parse("""
                 Function<Object, String> f = C::pick
                 f.apply('x')
             }
-            assert cs() == 'String'
+            @groovy.transform.TypeChecked
+            def tc() {
+                Function<Object, String> f = C::pick
+                f.apply('x')
+            }
+            def dyn() {
+                Function<Object, String> f = C::pick
+                f.apply('x')
+            }
+            // @CompileStatic selects by the SAM's declared parameter types (like Java);
+            // @TypeChecked preserves dynamic Groovy dispatch by runtime argument types
+            assert cs() == 'Object'
+            assert tc() == 'String'
+            assert dyn() == 'String'
         '''
 
+        // Under @TypeChecked, every runtime-selectable overload must satisfy the SAM return type
+        def err = shouldFail '''
+            import java.util.function.Function
+            class C {
+                static Integer pick(String s) { 1 }
+                static List pick(Object o) { [] }
+            }
+            @groovy.transform.TypeChecked
+            def tc() {
+                Function<Object, List> f = C::pick
+                f.apply('x')
+            }
+            tc()
+        '''
+        assert err.message.contains('Invalid return type')
     }
 
     // GROOVY-12783: SC: a lambda or method reference returning to a functional interface that declares a String does not convert the value

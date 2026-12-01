@@ -92,4 +92,35 @@ final class StaticCompilationIntroTest {
     void testTypeSafeProgramFixedWithCompileStatic() {
         assertScript(TYPESAFE_COMPILESTATIC_PROGRAM+RUNTIME_MAGIC+RUN)
     }
+
+    @Test
+    void testMethodReferenceDispatchDifference() {
+        assertScript '''
+            // tag::method_ref_dispatch_difference[]
+            import groovy.transform.CompileStatic
+            import groovy.transform.TypeChecked
+            import java.util.function.Function
+
+            class OverloadTarget {
+                static String describe(String s) { 'String' }
+                static String describe(Object o) { 'Object' }
+            }
+
+            @TypeChecked
+            String dynamicDispatch() {
+                Function<Object, String> f = OverloadTarget::describe
+                f.apply('hello')
+            }
+
+            @CompileStatic
+            String staticDispatch() {
+                Function<Object, String> f = OverloadTarget::describe
+                f.apply('hello')
+            }
+
+            assert dynamicDispatch() == 'String'
+            assert staticDispatch() == 'Object'
+            // end::method_ref_dispatch_difference[]
+        '''
+    }
 }

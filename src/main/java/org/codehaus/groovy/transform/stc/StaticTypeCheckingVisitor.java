@@ -4422,6 +4422,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
             ClassNode receiverType = null;
             List<MethodNode> candidates = EMPTY_METHODNODE_LIST;
+            List<MethodNode> visibleCandidates = EMPTY_METHODNODE_LIST;
             for (Receiver<String> currentReceiver : receivers) {
                 receiverType = wrapTypeIfNecessary(currentReceiver.getType());
 
@@ -4433,6 +4434,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
                 candidates.addAll(findDGMMethodsForClassNode(getSourceUnit().getClassLoader(), receiverType, nameText));
 
+                visibleCandidates = filterMethodsByVisibility(candidates, typeCheckingContext.getEnclosingClassNode());
                 if (candidates.size() > 1) {
                     List<MethodNode> unfiltered = candidates;
                     candidates = filterMethodCandidates(candidates, expression.getExpression(), expression.getNodeMetaData(CLOSURE_ARGUMENTS));
@@ -4448,6 +4450,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (candidates.isEmpty()) {
                 candidates = extension.handleMissingMethod(
                     getType(expression.getExpression()), nameText, null, null, null);
+                visibleCandidates = candidates;
             } else if (candidates.size() > 1) {
                 candidates = extension.handleAmbiguousMethods(candidates, expression);
             }
@@ -4468,13 +4471,28 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 ClassNode ownerType = receiverType;
                 boolean openClassReceiver = classReceiver && missesGenericsTypes(ownerType)
                         && (!asBoolean(samArguments) || !implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(samArguments[0]), ownerType));
-                // GROOVY-12716: only the methods that these parameter types can select are returned from
-                List<MethodNode> selectable = samArguments != arguments
-                        ? FunctorSignatureResolver.findSelectableMethods(ownerType, candidates, samArguments)
+                boolean staticDispatch = expression instanceof MethodReferenceExpression && isStaticDispatchScope();
+                // GROOVY-12716 / GROOVY-12781: under dynamic dispatch (.& or :: under @TypeChecked),
+                // every overload selectable at run time for the SAM parameter types can be returned from;
+                // an empty selectable set means no overload matches those parameters (unless an enclosing
+                // open generic call has not yet received its target-typed SAM parameter types)
+                List<MethodNode> selectable = !staticDispatch && isSAMType(targetSAM) && samArguments != null
+                        ? FunctorSignatureResolver.findSelectableMethods(expression, ownerType, visibleCandidates, samArguments)
                         : candidates;
-                List<ClassNode> returnTypes = candidates.stream()
+                if (selectable.isEmpty()) {
+                    if (FunctorSignatureResolver.isOpenEnclosingCallSAM(this, expression, samArguments)) {
+                        selectable = candidates;
+                    } else {
+                        storeType(expression, CLOSURE_TYPE);
+                        addNoMatchingMethodError(ownerType, nameText, samArguments, expression);
+                        return;
+                    }
+                }
+                if (selectable != candidates) {
+                    candidates.forEach(candidate -> checkOrMarkPrivateAccess(expression, candidate)); // GROOVY-11365
+                }
+                List<ClassNode> returnTypes = selectable.stream()
                         .peek(candidate -> checkOrMarkPrivateAccess(expression, candidate)) // GROOVY-11365
-                        .filter(selectable::contains)
                         .map (candidate -> {
                             ClassNode returnType = candidate.getReturnType();
                             if (!isStaticInContext(candidate) && !openClassReceiver // GROOVY-11683, GROOVY-12780

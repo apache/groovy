@@ -141,8 +141,8 @@ class FunctionalTargetTypingSTCTest extends StaticTypeCheckingTestCase {
         // Elsewhere a type argument that the target gives is not checked against the bound:
         'reference assign'         : ['result', 'bareResult', 'selfBound'],
         'reference argument'       : ['result', 'bareResult', 'selfBound'],
-        'pointer assign'           : ['parameter', 'result', 'bareResult', 'parameterAndResult', 'selfBound'],
-        'pointer argument'         : ['parameter', 'result', 'bareResult', 'parameterAndResult', 'selfBound'],
+        'pointer assign'           : ['result', 'bareResult', 'selfBound'],
+        'pointer argument'         : ['result', 'bareResult', 'selfBound'],
         'lambda assign'            : ['bareResult'],
         'lambda argument'          : ['bareResult'],
         'closure assign'           : ['bareResult'],
@@ -153,10 +153,7 @@ class FunctionalTargetTypingSTCTest extends StaticTypeCheckingTestCase {
      * Illegal programs that are accepted with type checking only: static compilation
      * finds no method for the method reference.
      */
-    private static final Map<String, List<String>> ILLEGAL_ACCEPTED_TYPE_CHECKED_ONLY = [
-        'reference assign'  : ['parameter', 'parameterAndResult'],
-        'reference argument': ['parameter', 'parameterAndResult']
-    ]
+    private static final Map<String, List<String>> ILLEGAL_ACCEPTED_TYPE_CHECKED_ONLY = [:]
 
     /**
      * Legal programs that are compile errors, as "functor context" to the kinds.

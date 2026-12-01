@@ -41,6 +41,7 @@ import org.codehaus.groovy.ast.tools.GenericsUtils;
 import org.codehaus.groovy.classgen.asm.InvocationWriter;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
@@ -62,6 +63,7 @@ import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.applyG
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.chooseBestMethod;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.containsInferencePlaceholder;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.extractGenericsConnections;
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.filterMethodsByVisibility;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.findDGMMethodsForClassNode;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.getCombinedBoundType;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.hasIncompatibleGenerics;
@@ -135,7 +137,7 @@ final class FunctorSignatureResolver {
      * {@code null} if no method is known.
      */
     static IntPredicate functorArity(final StaticTypeCheckingVisitor visitor, final MethodPointerExpression pointer) {
-        List<FunctorSignature> signatures = functorSignatures(visitor, pointer);
+        List<FunctorSignature> signatures = functorSignatures(visitor, pointer, null);
         if (signatures == null) return null;
 
         BitSet counts = new BitSet();
@@ -158,7 +160,7 @@ final class FunctorSignatureResolver {
      * is known.
      */
     static List<FunctorSignature> functorSignatures(final StaticTypeCheckingVisitor visitor,
-            final MethodPointerExpression pointer) {
+            final MethodPointerExpression pointer, final ClassNode[] dynamicSamArgs) {
         if (!(pointer.getMethodName() instanceof ConstantExpression)) return null;
         String name = pointer.getMethodName().getText();
         Expression receiver = pointer.getExpression();
@@ -177,6 +179,11 @@ final class FunctorSignatureResolver {
             methods.addAll(findDGMMethodsForClassNode(visitor.getSourceUnit().getClassLoader(), receiverType, name));
         }
         if (methods.isEmpty()) return null;
+
+        if (dynamicSamArgs != null && !"new".equals(name)) {
+            List<MethodNode> visible = filterMethodsByVisibility(methods, visitor.typeCheckingContext.getEnclosingClassNode());
+            methods = findSelectableMethods(pointer, receiverType, visible, dynamicSamArgs);
+        }
 
         // the receiver of Type::instanceMethod with the type parameters of its class, so that
         // they take their type arguments from the functional interface
@@ -214,23 +221,30 @@ final class FunctorSignatureResolver {
      * Returns the methods a method reference or pointer names that can be called with the
      * parameter types of a SAM: they take that many arguments, and each SAM parameter type is
      * assignable to the method's parameter, or to the component type of its varargs parameter.
+     * Under dynamic dispatch (method pointers and {@code @TypeChecked} method references),
+     * when all SAM parameter types are concrete, delegates overload selection to
+     * {@link #findSelectableMethods} so every runtime-selectable overload is checked.
      * Returns {@code null} if the functor's methods are not known.
      */
     static List<FunctorSignature> fittingSignatures(final StaticTypeCheckingVisitor visitor,
             final MethodPointerExpression pointer, final ClassNode[] samParameterTypes) {
-        List<FunctorSignature> signatures = functorSignatures(visitor, pointer);
+        boolean dynamicConcrete = !(pointer instanceof MethodReferenceExpression && visitor.isStaticDispatchScope())
+                && pointer.getMethodName() instanceof ConstantExpression ce && !"new".equals(ce.getText())
+                && Arrays.stream(samParameterTypes).noneMatch(t -> t == null || GenericsUtils.hasUnresolvedGenerics(t));
+        List<FunctorSignature> signatures = functorSignatures(visitor, pointer, dynamicConcrete ? samParameterTypes : null);
         if (signatures == null) return null;
         int n = samParameterTypes.length;
         List<FunctorSignature> fitting = new ArrayList<>();
         for (FunctorSignature functor : signatures) {
-            if (signatureFits(functor, samParameterTypes, n)) {
+            if (signatureFits(functor, samParameterTypes, n, dynamicConcrete)) {
                 fitting.add(functor);
             }
         }
         return fitting;
     }
 
-    private static boolean signatureFits(final FunctorSignature functor, final ClassNode[] samParameterTypes, final int n) {
+    private static boolean signatureFits(final FunctorSignature functor, final ClassNode[] samParameterTypes,
+            final int n, final boolean dynamicConcrete) {
         int count = functor.parameterTypes().length;
         if (n != count && !(functor.varargs() && n >= count - 1)) return false;
         // the type arguments of the receiver of Type::instanceMethod, from the first SAM parameter
@@ -245,7 +259,9 @@ final class FunctorSignatureResolver {
                 if (parameterType.isGenericsPlaceHolder() || parameterType.isArray()) continue;
                 parameterType = parameterType.getPlainNodeReference();
             }
-            if (!isAssignableTo(wrapTypeIfNecessary(samParameterType), wrapTypeIfNecessary(parameterType))) {
+            ClassNode wrappedSam = wrapTypeIfNecessary(samParameterType);
+            ClassNode wrappedParam = wrapTypeIfNecessary(parameterType);
+            if (!isAssignableTo(wrappedSam, wrappedParam) && !(dynamicConcrete && isAssignableTo(wrappedParam, wrappedSam))) {
                 return false;
             }
         }
@@ -291,18 +307,43 @@ final class FunctorSignatureResolver {
      *
      * @return the selectable methods, or an empty list if none match
      */
-    static List<MethodNode> findSelectableMethods(final ClassNode receiverType,
+    static List<MethodNode> findSelectableMethods(final MethodPointerExpression expression, final ClassNode receiverType,
             final List<MethodNode> candidates, final ClassNode[] arguments) {
-        List<MethodNode> bestMatches = chooseBestMethod(receiverType, candidates, arguments);
         List<MethodNode> selectable = new ArrayList<>();
+        if (expression.getExpression() instanceof ClassExpression) {
+            List<MethodNode> staticMethods = new ArrayList<>();
+            List<MethodNode> instanceMethods = new ArrayList<>();
+            for (MethodNode candidate : candidates) {
+                if (candidate instanceof ExtensionMethodNode emn ? emn.isStaticExtension() : candidate.isStatic()) {
+                    staticMethods.add(candidate);
+                } else {
+                    instanceMethods.add(candidate);
+                }
+            }
+            if (!staticMethods.isEmpty()) {
+                collectSelectableMethods(receiverType, staticMethods, arguments, selectable);
+            }
+            if (!instanceMethods.isEmpty() && arguments.length > 0
+                    && implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(arguments[0]), receiverType)) {
+                ClassNode[] instanceArgs = Arrays.copyOfRange(arguments, 1, arguments.length);
+                collectSelectableMethods(receiverType, instanceMethods, instanceArgs, selectable);
+            }
+        } else {
+            collectSelectableMethods(receiverType, candidates, arguments, selectable);
+        }
+        return selectable;
+    }
+
+    private static void collectSelectableMethods(final ClassNode receiverType, final List<MethodNode> candidates,
+            final ClassNode[] arguments, final List<MethodNode> target) {
+        List<MethodNode> bestMatches = chooseBestMethod(receiverType, candidates, arguments);
         for (MethodNode candidate : candidates) {
             if (bestMatches.contains(candidate)
                     || (takesSubtypesOf(candidate.getParameters(), arguments)
                         && !isShadowedByBestMatch(candidate, bestMatches))) {
-                selectable.add(candidate);
+                target.add(candidate);
             }
         }
-        return selectable.isEmpty() ? candidates : selectable;
     }
 
     private static boolean isShadowedByBestMatch(final MethodNode candidate, final List<MethodNode> bestMatches) {
@@ -326,7 +367,7 @@ final class FunctorSignatureResolver {
     }
 
     /**
-     * Checks that the return type of a method pointer or method reference fits
+     * Checks that every selectable return type of a method pointer or method reference fits
      * the SAM's declared return type, reporting a static type error when invalid.
      */
     static void checkMethodPointerReturnType(final StaticTypeCheckingVisitor visitor, final MethodPointerExpression expression,
@@ -338,21 +379,64 @@ final class FunctorSignatureResolver {
             invalidReturn = !isPrimitiveVoid(samReturnType)
                     && !returnType.isGenericsPlaceHolder()
                     && !visitor.checkReturnValue(samReturnType, returnType, expression, null);
+        } else if (visitor.isRigidEnclosingTypeVariable(samReturnType)) {
+            invalidReturn = returnTypes.stream().anyMatch(type ->
+                    (!type.isGenericsPlaceHolder() || visitor.isRigidEnclosingTypeVariable(type))
+                            && !isSubtypeOfRigidTypeVariable(wrapTypeIfNecessary(type), samReturnType));
         } else if (samReturnType.isGenericsPlaceHolder()) {
             List<ClassNode> bounds = GenericsType.concreteUpperBoundsOf(samReturnType);
-            invalidReturn = returnTypes.stream().noneMatch(type ->
-                    type.isGenericsPlaceHolder()
-                            || bounds.stream().allMatch(bound -> isCovariantReturn(bound, type)));
+            invalidReturn = returnTypes.stream().anyMatch(type ->
+                    !type.isGenericsPlaceHolder()
+                            && bounds.stream().anyMatch(bound -> !isCovariantReturn(bound, type)));
         } else {
             ClassNode expected = samReturnType.getPlainNodeReference();
-            invalidReturn = returnTypes.stream().noneMatch(type ->
-                    type.isGenericsPlaceHolder() || isCovariantReturn(expected, type));
+            invalidReturn = returnTypes.stream().anyMatch(type ->
+                    !type.isGenericsPlaceHolder() && !isCovariantReturn(expected, type));
         }
         if (invalidReturn) {
             visitor.addStaticTypeError(
                     "Invalid return type: " + prettyPrintType(returnType) + " is not convertible to " + prettyPrintType(samReturnType),
                     expression);
         }
+    }
+
+    /**
+     * Whether {@code expression} is a direct argument to an enclosing generic call whose
+     * SAM parameter types still depend on an open type parameter of that call (erased to
+     * {@code Object} or left as a placeholder until target typing resolves it).
+     */
+    static boolean isOpenEnclosingCallSAM(final StaticTypeCheckingVisitor visitor, final MethodPointerExpression expression,
+            final ClassNode[] samArguments) {
+        Expression enclosing = visitor.typeCheckingContext.getEnclosingMethodCall();
+        if (!(enclosing instanceof MethodCall call)) return false;
+        MethodNode selectedMethod = enclosing.getNodeMetaData(DIRECT_METHOD_CALL_TARGET);
+        if (selectedMethod == null) return false;
+        MethodNode method = selectedMethod instanceof ExtensionMethodNode emn ? emn.getExtensionMethodNode() : selectedMethod;
+        GenericsType[] typeParameters = method.getGenericsTypes();
+        if (typeParameters == null || typeParameters.length == 0) return false;
+        if (enclosing instanceof MethodCallExpression mce && mce.isUsingGenerics()
+                && mce.getGenericsTypes() != null && mce.getGenericsTypes().length == typeParameters.length) {
+            return false;
+        }
+        List<Expression> argExprs = InvocationWriter.makeArgumentList(call.getArguments()).getExpressions();
+        int argIndex = argExprs.indexOf(expression);
+        Parameter[] params = selectedMethod.getParameters();
+        if (argIndex < 0 || params.length == 0) return false;
+        ClassNode paramType = params[Math.min(argIndex, params.length - 1)].getOriginType();
+        if (!isSAMType(paramType) || !GenericsUtils.hasUnresolvedGenerics(paramType)) return false;
+        ClassNode[] declaredSamParams = GenericsUtils.parameterizeSAM(paramType).getV1();
+        for (int i = 0, n = Math.min(declaredSamParams.length, samArguments.length); i < n; i += 1) {
+            ClassNode declaredParam = declaredSamParams[i];
+            ClassNode samArg = samArguments[i];
+            if (samArg == null) continue;
+            for (GenericsType tp : typeParameters) {
+                if (anyTypeVariable(declaredParam, tp.getName()::equals)
+                        && (GenericsUtils.hasUnresolvedGenerics(samArg) || isObjectType(samArg))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -472,7 +556,8 @@ final class FunctorSignatureResolver {
         if (inferred == null && !declared) {
             return expectedHasOpenTypeVar ? FunctorTargetResult.of(Collections.emptyMap(), retargetedType, Collections.emptyList()) : null;
         }
-        boolean useFitting = declared
+        boolean dynamicMulti = !visitor.isStaticDispatchScope() && fitting != null && fitting.size() > 1;
+        boolean useFitting = declared || dynamicMulti
                 || (fitting != null && (fitting.size() == 1
                     || (fitting.size() > 1 && fitting.stream().anyMatch(f -> f.returnType() != null && GenericsUtils.hasUnresolvedGenerics(f.returnType())))));
         List<FunctorSignature> functors = useFitting ? fitting : Collections.singletonList(null);
@@ -480,7 +565,7 @@ final class FunctorSignatureResolver {
         Map<GenericsTypeName, GenericsType> resolvedOpen = expectedHasOpenTypeVar ? new HashMap<>() : Collections.emptyMap();
         List<TargetTypeResolver.Resolution> nestedResolutions = Collections.emptyList();
         for (FunctorSignature functor : functors) {
-            ClassNode actual = resolveFunctorReturnType(functor, inferred, declared || singleFittingRef, samParameterTypes);
+            ClassNode actual = resolveFunctorReturnType(functor, inferred, declared || singleFittingRef || dynamicMulti, samParameterTypes);
             if (expectedHasOpenTypeVar) {
                 if (argument instanceof MethodPointerExpression && GenericsUtils.hasUnresolvedGenerics(actual)) continue;
                 if (!bindOpenReturnType(actual, expected, typeParameters, connections, openTypeParameters, resolvedOpen)) {
