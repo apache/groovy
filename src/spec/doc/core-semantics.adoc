@@ -2075,8 +2075,7 @@ include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_diamond_argume
 include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_diamond_arguments_fail,indent=0]
 ----
 
-*The type arguments of a generic method are inferred from the arguments of the call.* The inferred type arguments
-must be within the bounds that the method declares:
+*The type arguments of a generic method are inferred from the arguments of the call, or given explicitly.* Every argument must fit its parameter with the inferred or explicit type arguments, and the type arguments must stay within the bounds that the method declares:
 
 [source,groovy]
 ----
@@ -2087,6 +2086,11 @@ include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_method,indent=
 [source,groovy]
 ----
 include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_method_fail,indent=0]
+----
+
+[source,groovy]
+----
+include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_method_explicit_and_inferred_fail,indent=0]
 ----
 
 When the type argument of an argument is a wildcard, the wildcard stands for one type that is not known. The call is

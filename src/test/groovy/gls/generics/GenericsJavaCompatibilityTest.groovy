@@ -6503,6 +6503,36 @@ final class GenericsJavaCompatibilityTest {
         assertPositive(className, javaSrc, 'ok')
     }
 
+    // GROOVY-12766
+    @Test
+    void testNegativeExplicitAndWidenedTypeArguments() {
+        final String className1 = 'gls.generics.test.ExplicitTypeArgMismatch'
+        final String javaSrc1 = '''
+            package gls.generics.test;
+            import java.util.List;
+            public class ExplicitTypeArgMismatch {
+                public static <E> E first(List<E> list) { return list.get(0); }
+                public static Integer test(List<? extends Integer> list) {
+                    return ExplicitTypeArgMismatch.<Integer>first(list);
+                }
+            }
+        '''
+        assertNegativeCompile(className1, javaSrc1, 'cannot be converted', '#first')
+
+        final String className2 = 'gls.generics.test.WidenedTypeArgMismatch'
+        final String javaSrc2 = '''
+            package gls.generics.test;
+            import java.util.List;
+            public class WidenedTypeArgMismatch {
+                public static <T> void add(List<T> list, T value) { list.add(value); }
+                public static void test(List<StringBuilder> builders) {
+                    add(builders, "hello");
+                }
+            }
+        '''
+        assertNegativeCompile(className2, javaSrc2, 'cannot be applied', '#add')
+    }
+
     // GROOVY-12769, GROOVY-12773
     @Test
     void testNegativeGenericCallAgainstEnclosingTypeVariable() {

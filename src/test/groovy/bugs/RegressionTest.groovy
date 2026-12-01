@@ -4329,7 +4329,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-11047: Fail to catch incompatible return type of lambdas
-    @NotYetImplemented @Test
+    @Test
     void testGroovy11047() {
         def err = shouldFail(MultipleCompilationErrorsException) {
             new GroovyClassLoader().parseClass('''
@@ -5416,7 +5416,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12766: STC: arguments of a generic method call are not checked against an explicit or inferred type argument
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12766() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked

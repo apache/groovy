@@ -2582,6 +2582,31 @@ Under `@TypeChecked` and `@CompileStatic`:
 bound) still permit unchecked conversion, and members of raw types keep their
 existing erasure rules.
 
+### Groovy 7 — explicit and LUB-widened method type arguments are checked against bounds and arguments (GROOVY-12766, GROOVY-11047)
+
+Under `@TypeChecked` and `@CompileStatic`:
+
+- Explicit type arguments on method and constructor calls are checked for
+  matching count against the declared type parameters (for example,
+  `this.<String, Integer>id(1)` on a single-parameter `<T> T id(T)` is now a
+  compile error), against the declared bounds (including zero-argument and
+  zero-varargs calls), against SAM parameter types (GROOVY-11047), and against
+  every argument. For `<E> E first(List<E>)` and `<T> void add(List<T>, T)`,
+  `this.<String>first(chars)`, `this.<CharSequence>add(builders, 'hello')`, and
+  `this.<Integer>first(wildInts)` (for `List<? extends Integer>`, per JLS
+  §4.5.1/§15.12.2) are now compile errors.
+- When a later argument widens an inferred type parameter (such as `T` from
+  `StringBuilder` to `CharSequence` in `add(builders, 'hello')` or `Object` in
+  `add(chars, 42)`), the declared bounds and every argument mentioning that
+  type parameter are re-checked against the widened type.
+- A local variable narrowed by its initializer
+  (`List<? extends CharSequence> local = new ArrayList<StringBuilder>()`) is
+  checked the same way under `@TypeChecked` and `@CompileStatic`.
+
+**What is unchanged.** Dynamic code. Overload selection still runs before
+generics checking (a selected overload that fails generics checking remains a
+compile error rather than falling back to a broader overload such as `f(Object)`).
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

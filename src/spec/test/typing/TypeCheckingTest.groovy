@@ -1264,6 +1264,19 @@ import groovy.transform.stc.FirstParam
             }
             // end::stc_generics_method_fail[]
         ''', '#first(java.util.List<T>) with arguments [java.util.List<java.lang.String>]'
+
+        shouldFailWithMessages '''
+            // tag::stc_generics_method_explicit_and_inferred_fail[]
+            <T> void add(List<T> list, T value) { list.add(value) }
+
+            void bad(List<StringBuilder> builders) {
+                add(builders, 'hello')                  // fails: inferred T is CharSequence
+                this.<CharSequence>add(builders, 'hi')  // fails: List<StringBuilder> is not List<CharSequence>
+            }
+            // end::stc_generics_method_explicit_and_inferred_fail[]
+        ''',
+            '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.StringBuilder>, java.lang.String]',
+            '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.StringBuilder>, java.lang.String]'
     }
 
     @Test

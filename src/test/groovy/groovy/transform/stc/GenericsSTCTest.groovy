@@ -7100,21 +7100,29 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'java.util.List<? extends java.lang.Integer>'
     }
 
-    // GROOVY-12754
+    // GROOVY-12754, GROOVY-12766
     @Test
     void testExplicitTypeArgumentForWildcardArgument() {
-        // current behaviour: javac rejects the explicit Integer, but every value of a
-        // List<? extends Integer> is an Integer, since Integer is final
+        // capture conversion allows inferring E from List<? extends Integer>
         assertScript '''
             def <E> E first(List<E> list) { list.get(0) }
             void test(List<? extends Integer> list) {
-                Integer i = this.<Integer>first(list)
+                Integer i = first(list)
                 assert i == 4
                 Double d = first(list)                  // numeric conversion of the Integer
                 assert d == 4.0d
             }
             test([4])
         '''
+
+        // JLS 4.5.1 / 15.12.2: List<? extends Integer> is not a List<Integer> for explicit <Integer>
+        shouldFailWithMessages '''
+            def <E> E first(List<E> list) { list.get(0) }
+            void test(List<? extends Integer> list) {
+                Integer i = this.<Integer>first(list)
+            }
+        ''',
+            '#first(java.util.List<E>) with arguments [java.util.List<? extends java.lang.Integer>]'
 
         shouldFailWithMessages '''
             def <T> void add(List<T> list, T value) { list.add(value) }
@@ -7126,7 +7134,6 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
     }
 
     // GROOVY-12766
-    @NotYetImplemented
     @Test
     void testExplicitTypeArgumentIsCheckedAgainstArguments() {
         shouldFailWithMessages '''
@@ -7145,7 +7152,6 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
     }
 
     // GROOVY-12766
-    @NotYetImplemented
     @Test
     void testInferredTypeArgumentIsCheckedAgainstArguments() {
         shouldFailWithMessages '''
@@ -7157,6 +7163,191 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
         ''',
             '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.StringBuilder>, java.lang.String]',
             '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.CharSequence>, int]'
+    }
+
+    // GROOVY-12766
+    @Test
+    void testExplicitAndInferredTypeArgumentsEdgeCases() {
+        // valid explicit type arguments, variance, bounds, poly list/map literals, and 0-varargs
+        assertScript '''
+            def <T> T id(T x) { x }
+            def <T extends Number> T num(T x) { x }
+            def <T> T read(List<? extends T> list) { list.get(0) }
+            def <T> void write(List<? super T> list, T value) { list.add(value) }
+            def <T> void acceptList(List<T> list, T... more) { list.addAll(Arrays.asList(more)) }
+            def <T> List<T> takeWithClass(List<T> list, Class<T> type) { list }
+            def <T> Map<String, T> takeMapWithClass(Map<String, T> map, Class<T> type) { map }
+            def <T extends Number> List<T> bounded() { Collections.emptyList() }
+            def <U extends Number> List<U> forwardBounded() { this.<U>bounded() }
+            def <T extends Number & Comparable<T>> List<T> multiBounded() { Collections.emptyList() }
+            def <U extends Number & Comparable<U>> List<U> forwardMultiBound() { this.<U>multiBounded() }
+            class GenericCtor<X> {
+                List<X> items
+                <T> GenericCtor(List<T> empty, X item) { items = [item] }
+            }
+
+            assert this.<Number>id(1) == 1
+            assert this.<Integer>num(2) == 2
+            assert this.<CharSequence>read(['a']) == 'a'
+            List<CharSequence> cs = []
+            this.<String>write(cs, 'ok')
+            assert cs == ['ok']
+            this.<String>acceptList(['a'])
+            assert takeWithClass(['a'], CharSequence) == ['a']
+            assert takeWithClass([], CharSequence) == []
+            assert takeMapWithClass([k: 'a'], CharSequence) == [k: 'a']
+            assert takeMapWithClass([:], CharSequence) == [:]
+            assert this.<Integer>forwardBounded() == []
+            assert this.<Integer>forwardMultiBound() == []
+            assert new <String>GenericCtor<Integer>(Collections.emptyList(), 7).items == [7]
+        '''
+
+        // narrowed local variable with inferred T (no explicit type arg) must fail under both STC and SC
+        shouldFailWithMessages '''
+            def <T> void add(List<T> list, T value) { list.add(value) }
+            void test() {
+                List<? extends CharSequence> local = new ArrayList<StringBuilder>()
+                add(local, 'hello')
+            }
+        ''',
+            '#add(java.util.List<T>, T) with arguments [java.util.ArrayList<java.lang.StringBuilder>, java.lang.String]'
+
+        // explicit type argument violating upper bound on 0-arg method
+        shouldFailWithMessages '''
+            def <T extends Number> List<T> numbers() { Collections.emptyList() }
+            void test() {
+                this.<String>numbers()
+            }
+        ''',
+            '#numbers() with arguments []'
+
+        // explicit rigid type variable violating upper bound
+        shouldFailWithMessages '''
+            def <T extends Number> List<T> numbers() { Collections.emptyList() }
+            def <U> List<U> bad() {
+                this.<U>numbers()
+            }
+        ''',
+            '#numbers() with arguments []'
+
+        // explicit type argument checked on varargs call with zero trailing arguments
+        shouldFailWithMessages '''
+            def <T> void append(List<T> list, T... more) {}
+            void test(List<StringBuilder> builders) {
+                this.<CharSequence>append(builders)
+            }
+        ''',
+            '#append(java.util.List<T>, T[]) with arguments [java.util.List<java.lang.StringBuilder>]'
+
+        // 3-arg multi-step widening re-checks middle argument
+        shouldFailWithMessages '''
+            def <T> void triple(T a, List<T> b, T c) {}
+            void test(List<Number> numbers) {
+                triple(1, numbers, new Object())
+            }
+        ''',
+            '#triple(T, java.util.List<T>, T) with arguments [int, java.util.List<java.lang.Number>, java.lang.Object]'
+
+        // widening that breaks upper bound
+        shouldFailWithMessages '''
+            def <T extends Comparable<T>> void pair(T a, T b) {}
+            void test() {
+                pair('a', 1)
+            }
+        ''',
+            '#pair(T, T) with arguments [java.lang.String, int]'
+
+        // incompatible list and map literals with Class<T>
+        shouldFailWithMessages '''
+            def <T> void takeList(List<T> list, Class<T> type) {}
+            def <T> void takeMap(Map<String, T> map, Class<T> type) {}
+            void test() {
+                takeList([1], CharSequence)
+                takeMap([k: 1], CharSequence)
+            }
+        ''',
+            '#takeList(java.util.List<T>, java.lang.Class<T>)',
+            '#takeMap(java.util.Map<java.lang.String, T>, java.lang.Class<T>)'
+
+        // explicit constructor type argument checked against constructor parameter
+        shouldFailWithMessages '''
+            class Box<X> {
+                <T extends Number> Box(List<T> items) {}
+            }
+            void test(List<String> strings) {
+                new <String>Box<Object>(strings)
+            }
+        ''',
+            'Box#<init>(java.util.List<T>) with arguments [java.util.List<java.lang.String>]'
+
+        // multi-bound rejection (U extends Number only, missing Comparable<U>)
+        shouldFailWithMessages '''
+            def <T extends Number & Comparable<T>> List<T> multiBounded() { Collections.emptyList() }
+            def <U extends Number> List<U> badMulti() { this.<U>multiBounded() }
+        ''',
+            '#multiBounded() with arguments []'
+
+        // inner class calling outer generic method with explicit type argument
+        assertScript '''
+            class Outer {
+                <T extends Number> T idNum(T x) { x }
+                class Inner {
+                    Number ok() { idNum(1) }
+                    Number explicitOk() { Outer.this.<Integer>idNum(2) }
+                }
+            }
+            def inner = new Outer().new Inner()
+            assert inner.ok() == 1 && inner.explicitOk() == 2
+        '''
+
+        shouldFailWithMessages '''
+            class Outer {
+                <T extends Number> List<T> nums() { Collections.emptyList() }
+                class Inner {
+                    List<String> bad() { this.<String>nums() }
+                }
+            }
+        ''',
+            '#nums() with arguments []'
+
+        // method type parameter bounded by enclosing rigid type variable & parameterized bound & open bound & poly literal with rigid var
+        assertScript '''
+            class C<E> {
+                <U extends E> U take(U u) { u }
+                <L extends List<E>> L takeList(L list) { list }
+                <T> List<T> takeWithClass(List<T> list, Class<T> type) { list }
+                List<E> usePoly(E e, Class<E> cls) { takeWithClass([e], cls) }
+            }
+            def <A, B extends Collection<A>> B openBound(B b1, B b2) { b1 }
+            def c = new C<String>()
+            assert c.<String>take('ok') == 'ok'
+            assert c.<List<String>>takeList(['ok']) == ['ok']
+            assert c.usePoly('ok', String) == ['ok']
+            Set<String> s = new HashSet<String>(['y'])
+            assert openBound(['x'], s) == ['x']
+        '''
+
+        shouldFailWithMessages '''
+            class C<E> {
+                <U extends E> U take(U u) { u }
+                <L extends List<E>> L takeList(L list) { list }
+                void bad(List<String> strings) {
+                    this.<String>take('a')
+                    this.<List<String>>takeList(strings)
+                }
+            }
+        ''',
+            '#take(U) with arguments [java.lang.String]',
+            '#takeList(L) with arguments [java.util.List<java.lang.String>]'
+
+        // pass-2 incompatible invariant wildcard argument after second argument widens T
+        shouldFailWithMessages '''
+            def <T> void pairClass(List<Class<? extends T>> a, T b) {}
+            void test(List<Class<? extends Integer>> a, Number b) {
+                pairClass(a, b)
+            }
+        ''',
+            '#pairClass(java.util.List<java.lang.Class<? extends T>>, T) with arguments [java.util.List<java.lang.Class<? extends java.lang.Integer>>, java.lang.Number]'
     }
 
     // GROOVY-12769, GROOVY-12772, GROOVY-12773, GROOVY-12775
@@ -7306,6 +7497,32 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot call',
             'Cannot assign',
             'Cannot call'
+    }
+
+    // GROOVY-12766
+    @Test
+    void testMethodExplicitTypeArgumentCountMismatch() {
+        assertScript '''
+            def <T> T id(T x) { x }
+            def <A, B> String pair(A a, B b) { "$a:$b" }
+            String nonGeneric(Object o) { o.toString() }
+
+            assert this.<String>id('ok') == 'ok'
+            assert this.<String, Integer>pair('a', 1) == 'a:1'
+            assert this.<String>nonGeneric(42) == '42'
+            assert ['a', 'b'].<String, String>collect { it.toUpperCase() } == ['A', 'B']
+        '''
+
+        shouldFailWithMessages '''
+            def <T> T id(T x) { x }
+            def <A, B> String pair(A a, B b) { "$a:$b" }
+            def r1 = this.<String, Integer>id('a')
+            def r2 = this.<String>pair('a', 1)
+            def r3 = ['a'].<String>collect { it }
+        ''',
+            'Incorrect number of method type arguments; required 1',
+            'Incorrect number of method type arguments; required 2',
+            'Incorrect number of method type arguments; required 2'
     }
 
     // GROOVY-12757
@@ -8397,7 +8614,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
 
     @Test
     void testRigidBareTypeVariableTargetsAndUnifiedTargetTyping() {
-        // Rigid bare type-variable target rejected across assignment, return, closure, and ternary
+        // Rigid bare type-variable target rejected across assignment, return, closure, ternary, and list literal
         for (code in [
             'def <T extends CharSequence> void m() { T x = "abc" }',
             'def <T extends CharSequence> T m() { return "abc" }',
@@ -8405,6 +8622,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'def <T extends Number> void m(Number n) { T x = n }',
             'def <T extends CharSequence> void m(boolean c, T t) { T x = c ? t : "abc" }',
             'def <T extends CharSequence> void m() { java.util.function.Supplier<T> s = () -> "abc" }',
+            'def <T extends Number> void m() { List<T> xs = [1] }',
         ]) {
             shouldFailWithMessages code, 'Cannot'
         }

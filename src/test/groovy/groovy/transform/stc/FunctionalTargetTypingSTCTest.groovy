@@ -139,7 +139,7 @@ class FunctionalTargetTypingSTCTest extends StaticTypeCheckingTestCase {
         // The bound of a type parameter is checked for a method reference or pointer that
         // is passed to a generic call with a target. Elsewhere a type argument that the
         // target gives is not checked against the bound: a direct call, ...
-        'call assign'              : ['result', 'selfBound'],
+        'call assign'              : ['result'],
         // ... a functor that is assigned or passed to a functional interface itself, ...
         'reference assign'         : ['result', 'bareResult', 'selfBound'],
         'reference argument'       : ['result', 'bareResult', 'selfBound'],
