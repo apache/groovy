@@ -28,6 +28,7 @@ import org.codehaus.groovy.ast.MethodNode
 import org.codehaus.groovy.ast.Parameter
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression
 import org.codehaus.groovy.ast.expr.Expression
+import org.codehaus.groovy.ast.expr.ListExpression
 import org.codehaus.groovy.ast.expr.MethodPointerExpression
 import org.codehaus.groovy.ast.expr.MethodReferenceExpression
 import org.codehaus.groovy.ast.expr.TupleExpression
@@ -686,6 +687,186 @@ final class StaticTypeCheckingSupportTest {
         pairOfT.genericsTypes = [boxTGt] as GenericsType[] // mismatched arity vs Pair<A, B>
         ClassNode concretePair = parameterized(pairClass, STRING_TYPE, Integer_TYPE)
         assert !WildcardMemberWriteChecker.isWriteAllowed(boxWild, boxClass, pairOfT, concretePair)
+    }
+
+    @Test
+    void testCastCompatibilityCheckerDirect() {
+        ClassNode runnableType = make(Runnable)
+        ClassNode serializableType = make(Serializable)
+        ClassNode collectionType = make(Collection)
+        ClassNode setType = make(Set)
+        ClassNode abstractListType = make(AbstractList)
+        ClassNode arrayListType = make(ArrayList)
+
+        def makeBoundedVar = { String name, ClassNode... bounds ->
+            ClassNode tv = makeWithoutCaching(name)
+            tv.genericsPlaceHolder = true
+            tv.usingGenerics = true
+            tv.setRedirect(bounds[0])
+            GenericsType gt = new GenericsType(tv, bounds, null)
+            gt.placeholder = true
+            tv.genericsTypes = [gt] as GenericsType[]
+            tv
+        }
+        def wildExt = { ClassNode upper ->
+            GenericsType gt = new GenericsType(makeWithoutCaching('?'), [upper] as ClassNode[], null)
+            gt.wildcard = true
+            gt
+        }
+        def wildSup = { ClassNode lower ->
+            GenericsType gt = new GenericsType(makeWithoutCaching('?'), null, lower)
+            gt.wildcard = true
+            gt
+        }
+        def wildAny = { ->
+            GenericsType gt = new GenericsType(makeWithoutCaching('?'))
+            gt.wildcard = true
+            gt
+        }
+        def withGt = { ClassNode raw, GenericsType... gts ->
+            ClassNode cn = raw.getPlainNodeReference()
+            cn.usingGenerics = true
+            cn.genericsTypes = gts
+            cn
+        }
+
+        // Array casts and primitive array component compatibility
+        ClassNode tvObj = makeBoundedVar('T', OBJECT_TYPE)
+        assert CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvObj, int_TYPE.makeArray(), null)
+        assert CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvObj, STRING_TYPE.makeArray(), null)
+
+        // Common generic interface between two unrelated interfaces (List<String> vs Set<Integer> share Collection)
+        ClassNode listStr = parameterized(LIST_TYPE, STRING_TYPE)
+        ClassNode listInt = parameterized(LIST_TYPE, Integer_TYPE)
+        ClassNode listNum = parameterized(LIST_TYPE, Number_TYPE)
+        ClassNode setInt = parameterized(setType, Integer_TYPE)
+        ClassNode setStr = parameterized(setType, STRING_TYPE)
+        ClassNode absListNum = parameterized(abstractListType, Number_TYPE)
+        ClassNode arrListExtNum = withGt(arrayListType, wildExt(Number_TYPE))
+        ClassNode arrListStr = parameterized(arrayListType, STRING_TYPE)
+
+        assert CastCompatibilityChecker.areProvablyDistinct(listStr, setInt, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listStr, setStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(arrListExtNum, absListNum, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(arrListStr, absListNum, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(OBJECT_TYPE, listStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listStr, OBJECT_TYPE, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(STRING_TYPE, Integer_TYPE, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listStr.makeArray(), listInt.makeArray(), null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listStr.makeArray(), listStr, null)
+
+        // Wildcard pairs: ? super vs ? super, ? extends vs ? super, ? extends vs ? extends, unbounded ?
+        ClassNode listWild = withGt(LIST_TYPE, wildAny())
+        ClassNode listExtNum = withGt(LIST_TYPE, wildExt(Number_TYPE))
+        ClassNode listExtInt = withGt(LIST_TYPE, wildExt(Integer_TYPE))
+        ClassNode listExtStr = withGt(LIST_TYPE, wildExt(STRING_TYPE))
+        ClassNode listSupInt = withGt(LIST_TYPE, wildSup(Integer_TYPE))
+        ClassNode listSupStr = withGt(LIST_TYPE, wildSup(STRING_TYPE))
+        ClassNode listExtCS = withGt(LIST_TYPE, wildExt(make(CharSequence)))
+
+        assert !CastCompatibilityChecker.areProvablyDistinct(listWild, listInt, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listSupInt, listSupStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listExtNum, listSupInt, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listExtNum, listSupStr, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listSupStr, listExtNum, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listExtNum, listExtInt, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listExtStr, listExtInt, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listExtNum, listExtCS, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listSupInt, listNum, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listSupInt, listStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listExtCS, listStr, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listExtNum, listStr, null)
+
+        // Nested generic arguments (List<List<String>> vs List<List<Integer>>)
+        assert CastCompatibilityChecker.areProvablyDistinct(parameterized(LIST_TYPE, listStr), parameterized(LIST_TYPE, listInt), null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(parameterized(LIST_TYPE, listStr), parameterized(LIST_TYPE, listStr), null)
+
+        // Type variable vs concrete, type variable vs type variable, type variable vs wildcard
+        ClassNode tvNum = makeBoundedVar('N', Number_TYPE)
+        ClassNode tvStr = makeBoundedVar('S', STRING_TYPE)
+        ClassNode tvRun = makeBoundedVar('R', runnableType)
+        ClassNode listTvNum = withGt(LIST_TYPE, tvNum.asGenericsType())
+        ClassNode listTvStr = withGt(LIST_TYPE, tvStr.asGenericsType())
+        ClassNode listTvRun = withGt(LIST_TYPE, tvRun.asGenericsType())
+
+        assert !CastCompatibilityChecker.areProvablyDistinct(listTvNum, listInt, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listTvNum, listStr, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listTvNum, listTvStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listTvNum, listTvRun, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listTvNum, listExtInt, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listTvNum, listExtStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listTvNum, listSupInt, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(listTvNum, listSupStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildSup(tvNum)), listExtNum, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildSup(tvStr)), listExtNum, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildSup(tvNum)), listNum, null)
+        assert CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildSup(tvStr)), listNum, null)
+
+        // Collection literal element widening vs mismatch
+        def listLit = new ListExpression()
+        assert !CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildExt(make(CharSequence))), parameterized(arrayListType, STRING_TYPE), listLit)
+        assert CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildExt(Number_TYPE)), parameterized(arrayListType, STRING_TYPE), listLit)
+        assert !CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildSup(STRING_TYPE)), parameterized(arrayListType, STRING_TYPE), listLit)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listTvNum, parameterized(arrayListType, Integer_TYPE), listLit)
+        assert CastCompatibilityChecker.areProvablyDistinct(listTvNum, parameterized(arrayListType, STRING_TYPE), listLit)
+        assert !CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildExt(tvNum)), parameterized(arrayListType, Integer_TYPE), listLit)
+        assert CastCompatibilityChecker.areProvablyDistinct(withGt(LIST_TYPE, wildExt(tvNum)), parameterized(arrayListType, STRING_TYPE), listLit)
+
+        // Inference placeholder is never provably distinct
+        ClassNode infT = makeBoundedVar('#T', OBJECT_TYPE)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listStr, withGt(LIST_TYPE, infT.asGenericsType()), null)
+
+        // Multi-bound intersection cast targets/sources
+        ClassNode tvNumRun = makeBoundedVar('NR', Number_TYPE, runnableType)
+        ClassNode tvRunSer = makeBoundedVar('RS', runnableType, serializableType)
+        assert !CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvNumRun, Integer_TYPE, null)
+        assert CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvNumRun, Number_TYPE, null)
+        assert CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvRunSer, tvNumRun, null)
+        assert !CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvNumRun, tvStr, null)
+
+        // Raw target/source skips provably-distinct check
+        assert !CastCompatibilityChecker.areProvablyDistinct(LIST_TYPE.getPlainNodeReference(), listStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listStr, LIST_TYPE.getPlainNodeReference(), null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(collectionType.getPlainNodeReference(), setInt, null)
+
+        // Array vs Serializable/Cloneable/Number overlap through type-variable bounds
+        ClassNode tvSer = makeBoundedVar('SER', serializableType)
+        assert CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvSer, STRING_TYPE.makeArray(), null)
+        assert !CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(tvNum, STRING_TYPE.makeArray(), null)
+
+        // Deeply nested generic recursion distinguishes shallow nesting and terminates cleanly at depth guard
+        ClassNode deepA = STRING_TYPE
+        ClassNode deepB = Integer_TYPE
+        4.times {
+            deepA = parameterized(LIST_TYPE, deepA)
+            deepB = parameterized(LIST_TYPE, deepB)
+        }
+        assert CastCompatibilityChecker.areProvablyDistinct(deepA, deepB, null)
+        14.times {
+            deepA = parameterized(LIST_TYPE, deepA)
+            deepB = parameterized(LIST_TYPE, deepB)
+        }
+        assert !CastCompatibilityChecker.areProvablyDistinct(deepA, deepB, null)
+
+        // Wildcard whose upper bound is a placeholder type variable (List<? extends T> vs List<? extends U>)
+        GenericsType wildExtTvNum = new GenericsType(makeWithoutCaching('?'), [tvNum] as ClassNode[], null)
+        wildExtTvNum.wildcard = true
+        GenericsType wildExtTvStr = new GenericsType(makeWithoutCaching('?'), [tvStr] as ClassNode[], null)
+        wildExtTvStr.wildcard = true
+        ClassNode listExtTvNum = LIST_TYPE.getPlainNodeReference()
+        listExtTvNum.usingGenerics = true
+        listExtTvNum.genericsTypes = [wildExtTvNum] as GenericsType[]
+        ClassNode listExtTvStr = LIST_TYPE.getPlainNodeReference()
+        listExtTvStr.usingGenerics = true
+        listExtTvStr.genericsTypes = [wildExtTvStr] as GenericsType[]
+        assert CastCompatibilityChecker.areProvablyDistinct(listExtTvNum, listExtTvStr, null)
+        assert !CastCompatibilityChecker.areProvablyDistinct(listExtTvNum, listExtTvNum, null)
+
+        // Empty diamond / mismatched argument counts do not throw
+        ClassNode emptyDiamond = LIST_TYPE.getPlainNodeReference()
+        emptyDiamond.usingGenerics = true
+        emptyDiamond.genericsTypes = GenericsType.EMPTY_ARRAY
+        assert !CastCompatibilityChecker.areProvablyDistinct(listStr, emptyDiamond, null)
     }
 
     private static MethodNode method(ClassNode owner, String name, ClassNode returnType, Parameter... params) {

@@ -9779,6 +9779,423 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
         assert !StaticTypeCheckingSupport.checkCompatibleAssignmentTypes(numInference, ClassHelper.STRING_TYPE)
     }
 
+    // GROOVY-10127
+    @Test
+    void testBoundedTypeParameterAssignmentAndCoercion() {
+        // Exact GROOVY-10127 reproducer and direct bounded type-parameter targets
+        shouldFailWithMessages '''
+            class A {}
+            class B extends A { void m() {} }
+            class Foo<T extends A> {
+                T f = new A()
+                T foo(T x) {
+                    x = new A()
+                }
+                void members(T x, T[] arr, List<A> as, A[] aArr) {
+                    this.f = new A()
+                    x ?= new A()
+                    arr[0] = new A()
+                    T[] ts = aArr
+                    for (T item in as) {}
+                    def (T m1) = [new A()]
+                    List<T> xs = [new A()]
+                }
+            }
+        ''',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot assign value of type A to variable of type T',
+            'Incompatible generic argument types. Cannot assign A to: T',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot assign value of type A[] to variable of type T[]',
+            'Cannot loop with element of type T with collection of type java.util.List<A>',
+            'Cannot assign value of type A to variable of type T',
+            'Incompatible generic argument types. Cannot assign java.util.ArrayList<A> to: java.util.List<T>'
+
+        // Calls, constructors, default parameters, returns, and inner classes
+        shouldFailWithMessages '''
+            class A {}
+            class Foo<T extends A> {
+                T f
+                Foo(T x) {}
+                void calls(T d = new A()) {
+                    Map<String, T> mp = [k: new A()]
+                    take(new A())
+                    takeVarargs(new A())
+                    new Foo<T>(new A())
+                    new Foo<T>(f: new A())
+                }
+                void take(T x) {}
+                void takeVarargs(T... xs) {}
+                T ret() { new A() }
+                class Inner {
+                    T innerAssign(T x) { x = new A() }
+                }
+            }
+        ''',
+            'Cannot assign value of type A to variable of type T',
+            'Incompatible generic argument types. Cannot assign java.util.LinkedHashMap<java.lang.String, A> to: java.util.Map<java.lang.String, T>',
+            'Cannot call Foo#take(A) with arguments [A]',
+            'Cannot call Foo#takeVarargs(A[]) with arguments [A]',
+            'Cannot call Foo#<init>(T) with arguments [A]',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot return value of type A for method returning T',
+            'Cannot assign value of type A to variable of type T'
+
+        // Method type parameters, type-variable upper bounds, and intersection bounds
+        shouldFailWithMessages '''
+            class A {}
+            interface I {}
+            class Both extends A implements I {}
+            class MethodAndBounds {
+                <T extends A> T methodTp(T x) { x = new A() }
+                <X extends A, Y extends X> void boundTp(X x, Y y) { y = x }
+                <T extends A & I> void inter() { T x = new Both() }
+            }
+        ''',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot assign value of type X to variable of type Y',
+            'Cannot assign value of type Both to variable of type T'
+
+        // Bounded wildcard-LHS coercion shortcuts: String
+        shouldFailWithMessages '''
+            class StrBox<T extends String> {
+                T f = 'hi'
+                void m(T x, T[] a, T d = 'hi') {
+                    T v1 = 'hi'
+                    T v2 = 123
+                    T v3 = "${1}"
+                    this.f = 'hi'
+                    a[0] = 'hi'
+                }
+                T ret() { "${1}" }
+            }
+        ''',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type int to variable of type T',
+            'Cannot assign value of type groovy.lang.GString to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot return value of type groovy.lang.GString for method returning T'
+
+        // Bounded wildcard-LHS coercion shortcuts: Boolean and Class
+        shouldFailWithMessages '''
+            class BoolBox<T extends Boolean> {
+                T f = true
+                void m() {
+                    T v1 = true
+                    T v2 = 'str'
+                    this.f = true
+                }
+            }
+            class ClsBox<T extends Class<String>> {
+                T f = 'not-a-class'
+                void m(T[] a) {
+                    T v = 'not-a-class'
+                    this.f = 'not-a-class'
+                    a[0] = 'not-a-class'
+                }
+            }
+            class RawClsBox<T extends Class> {
+                void m() { T v = 'not-a-class' }
+            }
+        ''',
+            'Cannot assign value of type boolean to variable of type T',
+            'Cannot assign value of type boolean to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type boolean to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T',
+            'Cannot assign value of type java.lang.String to variable of type T'
+
+        // Bounded SAM coercion shortcuts: direct assignments, field/property/array/default-param
+        shouldFailWithMessages '''
+            class C { static void runIt() {} }
+            class SamBox<T extends Runnable> {
+                T f = { -> }
+                void runInst() {}
+                void m(T[] a, T d = { -> }) {
+                    T v1 = { -> }
+                    T v2 = () -> {}
+                    T v3 = C::runIt
+                    T v4 = this::runInst
+                    T v5 = this.&runInst
+                    T v6 = [run: { -> }]
+                    this.f = { -> }
+                    a[0] = { -> }
+                }
+            }
+        ''',
+            'Cannot assign value of type groovy.lang.Closure to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure<V> to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure<V> to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure<java.lang.Void> to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure<java.lang.Void> to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure<java.lang.Void> to variable of type T',
+            'Cannot assign value of type java.util.LinkedHashMap<java.lang.String, groovy.lang.Closure> to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure<V> to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure<V> to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure to variable of type T'
+
+        // Bounded SAM ternary/elvis/map-ctor/return and Closure/collection literal coercion shortcuts
+        shouldFailWithMessages '''
+            class SamBox2<T extends Runnable> {
+                T f
+                void m(boolean c, T t) {
+                    t ?= { -> }
+                    T v1 = c ? t : { -> }
+                    T v2 = c ? t : () -> {}
+                    new SamBox2<T>(f: { -> })
+                }
+                T retElvis(T t) { t ?: { -> } }
+                T retClosure() { { -> } }
+            }
+            class ClosureBox<T extends Closure<String>> {
+                void m() { T c = { -> 'hi' } }
+            }
+        ''',
+            'Cannot assign value of type java.lang.Runnable to variable of type T',
+            'Cannot assign value of type java.lang.Runnable to variable of type T',
+            'Cannot assign value of type java.lang.Runnable to variable of type T',
+            'Cannot assign value of type groovy.lang.Closure to variable of type T',
+            'Cannot return value of type java.lang.Runnable for method returning T',
+            'Cannot return value of type groovy.lang.Closure for method returning T',
+            'Cannot assign value of type groovy.lang.Closure<java.lang.String> to variable of type T'
+
+        // Bounded collection and map literal coercion shortcuts (direct and empty-collection ternary)
+        shouldFailWithMessages '''
+            class CollBox<T extends List<String>, S extends Set<String>, M extends Map<String, String>> {
+                void m(boolean c, T t, M mp) {
+                    T l1 = ['a']
+                    S s1 = ['a']
+                    M m1 = [a: 'b']
+                    T l2 = c ? t : []
+                    T l3 = c ? [] : t
+                    M m2 = c ? mp : [:]
+                }
+            }
+        ''',
+            'Cannot assign value of type java.util.ArrayList<java.lang.String> to variable of type T',
+            'Cannot assign value of type java.util.ArrayList<java.lang.String> to variable of type S',
+            'Cannot assign value of type java.util.LinkedHashMap<java.lang.String, java.lang.String> to variable of type M',
+            'Incompatible generic argument types. Cannot assign java.util.ArrayList<#E> to: T',
+            'Incompatible generic argument types. Cannot assign java.util.ArrayList<#E> to: T',
+            'Incompatible generic argument types. Cannot assign java.util.LinkedHashMap<#K, #V> to: M'
+
+        // Closure/lambda return checking targeting rigid bounded type variables
+        shouldFailWithMessages '''
+            import java.util.function.Supplier
+            class A {}
+            class Y {}
+            class Foo<T extends A> {
+                def <U extends Y> U makeBad() { null }
+                void m(boolean c, T t) {
+                    Supplier<T> s1 = { new A() }
+                    Supplier<T> s2 = { new Y() }
+                    Supplier<T> s3 = () -> new Y()
+                    Closure<T> c1 = { -> new Y() }
+                    Supplier<T> s4 = { makeBad() }
+                    T badTern = c ? t : makeBad()
+                }
+            }
+            class SamSupplier<T extends Runnable, S extends String, L extends List<String>> {
+                void m(Closure cl) {
+                    Supplier<T> s1 = { cl }
+                    Supplier<T> s2 = { { -> } }
+                    Supplier<S> s3 = { "${1}" }
+                    Supplier<L> s4 = { [] }
+                }
+            }
+        ''',
+            'Cannot return value of type A for closure expecting T',
+            'Cannot return value of type Y for closure expecting T',
+            'Cannot return value of type Y for lambda expecting T',
+            'Cannot return value of type Y for closure expecting T',
+            'Cannot return value of type Y for closure expecting T',
+            'Incompatible generic argument types. Cannot assign Y to: T',
+            'Cannot return value of type groovy.lang.Closure for closure expecting T',
+            'Cannot return value of type groovy.lang.Closure for closure expecting T',
+            'Cannot return value of type groovy.lang.GString for closure expecting S',
+            'Cannot return value of type java.util.ArrayList<#E> for closure expecting L'
+
+        // Closure<T> and Supplier<T> method argument return checking
+        shouldFailWithMessages '''
+            import java.util.function.Supplier
+            class A {}
+            class Y {}
+            class Foo<T extends A> {
+                void runClosure(Closure<T> c) {}
+                void runSupplier(Supplier<T> s) {}
+                def <R> void genRun(Closure<R> c) {}
+                void m() {
+                    runClosure { -> new A() }
+                    runClosure { -> new Y() }
+                    runSupplier { new A() }
+                    runSupplier { new Y() }
+                    runSupplier(() -> new Y())
+                    this.<T>genRun { -> new A() }
+                }
+            }
+            class Unbounded<T> {
+                void runClosure(Closure<T> c) {}
+                void m() { runClosure { -> new Y() } }
+            }
+        ''',
+            'Cannot return value of type A for closure expecting T',
+            'Cannot return value of type Y for closure expecting T',
+            'Cannot return value of type A for closure expecting T',
+            'Cannot return value of type Y for closure expecting T',
+            'Cannot return value of type Y for lambda expecting T',
+            'Cannot return value of type A for closure expecting T',
+            'Cannot return value of type Y for closure expecting T'
+
+        // Bounded type-variable LUB soundness (targeted ternary/elvis, list literal, arrays, intersections)
+        shouldFailWithMessages '''
+            class A {}
+            class B extends A {}
+            class Y {}
+            interface I {}
+            class JustA extends A {}
+            class Both extends A implements I {}
+            class MyRun implements Runnable { void run() {} }
+            class LubBad<T extends A, U extends A, R extends Runnable, BI extends A & I> {
+                void m(boolean c, T t, U u, T[] tArr, B[] bArr, R r, BI bi) {
+                    T x1 = c ? t : new B()
+                    T x2 = t ?: new B()
+                    List<T> x3 = [t, new B()]
+                    T[] x4 = c ? tArr : bArr
+                    T x5 = c ? t : u
+                    R x6 = c ? r : new MyRun()
+                    BI x7 = c ? bi : new Both()
+                    I x8 = c ? bi : new JustA()
+                    T x9 = c ? t : new Y()
+                }
+            }
+        ''',
+            'Incompatible generic argument types. Cannot assign B to: T',
+            'Incompatible generic argument types. Cannot assign B to: T',
+            'Incompatible generic argument types. Cannot assign java.util.ArrayList<A> to: java.util.List<T>',
+            'Cannot assign value of type A[] to variable of type T[]',
+            'Incompatible generic argument types. Cannot assign U to: T',
+            'Incompatible generic argument types. Cannot assign MyRun to: R',
+            'Incompatible generic argument types. Cannot assign Both to: BI',
+            'Cannot assign value of type A to variable of type I',
+            'Cannot assign value of type groovy.lang.GroovyObject to variable of type T'
+
+        // Untargeted bounded type-variable LUB widens to upper bound (never collapses back to T/R/BI)
+        shouldFailWithMessages '''
+            class A {}
+            class B extends A {}
+            interface I {}
+            class Both extends A implements I {}
+            class MyRun implements Runnable { void run() {} }
+            class LubUntargeted<T extends A, U extends A, R extends Runnable, BI extends A & I> {
+                void m(boolean c, T t, U u, R r, BI bi) {
+                    def v1 = c ? t : new B()
+                    def v2 = t ?: new B()
+                    def v3 = c ? t : u
+                    def v4 = c ? r : new MyRun()
+                    def v5 = c ? bi : new Both()
+                    T x1 = v1
+                    T x2 = v2
+                    T x3 = v3
+                    R x4 = v4
+                    BI x5 = v5
+                }
+            }
+        ''',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot assign value of type A to variable of type T',
+            'Cannot assign value of type java.lang.Runnable to variable of type R',
+            'Cannot assign value of type (A & I) to variable of type BI'
+
+        // Valid bounded type-parameter programs (compile and run under both @TypeChecked and @CompileStatic)
+        assertScript '''
+            import java.util.function.Supplier
+            class A { String tag = 'a' }
+            class B extends A {}
+            interface I { int code() }
+            class JustA extends A {}
+            class JustI implements I { int code() { 2 } }
+            class Both extends A implements I { int code() { 1 } }
+            class Foo<T extends A, S1 extends T, S2 extends T> {
+                T f
+                Foo() {}
+                Foo(T f) { this.f = f }
+                def <U> U make() { null }
+                def <U extends A> U makeA() { null }
+                T runClosure(Closure<T> c) { c.call() }
+                T runSupplier(Supplier<T> s) { s.get() }
+                def <T> T shadowed(Closure<T> c) { c.call() }
+                def <R> R genRun(Closure<R> c) { c.call() }
+                T check(boolean c, T t, S1 s1, S2 s2, T[] tArr, S1[] sArr) {
+                    this.f = t
+                    this.f = s1
+                    this.f = null
+                    this.f = (T) new A()
+                    this.f = new A() as T
+                    T fromMake = make()
+                    T fromMakeA = makeA()
+                    T ternNull1 = c ? t : null
+                    T ternNull2 = c ? null : t
+                    T ternMake = c ? t : make()
+                    T ternSub = c ? t : s1
+                    T ternSibSub = c ? s1 : s2
+                    T[] arrSub = c ? tArr : sArr
+                    A widened = c ? t : new B()
+                    List<A> widenedList = [t, new B()]
+                    Supplier<T> sup1 = { make() }
+                    Supplier<T> sup2 = { makeA() }
+                    Supplier<T> sup3 = { null }
+                    Closure<T> clNull = { -> null }
+                    T r1 = runClosure { -> t }
+                    T r2 = runClosure { -> s1 }
+                    T r3 = runSupplier { make() }
+                    T r4 = this.<T>genRun { -> t }
+                    String sh = shadowed { -> 'ok' }
+                    B other = new Foo<B, B, B>().runClosure { -> new B() }
+                    Foo raw = new Foo()
+                    raw.runClosure { -> new A() }
+                    assert fromMake == null && fromMakeA == null && sup1.get() == null && sup2.get() == null && sup3.get() == null && clNull.call() == null
+                    assert ternNull1.is(t) && ternNull2 == null && ternMake.is(t) && ternSub.is(t) && ternSibSub.is(s1) && arrSub.length == 1
+                    assert widened.is(t) && widenedList.size() == 2 && r1.is(t) && r2.is(s1) && r3 == null && r4.is(t) && sh == 'ok' && other instanceof B
+                    t
+                }
+            }
+            class ExtraBounds<R extends Runnable, L extends List<String>, BI extends A & I, F extends Comparable<F>> {
+                void check(boolean c, R r, L l, BI bi, F f) {
+                    Runnable runUp = c ? r : { -> }
+                    List<String> listUp = c ? l : []
+                    List<String> listUp2 = c ? [] : l
+                    def closureChoice = c ? { -> 1 } : { -> 2 }
+                    A interA = c ? bi : new Both()
+                    I interI = c ? bi : new Both()
+                    A interJustA = c ? bi : new JustA()
+                    I interJustI = c ? bi : new JustI()
+                    Comparable<?> fLub = c ? f : 'str'
+                    assert runUp != null && listUp != null && listUp2 != null && closureChoice.call() == 1
+                    assert interA != null && interI.code() == 1 && interJustA != null && interJustI.code() >= 1 && fLub != null
+                }
+            }
+            class OpenMethodGeneric {
+                static <T extends Runnable> void runIt(T r) { r.run() }
+                static <T extends List<String>> T listIt(T xs) { xs }
+            }
+            def b1 = new B(), b2 = new B()
+            def foo = new Foo<B, B, B>(b1)
+            assert foo.check(true, b1, b2, b2, [b1] as B[], [b2] as B[]).is(b1)
+            new ExtraBounds<Runnable, ArrayList<String>, Both, String>().check(true, { -> } as Runnable, ['x'] as ArrayList<String>, new Both(), 'a')
+            boolean ran = false
+            OpenMethodGeneric.runIt { ran = true }
+            assert ran && OpenMethodGeneric.listIt([]).isEmpty()
+        '''
+    }
+
     @Test
     void testTargetTypingPurenessAndAicDiamonds() {
         // AIC diamond with overloaded super constructors, varargs super constructor,
@@ -10139,6 +10556,178 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign value of type java.util.function.Consumer<java.lang.Integer> to variable of type java.util.function.Consumer<? super java.lang.Number>',
             'Cannot assign value of type java.util.function.Consumer<java.lang.Integer> to variable of type java.util.function.Consumer<? super java.lang.Number>',
             'Cannot assign value of type java.util.ArrayList<Box<java.lang.Integer>> to variable of type java.util.List<Box<?>>'
+    }
+
+    @Test
+    void testTypeVariableCastSoundnessNoCoercionsAndMultiBounds() {
+        // Groovy type transformations must not bypass type-variable bounds via explicit (T) casts
+        shouldFailWithMessages '''
+            import java.util.function.Supplier
+
+            class CoercionBlocked<B extends BigDecimal, D extends Double, C extends Character,
+                    S extends String, ST extends Set, CS extends CharSequence, R extends Runnable,
+                    SP extends Supplier<String>> {
+                B badBigDec() { (B) 42 }
+                D badDouble() { (D) 42 }
+                C badChar() { (C) 'a' }
+                S badGString() { (S) "${1}" }
+                ST badSetLit() { (ST) [] }
+                CS badCharSeqLit() { (CS) [] }
+                R badMapLit() { (R) [:] }
+                SP badClosure() { (SP) { -> 'hi' } }
+                SP badLambda() { (SP) (() -> 'hi') }
+                SP badMethodRef() { (SP) String::new }
+            }
+        ''',
+            'Inconvertible types: cannot cast int to B',
+            'Inconvertible types: cannot cast int to D',
+            'Inconvertible types: cannot cast java.lang.String to C',
+            'Inconvertible types: cannot cast groovy.lang.GString to S',
+            'Inconvertible types: cannot cast java.util.ArrayList<#E> to ST',
+            'Inconvertible types: cannot cast java.util.ArrayList<#E> to CS',
+            'Inconvertible types: cannot cast java.util.LinkedHashMap<#K, #V> to R',
+            'Inconvertible types: cannot cast groovy.lang.Closure<java.lang.String> to SP',
+            'Inconvertible types: cannot cast groovy.lang.Closure<java.lang.String> to SP',
+            'Inconvertible types: cannot cast groovy.lang.Closure<java.lang.String> to SP'
+
+        // Multi-bound type variables (JLS 5.5.1)
+        shouldFailWithMessages '''
+            final class OnlyRun implements Runnable { void run() {} }
+
+            class MultiBoundCasts<
+                    NR extends Number & Runnable,
+                    OR extends Object & Runnable,
+                    RS extends Runnable & Serializable,
+                    U extends Integer> {
+                NR badIntToNumRun() { (NR) 1 }
+                OR badStrToObjRun() { (OR) 'hi' }
+                NR badVarToNumRun(U u) { (NR) u }
+                OnlyRun badFromMultiBound(RS rs) { (OnlyRun) rs }
+                int badPrimFromMultiBound(NR nr) { (int) nr }
+            }
+        ''',
+            'Inconvertible types: cannot cast int to NR',
+            'Inconvertible types: cannot cast java.lang.String to OR',
+            'Inconvertible types: cannot cast U to NR',
+            'Inconvertible types: cannot cast RS to OnlyRun',
+            'Inconvertible types: cannot cast NR to int'
+
+        // Provably distinct parameterized bounds involving type variables (JLS 5.5.1)
+        shouldFailWithMessages '''
+            class GenericBoundCasts<
+                    LS extends List<String>,
+                    LI extends List<Integer>,
+                    MI extends Map<String, Integer>> {
+                LS badListIntToListStr(List<Integer> xs) { (LS) xs }
+                LS badArrayListIntToListStr(ArrayList<Integer> xs) { (LS) xs }
+                LS badListLitToListStr() { (LS) [1, 2] }
+                List<Integer> badFromListStr(LS ls) { (List<Integer>) ls }
+                LS badVarListIntToListStr(LI li) { (LS) li }
+                LS badWildExtToListStr(List<? extends Number> xs) { (LS) xs }
+                LS badWildSupToListStr(List<? super Integer> xs) { (LS) xs }
+                MI badMapLitToMapInt() { (MI) [k: 'bad'] }
+            }
+        ''',
+            'Inconvertible types: cannot cast java.util.List<java.lang.Integer> to LS',
+            'Inconvertible types: cannot cast java.util.ArrayList<java.lang.Integer> to LS',
+            'Inconvertible types: cannot cast java.util.ArrayList<java.lang.Integer> to LS',
+            'Inconvertible types: cannot cast LS to java.util.List<java.lang.Integer>',
+            'Inconvertible types: cannot cast LI to LS',
+            'Inconvertible types: cannot cast java.util.List<? extends java.lang.Number> to LS',
+            'Inconvertible types: cannot cast java.util.List<? super java.lang.Integer> to LS',
+            'Inconvertible types: cannot cast java.util.LinkedHashMap<java.lang.String, java.lang.String> to MI'
+
+        // Valid reference casts to/from type variables AND strict runtime CHECKCAST under @CompileStatic
+        assertScript '''
+            import groovy.transform.CompileStatic
+            import java.util.stream.Stream
+
+            class TaskNum extends Number implements Runnable, Comparable<TaskNum> {
+                final int v
+                TaskNum(int v) { this.v = v }
+                int intValue() { v }
+                long longValue() { v }
+                float floatValue() { v }
+                double doubleValue() { v }
+                void run() {}
+                int compareTo(TaskNum o) { Integer.compare(v, o.v) }
+            }
+
+            @CompileStatic
+            class StrictTypeVarCasts<
+                    N extends Number,
+                    L extends List<String>,
+                    LC extends List<CharSequence>,
+                    M extends Map<String, Object>,
+                    NR extends Number & Runnable,
+                    NC extends Number & Comparable<NC>,
+                    R extends Runnable,
+                    S extends Set,
+                    STR extends String,
+                    BD extends BigDecimal,
+                    LL extends List> {
+                N boxInt() { (N) 42 }
+                L fromEmptyList() { (L) [] }
+                L fromMatchingList() { (L) ['a'] }
+                L fromWildcardList(List<?> xs) { (L) xs }
+                L fromRawList(List xs) { (L) xs }
+                LC fromWidenListLit() { (LC) ['a'] }
+                M fromWidenMapLit() { (M) [a: 'hi'] }
+                M fromEmptyMapLit() { (M) [:] }
+                NR toMultiBound(Object o) { (NR) o }
+                int primFromValidMulti(NC nc) { (int) nc }
+                R closureToRunnable() { (R) { -> } }
+                S castToSet(Object o) { (S) o }
+                STR castToStr(Object o) { (STR) o }
+                BD castToBigDec(Object o) { (BD) o }
+                LL castToList(Object o) { (LL) o }
+            }
+
+            def sc = new StrictTypeVarCasts<Integer, ArrayList<String>, ArrayList<CharSequence>, Map<String, Object>,
+                    TaskNum, TaskNum, Runnable, TreeSet, String, BigDecimal, LinkedList>()
+            assert sc.boxInt() == 42
+            assert sc.fromEmptyList() == []
+            assert sc.fromMatchingList() == ['a']
+            assert sc.fromWildcardList(['b']) == ['b']
+            assert sc.fromRawList(['c']) == ['c']
+            assert sc.fromWidenListLit() == ['a']
+            assert sc.fromWidenMapLit() == [a: 'hi']
+            assert sc.fromEmptyMapLit() == [:]
+            def tn = new TaskNum(9)
+            assert sc.toMultiBound(tn).is(tn)
+            assert sc.primFromValidMulti(tn) == 9
+            assert sc.closureToRunnable() instanceof Runnable
+
+            // Runtime: @CompileStatic (T) casts emit strict CHECKCAST, never Groovy type transformations
+            for (Closure bad : [
+                { sc.castToSet([1, 2]) },
+                { sc.castToStr(42) },
+                { sc.castToBigDec(42) },
+                { sc.castToList(Stream.of(1, 2)) }
+            ]) {
+                boolean threw = false
+                try {
+                    bad.call()
+                } catch (ClassCastException expected) {
+                    threw = true
+                }
+                assert threw
+            }
+        '''
+
+        // Array casts from type variables (Serializable/Object allowed; disjoint Number rejected)
+        assertScript '''
+            class ArrFromVar<S extends Serializable> {
+                String[] toArr(S s) { (String[]) s }
+            }
+            assert new ArrFromVar<String[]>().toArr(['a'] as String[]) == ['a'] as String[]
+        '''
+        shouldFailWithMessages '''
+            class BadArrFromVar<N extends Number> {
+                String[] toArr(N n) { (String[]) n }
+            }
+        ''',
+            'Inconvertible types: cannot cast N to java.lang.String[]'
     }
 
     //--------------------------------------------------------------------------

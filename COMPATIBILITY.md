@@ -2698,6 +2698,37 @@ compiled and failed at run time with `ClassCastException`. Valid code using
 (`<U extends T>`), adaptable generic method returns, or raw types (`Map`,
 `List`, raw generic classes) continues to compile.
 
+### Groovy 7 — bounded type parameters no longer bypass static type checking via coercion shortcuts or LUB collapsing (GROOVY-10127)
+
+Under `@TypeChecked` and `@CompileStatic`, a rigid bounded type parameter
+`T extends B` can be instantiated at run time with any subtype of `B`, so
+concrete coercions and upper-bound simplifications that are valid for `B` are
+not valid for `T`:
+
+- Wildcard-LHS coercions (`String`, `Boolean`, `Class`), SAM coercions
+  (`Closure`, lambdas, method references/pointers), and empty/literal
+  collection/map shortcuts no longer treat a bounded type variable `T extends B`
+  as its erased bound `B` in assignments, field initializers, default
+  parameters, ternaries, or Elvis expressions.
+- Closures and lambdas targeting a rigid bounded type variable (`Supplier<T>`,
+  `Closure<T>` variables or method arguments) now validate all return
+  expressions — including unrelated types, `GString`, closures, literals, and
+  incompatible open generic calls — against `T`, while still accepting valid
+  open generic calls whose bounds admit `T`.
+- `WideningCategories.lowestUpperBound` no longer collapses a concrete subtype
+  of `B` (or a sibling type variable `U extends B`) into the bounded type
+  variable `T`; it preserves `T` only when both operands denote the same type
+  variable or one reaches the other through upper-bound chains, and widens
+  distinct operands to `B` (or the common intersection of multiple bounds).
+- Explicit casts `(T) expr` targeting or sourced from a type variable follow
+  JLS §5.5.1 rather than performing Groovy type transformations against `T`'s
+  erasure: Groovy numeric, `Character`, `GString`, collection/map-literal, and
+  closure/lambda-to-SAM coercions are rejected on type-variable targets (for
+  example `(T) 42` for `T extends BigDecimal` or `(T) []` for `T extends Set`),
+  all upper bounds of multi-bound type variables and provably distinct
+  parameterized bounds are checked, and `@CompileStatic` emits a strict JVM
+  `CHECKCAST` (after boxing primitives) instead of calling `castToType`.
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

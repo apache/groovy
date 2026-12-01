@@ -2736,6 +2736,9 @@ out:    for (ClassNode type : todo) {
     }
 
     static ClassNode getLiteralResultType(final ClassNode targetType, final ClassNode sourceType, final Expression expression) {
+        if (targetType.isGenericsPlaceHolder() && !isInferencePlaceholder(targetType)) {
+            return sourceType;
+        }
         if (expression instanceof ListExpression && implementsInterfaceOrIsSubclassOf(ArrayList_TYPE, targetType)) {
             return getLiteralResultType(targetType, sourceType, ArrayList_TYPE);
         }

@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -194,7 +195,7 @@ public class WideningCategories {
 
     /**
      * Given two types, returns the first common supertype, or the class itself
-     * if there are equal. For example, Double and Float would return Number,
+     * if they are equal. For example, Double and Float would return Number,
      * while Set and String would return Object.
      * <p>
      * This method is not guaranteed to return a class node which corresponds to a
@@ -202,8 +203,11 @@ public class WideningCategories {
      * and are not in the same hierarchy branch, then the returned type will be a
      * virtual type implementing all those interfaces.
      * <p>
-     * Calls to this method are supposed to be made with resolved generics. This means
-     * that you can have wildcards, but no placeholder.
+     * Type-variable placeholders return the shared type variable only when both
+     * operands denote the same type variable or one is a subtype of the other
+     * through upper-bound chains; otherwise placeholders are widened to their
+     * declared upper bounds so a concrete supertype is never collapsed back into
+     * a type variable.
      *
      * @since 2.0.0
      */
@@ -212,9 +216,16 @@ public class WideningCategories {
     }
 
     private static ClassNode lowestUpperBound(final LowestUpperBoundContext ctx, final ClassNode a, final ClassNode b) {
+        if (a != null && b != null) {
+            if (a.isArray() && b.isArray()) {
+                return lowestUpperBound(ctx, a.getComponentType(), b.getComponentType()).makeArray();
+            }
+            if (a.isGenericsPlaceHolder() || b.isGenericsPlaceHolder()) {
+                return lowestUpperBoundWithPlaceholder(ctx, a, b);
+            }
+        }
         ClassNode lub = lowestUpperBound(a, b, null, null);
-        if (lub == null || !lub.isUsingGenerics()
-                || lub.isGenericsPlaceHolder()) { // GROOVY-10330
+        if (lub == null || !lub.isUsingGenerics()) {
             return lub;
         }
         // types may be parameterized; if so, ensure that generic type arguments
@@ -412,6 +423,77 @@ public class WideningCategories {
         return gt.getType();
     }
 
+    private static ClassNode lowestUpperBoundWithPlaceholder(final LowestUpperBoundContext ctx, final ClassNode a, final ClassNode b) {
+        if (a.isGenericsPlaceHolder() && b.isGenericsPlaceHolder()) {
+            if (GenericsType.isSameTypeVariable(a, b)) return a;
+            if (GenericsType.reachesTypeVariable(a, b)) return b;
+            if (GenericsType.reachesTypeVariable(b, a)) return a;
+        }
+        if (ctx.isExpanding(a, b)) {
+            return OBJECT_TYPE;
+        }
+        ctx.enter(a, b);
+        try {
+            return a.isGenericsPlaceHolder()
+                    ? widenPlaceholderAndLub(ctx, a, b)
+                    : widenPlaceholderAndLub(ctx, b, a);
+        } finally {
+            ctx.exit(a, b);
+        }
+    }
+
+    private static ClassNode widenPlaceholderAndLub(final LowestUpperBoundContext ctx, final ClassNode placeholder, final ClassNode other) {
+        ClassNode[] bounds = GenericsType.upperBoundsOf(placeholder);
+        if (bounds.length == 1) {
+            return lowestUpperBound(ctx, bounds[0], other);
+        }
+        return lowestUpperBoundWithMultiBound(ctx, bounds, other);
+    }
+
+    private static ClassNode lowestUpperBoundWithMultiBound(final LowestUpperBoundContext ctx, final ClassNode[] bounds, final ClassNode other) {
+        ClassNode classBound = !bounds[0].isInterface() ? bounds[0] : OBJECT_TYPE;
+        ClassNode baseLub = lowestUpperBound(ctx, classBound, other);
+        Set<ClassNode> interfacesA = new LinkedHashSet<>();
+        for (ClassNode bound : bounds) {
+            interfacesA.addAll(collectInterfaces(bound, null));
+        }
+        List<ClassNode> common = keepLowestCommonInterfaces(interfacesA, collectInterfaces(other, null));
+        if (common.isEmpty()) {
+            return baseLub;
+        }
+        if (baseLub instanceof LowestUpperBoundClassNode lubNode) {
+            for (ClassNode face : lubNode.getInterfaces()) {
+                addMostSpecificInterface(face, common);
+            }
+            return buildTypeWithInterfaces(lubNode.getUnresolvedSuperClass(), lubNode.getUnresolvedSuperClass(), common);
+        }
+        if (baseLub.isInterface()) {
+            addMostSpecificInterface(baseLub, common);
+            return common.size() == 1 ? common.get(0) : buildTypeWithInterfaces(OBJECT_TYPE, OBJECT_TYPE, common);
+        }
+        return buildTypeWithInterfaces(baseLub, baseLub, common);
+    }
+
+    private static Set<ClassNode> collectInterfaces(ClassNode type, Set<String> visited) {
+        if (isPrimitiveType(type)) {
+            type = getWrapper(type);
+        }
+        if (!type.isGenericsPlaceHolder()) {
+            return GeneralUtils.getInterfacesAndSuperInterfaces(type);
+        }
+        Set<ClassNode> interfaces = new LinkedHashSet<>();
+        String name = type.getUnresolvedName();
+        if (visited == null) {
+            visited = new HashSet<>(2);
+        }
+        if (name != null && visited.add(name)) {
+            for (ClassNode bound : GenericsType.upperBoundsOf(type)) {
+                interfaces.addAll(collectInterfaces(bound, visited));
+            }
+        }
+        return interfaces;
+    }
+
     private static ClassNode lowestUpperBound(final ClassNode a, final ClassNode b, Set<ClassNode> interfacesImplementedByA, Set<ClassNode> interfacesImplementedByB) {
         // first test special cases
         if (a == null || b == null) {
@@ -419,18 +501,7 @@ public class WideningCategories {
             // compare two class nodes if one of them is null
             return null;
         }
-        if (a.isArray() && b.isArray()) {
-            return lowestUpperBound(a.getComponentType(), b.getComponentType(), interfacesImplementedByA, interfacesImplementedByB).makeArray();
-        }
         if (isObjectType(a) || isObjectType(b)) {
-            // one of the objects is at the top of the hierarchy
-            GenericsType[] gta = a.getGenericsTypes();
-            GenericsType[] gtb = b.getGenericsTypes();
-            if (gta != null && gtb != null && gta.length == 1 && gtb.length == 1) {
-                if (gta[0].getName().equals(gtb[0].getName())) {
-                    return a;
-                }
-            }
             return OBJECT_TYPE;
         }
         if (isPrimitiveVoid(a) || isPrimitiveVoid(b)) {

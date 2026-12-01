@@ -23,9 +23,12 @@ import org.junit.jupiter.api.Test
 import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.GenericsType
 import org.codehaus.groovy.ast.GenericsTestCase
+import org.codehaus.groovy.ast.MethodNode
+import org.codehaus.groovy.ast.Parameter
 import org.codehaus.groovy.classgen.asm.BytecodeHelper
 
 import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 import static org.codehaus.groovy.ast.ClassHelper.*
 import static org.codehaus.groovy.ast.tools.WideningCategories.*
@@ -494,6 +497,107 @@ final class WideningCategoriesTest extends GenericsTestCase {
         def superType = lowestUpperBound(typeA, typeB)
         assert superType.isArray()
         assert superType.componentType == Number_TYPE
+    }
+
+    // GROOVY-10127
+    @Test
+    void testLUBWithTypeVariablePlaceholders() {
+        def makePlaceholder = { String name, ClassNode redirect, ClassNode[] bounds = null, def decl = null ->
+            ClassNode cn = makeWithoutCaching(name)
+            cn.genericsPlaceHolder = true
+            cn.redirect = redirect
+            if (bounds != null || decl != null) {
+                def gt = new GenericsType(cn, bounds, null)
+                gt.placeholder = true
+                if (decl != null) gt.genericDeclaration = decl
+                cn.genericsTypes = [gt] as GenericsType[]
+            }
+            cn
+        }
+
+        // Unbounded placeholder (with and without genericsTypes)
+        ClassNode bareT = makePlaceholder('T', OBJECT_TYPE)
+        assert lowestUpperBound(bareT, bareT) == bareT
+        assert lowestUpperBound(bareT, STRING_TYPE) == OBJECT_TYPE
+        assert lowestUpperBound(STRING_TYPE, bareT) == OBJECT_TYPE
+
+        // Distinct shadowed type variables with same name must not collapse to a placeholder
+        ClassNode owner1 = new ClassNode('Owner1', 0, OBJECT_TYPE)
+        ClassNode owner2 = new ClassNode('Owner2', 0, OBJECT_TYPE)
+        ClassNode t1 = makePlaceholder('T', make(ClassA), [make(ClassA)] as ClassNode[], owner1)
+        ClassNode t2 = makePlaceholder('T', make(ClassA), [make(ClassA)] as ClassNode[], owner2)
+        owner1.genericsTypes = t1.genericsTypes
+        owner2.genericsTypes = t2.genericsTypes
+        ClassNode shadowedLub = lowestUpperBound(t1, t2)
+        assert !shadowedLub.genericsPlaceHolder
+        assert shadowedLub == make(ClassA)
+
+        // Single-bounded class/interface/array placeholders do not collapse concrete subtypes into T
+        ClassNode boundedClassLub = lowestUpperBound(t1, make(ClassA1))
+        assert !boundedClassLub.genericsPlaceHolder && boundedClassLub == make(ClassA)
+        ClassNode boundedClassLubRev = lowestUpperBound(make(ClassA1), t1)
+        assert !boundedClassLubRev.genericsPlaceHolder && boundedClassLubRev == make(ClassA)
+        ClassNode arrLub = lowestUpperBound(t1.makeArray(), make(ClassA1).makeArray())
+        assert arrLub.isArray() && !arrLub.componentType.genericsPlaceHolder && arrLub.componentType == make(ClassA)
+        ClassNode sameArrLub = lowestUpperBound(t1.makeArray(), t1.makeArray())
+        assert sameArrLub.isArray() && sameArrLub.componentType == t1
+
+        // Subtype chain resolved via MethodNode declaration: V extends U, U extends T, S2 extends T
+        MethodNode methodDecl = new MethodNode('m', 0, VOID_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, null)
+        ClassNode mT = makePlaceholder('T', make(ClassA), [make(ClassA)] as ClassNode[], methodDecl)
+        ClassNode mU = makePlaceholder('U', make(ClassA), [mT] as ClassNode[], methodDecl)
+        ClassNode mV = makePlaceholder('V', make(ClassA), [mU] as ClassNode[], methodDecl)
+        ClassNode mS2 = makePlaceholder('S2', make(ClassA), [mT] as ClassNode[], methodDecl)
+        methodDecl.genericsTypes = [mT.genericsTypes[0], mU.genericsTypes[0], mV.genericsTypes[0], mS2.genericsTypes[0]] as GenericsType[]
+        // Usage-site copies without upperBounds on their own GenericsType resolve through genericDeclaration
+        ClassNode useV = makePlaceholder('V', make(ClassA), null, methodDecl)
+        ClassNode useS2 = makePlaceholder('S2', make(ClassA), null, methodDecl)
+        assert lowestUpperBound(useV, mT) == mT
+        assert lowestUpperBound(mT, useV) == mT
+        assert lowestUpperBound(useV, useS2) == mT
+
+        // Multi-bounded placeholders: class + interface, interface + interface, LUB base, interface base, primitive, placeholder other
+        ClassNode multiCI = makePlaceholder('CI', make(ClassA), [make(ClassA), make(InterfaceA)] as ClassNode[])
+        ClassNode multiII = makePlaceholder('II', make(InterfaceA), [make(InterfaceA), make(InterfaceB)] as ClassNode[])
+        ClassNode multiSer = makePlaceholder('MS', make(Exception), [make(Exception), make(InterfaceA)] as ClassNode[])
+        ClassNode multiArrList = makePlaceholder('AL', make(ArrayList), [make(ArrayList), make(InterfaceA)] as ClassNode[])
+        ClassNode multiObjSer = makePlaceholder('OS', OBJECT_TYPE, [OBJECT_TYPE, SERIALIZABLE_TYPE] as ClassNode[])
+
+        assert lowestUpperBound(multiCI, make(ClassA1)) == make(ClassA)
+        assert lowestUpperBound(multiCI, make(InterfaceA)) == make(InterfaceA)
+        assert lowestUpperBound(multiII, make(InterfaceCAB)) instanceof LowestUpperBoundClassNode
+        assert lowestUpperBound(multiII, make(InterfaceA)) == make(InterfaceA)
+        assert lowestUpperBound(multiII, STRING_TYPE) == OBJECT_TYPE
+        // baseLub is an interface (Serializable) with single common interface
+        assert lowestUpperBound(multiSer, make(AtomicBoolean)) == SERIALIZABLE_TYPE
+        // baseLub is an interface (Serializable) combined with an additional shared interface (InterfaceA)
+        ClassNode multiSerIface = makePlaceholder('MSI', make(ClassB1_Serializable), [make(ClassB1_Serializable), make(InterfaceA)] as ClassNode[])
+        ClassNode serAndIface = lowestUpperBound(multiSer, multiSerIface)
+        assert serAndIface instanceof LowestUpperBoundClassNode && serAndIface.interfaces.contains(SERIALIZABLE_TYPE) && serAndIface.interfaces.contains(make(InterfaceA))
+        // baseLub is a LowestUpperBoundClassNode (AbstractList & Serializable & Cloneable)
+        ClassNode lubBase = lowestUpperBound(multiArrList, make(LinkedList))
+        assert lubBase instanceof LowestUpperBoundClassNode && lubBase.superClass == make(AbstractList)
+        // primitive operand in collectInterfaces
+        assert lowestUpperBound(multiObjSer, int_TYPE) == SERIALIZABLE_TYPE
+        // placeholder operands (multi-bound + unbounded) in collectInterfaces
+        assert lowestUpperBound(multiCI, bareT) == OBJECT_TYPE
+        ClassNode multiCI2 = makePlaceholder('CI2', make(ClassA), [make(ClassA), make(InterfaceA)] as ClassNode[])
+        ClassNode bothMulti = lowestUpperBound(multiCI, multiCI2)
+        assert bothMulti instanceof LowestUpperBoundClassNode && bothMulti.superClass == make(ClassA) && bothMulti.interfaces.contains(make(InterfaceA))
+
+        // Cyclic placeholder terminates cleanly in both LUB and collectInterfaces
+        ClassNode cycA = makeWithoutCaching('CycA')
+        cycA.genericsPlaceHolder = true
+        cycA.redirect = OBJECT_TYPE
+        ClassNode cycB = makeWithoutCaching('CycB')
+        cycB.genericsPlaceHolder = true
+        cycB.redirect = OBJECT_TYPE
+        def gtCycA = new GenericsType(cycA, [cycB] as ClassNode[], null).tap { placeholder = true }
+        def gtCycB = new GenericsType(cycB, [cycA] as ClassNode[], null).tap { placeholder = true }
+        cycA.genericsTypes = [gtCycA] as GenericsType[]
+        cycB.genericsTypes = [gtCycB] as GenericsType[]
+        assert lowestUpperBound(cycA, cycB) == OBJECT_TYPE
+        assert lowestUpperBound(multiCI, cycA) == OBJECT_TYPE
     }
 
     // ---------- Classes and Interfaces used in this unit test ----------------

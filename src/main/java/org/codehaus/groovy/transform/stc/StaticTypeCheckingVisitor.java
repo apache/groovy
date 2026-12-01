@@ -1592,7 +1592,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 GenericsType returnType = target.getGenericsTypes()[0];
                 storeInferredReturnType(source, preserveTypeVariableOrBound(returnType));
             }
-        } else if (isFunctionalInterface(target)) {
+        } else if (target != null && !target.isGenericsPlaceHolder() && isFunctionalInterface(target)) {
             if (source instanceof ClosureExpression) {
                 inferParameterAndReturnTypesOfClosureOnRHS(target, (ClosureExpression) source);
             } else if (source instanceof MapExpression) { // GROOVY-7141
@@ -1777,7 +1777,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     }
 
     private static boolean isClosureWithType(final ClassNode type) {
-        if (!CLOSURE_TYPE.equals(type)) return false;
+        if (type == null || type.isGenericsPlaceHolder() || !CLOSURE_TYPE.equals(type)) return false;
         GenericsType[] gts = type.getGenericsTypes();
         return gts != null && gts.length == 1;
     }
@@ -3994,13 +3994,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 inferDiamondType(cce, diamondTarget);
                 type = getType(expression);
             }
+            boolean rigidTarget = inferredReturnType != null && isRigidEnclosingTypeVariable(inferredReturnType);
             if (inferredReturnType != null
-                    && (isRigidEnclosingTypeVariable(inferredReturnType)
+                    && (rigidTarget
                         || (inferredReturnType.isUsingGenerics() && !GenericsUtils.hasUnresolvedGenerics(inferredReturnType)))
                     && !statement.isReturningNullOrVoid()
                     && !isPrimitiveVoid(type)) {
                 type = getLiteralResultType(inferredReturnType, type, expression);
-                if (implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(type), wrapTypeIfNecessary(inferredReturnType))) {
+                if (rigidTarget || implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(type), wrapTypeIfNecessary(inferredReturnType))) {
                     TargetTypeResolver.Resolution resolution = TargetTypeResolver.resolve(this, inferredReturnType, type, expression);
                     if (resolution.isAccepted()) {
                         resolution.commit(this);
@@ -5245,7 +5246,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                             target = new Parameter(functionalType, declared.getName());
                     }
                     boolean coerceToMethod = isSAMType(targetType);
-                    if (coerceToMethod) { // resolve the target parameter's type
+                    if (coerceToMethod || isClosureWithType(targetType)) { // resolve the target parameter's type
                         Map<GenericsTypeName, GenericsType> context = extractPlaceHoldersVisibleToDeclaration(receiver, selectedMethod, arguments);
                         Expression enclosingCall = typeCheckingContext.getEnclosingMethodCall();
                         GenericsType[] explicitTypeArgs = resolveExplicitTypeArguments(
@@ -5256,7 +5257,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                             applyExplicitTypeArguments(baseMethod.getGenericsTypes(), explicitTypeArgs, context, null);
                         }
                         targetType = applyGenericsContext(context, targetType);
-                        expression.putNodeMetaData(PARAMETER_TYPE, targetType);
+                        if (coerceToMethod) {
+                            expression.putNodeMetaData(PARAMETER_TYPE, targetType);
+                        }
                     }
                     if (expression instanceof ClosureExpression) {
                         checkClosureWithDelegatesTo(receiver, selectedMethod, args(expressions), parameters, expression, declared);
@@ -5266,7 +5269,10 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                         if (coerceToMethod && targetType.isInterface()) { // @FunctionalInterface
                             storeInferredReturnType(expression, GenericsUtils.parameterizeSAM(targetType).getV2());
                         } else if (isClosureWithType(targetType)) {
-                            storeInferredReturnType(expression, getCombinedBoundType(targetType.getGenericsTypes()[0]));
+                            GenericsType returnArg = targetType.getGenericsTypes()[0];
+                            ClassNode preserved = preserveTypeVariableOrBound(returnArg);
+                            storeInferredReturnType(expression, isRigidEnclosingTypeVariable(preserved)
+                                    ? preserved : getCombinedBoundType(returnArg));
                         }
                     } else if (expression instanceof MethodReferenceExpression) {
                         if (coerceToMethod && targetType.isInterface()) { // @FunctionalInterface
@@ -7843,6 +7849,14 @@ trying: for (ClassNode[] signature : signatures) {
             return !isPrimitiveType(targetType) || isPrimitiveBoolean(targetType); // GROOVY-6577
         }
         ClassNode sourceType = getType(source);
+        if (targetType.isGenericsPlaceHolder()) {
+            return CastCompatibilityChecker.isCastCompatibleWithTypeVariableTarget(
+                    resolveCastTypeVariable(targetType), resolveCastTypeVariable(sourceType), source);
+        }
+        if (sourceType.isGenericsPlaceHolder()) {
+            return CastCompatibilityChecker.isCastCompatibleFromTypeVariableSource(
+                    targetType, resolveCastTypeVariable(sourceType), source, this);
+        }
         if (targetType.isArray() && sourceType.isArray()) {
             ClassNode targetItemType = targetType.getComponentType();
             ClassNode sourceItemType = sourceType.getComponentType();
@@ -7867,6 +7881,24 @@ trying: for (ClassNode[] signature : signatures) {
             return false;
         }
         return true;
+    }
+
+    private ClassNode resolveCastTypeVariable(final ClassNode type) {
+        if (type == null || !type.isGenericsPlaceHolder()) {
+            return type;
+        }
+        Map<GenericsTypeName, GenericsType> inScope = extractGenericsParameterMapOfThis(typeCheckingContext);
+        if (inScope == null || inScope.isEmpty()) {
+            return type;
+        }
+        GenericsType declared = inScope.get(new GenericsTypeName(type.getUnresolvedName()));
+        if (declared == null || !declared.isPlaceholder() || declared.getUpperBounds() == null
+                || !GenericsType.isSameTypeVariable(type, declared.getType())) {
+            return type;
+        }
+        ClassNode resolved = GenericsUtils.makeClassSafe0(declared.getType(), declared);
+        resolved.setGenericsPlaceHolder(true);
+        return resolved;
     }
 
     /**
@@ -7947,10 +7979,10 @@ trying: for (ClassNode[] signature : signatures) {
         if (isNullConstant(trueExpression) && isNullConstant(falseExpression)) { // GROOVY-5523
             resultType = checkForTargetType(trueExpression, UNKNOWN_PARAMETER_TYPE);
         } else if (isNullConstant(trueExpression) || (isEmptyCollection(trueExpression)
-                && isOrImplements(typeOfTrue, typeOfFalse))) { // [] : List/Collection/Iterable
+                && !typeOfFalse.isGenericsPlaceHolder() && isOrImplements(typeOfTrue, typeOfFalse))) { // [] : List/Collection/Iterable
             resultType = wrapTypeIfNecessary(checkForTargetType(falseExpression, typeOfFalse));
         } else if (isNullConstant(falseExpression) || (isEmptyCollection(falseExpression)
-                && isOrImplements(typeOfFalse, typeOfTrue))) { // List/Collection/Iterable : []
+                && !typeOfTrue.isGenericsPlaceHolder() && isOrImplements(typeOfFalse, typeOfTrue))) { // List/Collection/Iterable : []
             resultType = wrapTypeIfNecessary(checkForTargetType(trueExpression, typeOfTrue));
         } else {
             typeOfFalse = checkForTargetType(falseExpression, typeOfFalse);
@@ -7998,7 +8030,7 @@ trying: for (ClassNode[] signature : signatures) {
         }
 
         if (expr instanceof ClosureExpression) { // GROOVY-10271, GROOVY-10272
-            return isSAMType(targetType) ? targetType : type;
+            return targetType != null && !targetType.isGenericsPlaceHolder() && isSAMType(targetType) ? targetType : type;
         }
 
         if (targetType == null)
@@ -8016,7 +8048,8 @@ trying: for (ClassNode[] signature : signatures) {
                 ClassNode literalType = getLiteralResultType(targetType, exprType, expr);
                 if (literalType != exprType) return literalType;
             }
-            if (implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(exprType), wrapTypeIfNecessary(targetType))) {
+            if (implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(exprType), wrapTypeIfNecessary(targetType))
+                    || (targetType.isGenericsPlaceHolder() && isOpenGenericCall(expr, exprType))) {
                 TargetTypeResolver.Resolution resolution = TargetTypeResolver.resolve(this, targetType, exprType, expr);
                 if (!resolution.isAccepted()) {
                     addStaticTypeError("Incompatible generic argument types. Cannot assign " + prettyPrintType(exprType) + " to: " + prettyPrintType(targetType), expr);
@@ -8293,17 +8326,17 @@ trying: for (ClassNode[] signature : signatures) {
                 // as anything can be assigned to a String, Class or [Bb]oolean, return the left type instead.
                 // A parameterized Class must keep the right-hand type when that is a Class: substituting
                 // the target would make Class<?> assignable to Class<? extends CharSequence>.
-                if (isWildcardLeftHandSide(initialType) && !isObjectType(initialType)
+                if (!initialType.isGenericsPlaceHolder() && isWildcardLeftHandSide(initialType) && !isObjectType(initialType)
                         && !(isClassType(initialType) && initialType.isUsingGenerics() && isClassType(right))) {
                     return initialType;
                 }
-            } else if (isClassType(left) && left.isUsingGenerics() && !isClassType(right)) {
+            } else if (!left.isGenericsPlaceHolder() && isClassType(left) && left.isUsingGenerics() && !isClassType(right)) {
                 // a target that is not a variable, such as a field initializer, a property, attribute or map
                 // entry write, or an array element: a value that is not a Class is converted as for a raw Class
                 return left;
             }
 
-            if (!isObjectType(leftRedirect)) {
+            if (!left.isGenericsPlaceHolder() && !isObjectType(leftRedirect)) {
                 if (rightExpression instanceof ListExpression) {
                     if (LIST_TYPE.equals(leftRedirect)
                             || ITERABLE_TYPE.equals(leftRedirect)

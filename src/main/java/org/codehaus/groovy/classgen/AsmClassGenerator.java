@@ -1216,6 +1216,9 @@ public class AsmClassGenerator extends ClassGenerator {
         } else if (isNullConstant(expression) && !isPrimitiveType(type)) {
             operandStack.replace(type);
         } else if (castExpression.isStrict() || (!isPrimitiveType(type) && implementsInterfaceOrSubclassOf(typeOf(expression), type))) {
+            if (!isPrimitiveType(type)) {
+                operandStack.box();
+            }
             BytecodeHelper.doCast(controller.getMethodVisitor(), type); // checkcast or unbox
             operandStack.replace(type);
         } else {

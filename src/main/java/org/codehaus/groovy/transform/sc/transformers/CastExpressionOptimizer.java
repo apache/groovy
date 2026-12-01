@@ -77,6 +77,14 @@ public class CastExpressionOptimizer {
                     }
                 }
             }
+        } else if (cast.getType().isGenericsPlaceHolder()) {
+            // An explicit cast to a type variable (T) must never trigger Groovy type
+            // transformations (castToType) against T's erasure; emit a strict CHECKCAST.
+            CastExpression trn = new CastExpression(cast.getType(), transformer.transform(cast.getExpression()));
+            trn.setStrict(true);
+            trn.setSourcePosition(cast);
+            trn.copyNodeMetaData(cast);
+            return trn;
         }
         return transformer.superTransform(cast);
     }
