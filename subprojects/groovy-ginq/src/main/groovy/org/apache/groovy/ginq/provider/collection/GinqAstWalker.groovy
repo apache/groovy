@@ -1155,10 +1155,6 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
                             return expr
                         }
                         if (isExpression(expr, VariableExpression, PropertyExpression)) {
-                            def text = expr instanceof PropertyExpression ? expr.propertyAsString : expr.text
-                            if (Character.isUpperCase(text.charAt(0))) {
-                                return expr
-                            }
                             def rootObjectExpression = findRootObjectExpression(expr).text
                             if (rootObjectExpression !in getGroupNameList() && rootObjectExpression in getAliasNameList()) {
                                 collectSyntaxError(new GinqSyntaxError(
@@ -1387,10 +1383,6 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
         Expression transformedExpression = null
 
         if (expression instanceof PropertyExpression) {
-            if (Character.isUpperCase(expression.propertyAsString.charAt(0))) {
-                return transformedExpression
-            }
-
             if (isExternalVariable(findRootObjectExpression(expression))) {
                 // the root may be a cast or a call wrapping an alias, e.g. `((Map) r).v` or `r.get('n').v`, so go on correcting the receiver
                 return expression
@@ -1398,7 +1390,7 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
         } else if (expression instanceof VariableExpression) {
             if (expression.isThisExpression()) return expression
             if (expression.text in [__SOURCE_RECORD, __GROUP]) return expression
-            if (expression.text && Character.isUpperCase(expression.text.charAt(0))) return expression // type should not be transformed
+            if (expression.text && Character.isUpperCase(expression.text.charAt(0)) && isExternalVariable(expression)) return expression // type should not be transformed
             if (expression.text.startsWith(__META_DATA_MAP_NAME_PREFIX)) return expression
 
             if (groupByVisited) { //  groupby
