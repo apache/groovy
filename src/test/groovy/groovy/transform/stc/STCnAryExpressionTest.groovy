@@ -190,9 +190,9 @@ class STCnAryExpressionTest extends StaticTypeCheckingTestCase {
     void testSpaceshipOperatorWithPrimitiveRightOperand() {
         assertScript '''
             // relational operators bind tighter than <=>: "a <=> b > 0" is "a <=> (b > 0)"
-            static <T extends Comparable<T>> int typeParameterAndBoolean(T a, int b) { a <=> b > 0 }
-            static <T extends Comparable<T>> int inClosure(T a, int b) { Closure<Integer> c = { a <=> b > 0 }; c() }
-            static <T extends Comparable<T>> int typeParameterAndInt(T a) { a <=> 1 }
+            static <T extends Comparable<Boolean>> int typeParameterAndBoolean(T a, int b) { a <=> b > 0 }
+            static <T extends Comparable<Boolean>> int inClosure(T a, int b) { Closure<Integer> c = { a <=> b > 0 }; c() }
+            static <T extends Comparable<Integer>> int typeParameterAndInt(T a) { a <=> 1 }
             int bigDecimalAndInt(BigDecimal a, int b) { a <=> b }
             int numberAndInt(Number a, int b) { a <=> b }
             int intAndLong(int a, long b) { a <=> b }
@@ -212,6 +212,10 @@ class STCnAryExpressionTest extends StaticTypeCheckingTestCase {
             assert boxedAndInt(3, 2) > 0
             assert boxedAndInt(null, 2) < 0
         '''
+        shouldFailWithMessages '''
+            static <T extends Comparable<T>> int bad(T a) { a <=> 1 }
+        ''',
+        'Cannot call T#compareTo(T) with arguments [int]'
     }
 
     // GROOVY-6137, GROOVY-7473, GROOVY-10909

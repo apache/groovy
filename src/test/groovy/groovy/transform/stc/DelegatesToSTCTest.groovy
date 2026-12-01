@@ -617,7 +617,7 @@ class DelegatesToSTCTest extends StaticTypeCheckingTestCase {
     @Test
     void testDelegatesToGenericTypeArgumentUsingMap() {
         assertScript '''
-            public <K,V> void transform(@DelegatesTo.Target Map<K, V> map, @DelegatesTo(genericTypeIndex = 1) Closure<?> closure) {
+            public <K,V> void transform(@DelegatesTo.Target Map<K, V> map, @DelegatesTo(genericTypeIndex = 1) Closure<V> closure) {
                 map.keySet().each {
                     closure.delegate = map[it]
                     map[it] = closure()
@@ -634,7 +634,7 @@ class DelegatesToSTCTest extends StaticTypeCheckingTestCase {
     @Test
     void testDelegatesToGenericTypeArgumentUsingMapAndWrongIndex() {
         shouldFailWithMessages '''
-            public <K,V> void transform(@DelegatesTo.Target Map<K, V> map, @DelegatesTo(genericTypeIndex = 0) Closure<?> cl) {
+            public <K,V> void transform(@DelegatesTo.Target Map<K, V> map, @DelegatesTo(genericTypeIndex = 0) Closure<V> cl) {
                 map.keySet().each {
                     cl.delegate = map[it]
                     map[it] = cl()
@@ -663,7 +663,7 @@ class DelegatesToSTCTest extends StaticTypeCheckingTestCase {
             @groovy.transform.TupleConstructor
             class Person { String name }
 
-            def <T> List<T> names(
+            def <T> List<Object> names(
                 @DelegatesTo.Target List<T> list,
                 @DelegatesTo(genericTypeIndex = 0) Closure cl) {
                     list.collect {
@@ -800,7 +800,7 @@ class DelegatesToSTCTest extends StaticTypeCheckingTestCase {
             }
 
             def <T,U extends Configurable<T>> U configure(Class<U> clazz, @DelegatesTo(type='T') Closure spec) {
-                Configurable<T> obj = (Configurable<T>) clazz.newInstance()
+                U obj = clazz.newInstance()
                 obj.configure(spec)
                 obj
             }

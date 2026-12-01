@@ -50,7 +50,7 @@ final class Groovy6742 {
             package bugs.groovy6742
 
             @groovy.transform.TypeChecked
-            static <R,T> FutureCallback<R> deferredCallback(DeferredResult<R> deferredResult, final Function<R,T> transformation) {
+            static <R,T> FutureCallback<R> deferredCallback(DeferredResult<T> deferredResult, final Function<R,T> transformation) {
                 new FutureCallback<R>() {
                     @Override
                     void onSuccess(R result) {

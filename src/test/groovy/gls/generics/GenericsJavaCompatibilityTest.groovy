@@ -6503,6 +6503,36 @@ final class GenericsJavaCompatibilityTest {
         assertPositive(className, javaSrc, 'ok')
     }
 
+    // GROOVY-12769, GROOVY-12773
+    @Test
+    void testNegativeGenericCallAgainstEnclosingTypeVariable() {
+        final String className1 = 'gls.generics.test.ClassOfTypeVarCall'
+        final String javaSrc1 = '''
+            package gls.generics.test;
+            import java.util.Collections;
+            import java.util.List;
+            public class ClassOfTypeVarCall {
+                public static <U> List<Class<? extends U>> test(U u) {
+                    return Collections.singletonList(u.getClass());
+                }
+            }
+        '''
+        assertNegativeCompile(className1, javaSrc1, 'incompatible types', 'Cannot assign')
+
+        final String className2 = 'gls.generics.test.BoundedEnclosingTypeVarCall'
+        final String javaSrc2 = '''
+            package gls.generics.test;
+            import java.util.Collections;
+            import java.util.List;
+            public class BoundedEnclosingTypeVarCall {
+                public static <U extends Number> List<Class<? extends U>> test(Class<? extends Number> c) {
+                    return Collections.singletonList(c);
+                }
+            }
+        '''
+        assertNegativeCompile(className2, javaSrc2, 'incompatible types', 'Cannot assign')
+    }
+
     // GROOVY-12771
     @Test
     void testInheritedMemberClassInNestedClassOfGenericSubclass() {
@@ -6527,6 +6557,37 @@ final class GenericsJavaCompatibilityTest {
             }
         '''
         assertPositive(className, javaSrc, 'ok')
+    }
+
+    // GROOVY-12774, GROOVY-12775
+    @Test
+    void testNegativeRawBoundAndNonGenericParameterizedSubtype() {
+        final String className1 = 'gls.generics.test.RawBoundParameterizedReceiver'
+        final String javaSrc1 = '''
+            package gls.generics.test;
+            import java.util.List;
+            import java.util.Map;
+            public class RawBoundParameterizedReceiver {
+                public static void test(Map<String, Class<? extends List<String>>> map, Class<? extends List> raw) {
+                    map.put("k", raw);
+                }
+            }
+        '''
+        assertNegativeCompile(className1, javaSrc1, 'cannot be converted', '#put')
+
+        final String className2 = 'gls.generics.test.NonGenericSubtypeClassBound'
+        final String javaSrc2 = '''
+            package gls.generics.test;
+            import java.util.ArrayList;
+            import java.util.List;
+            public class NonGenericSubtypeClassBound {
+                static class IntList extends ArrayList<Integer> {}
+                public static Class<? extends List<String>> test() {
+                    return IntList.class;
+                }
+            }
+        '''
+        assertNegativeCompile(className2, javaSrc2, 'incompatible types', 'Cannot assign')
     }
 
     // =========================================================================

@@ -32,13 +32,23 @@ import org.junit.jupiter.api.Test
 
 import java.lang.reflect.Modifier
 
+import static org.codehaus.groovy.ast.ClassHelper.CLONEABLE_TYPE
+import static org.codehaus.groovy.ast.ClassHelper.GSTRING_TYPE
 import static org.codehaus.groovy.ast.ClassHelper.Integer_TYPE
 import static org.codehaus.groovy.ast.ClassHelper.LIST_TYPE
+import static org.codehaus.groovy.ast.ClassHelper.Long_TYPE
+import static org.codehaus.groovy.ast.ClassHelper.Number_TYPE
 import static org.codehaus.groovy.ast.ClassHelper.OBJECT_TYPE
+import static org.codehaus.groovy.ast.ClassHelper.SERIALIZABLE_TYPE
 import static org.codehaus.groovy.ast.ClassHelper.STRING_TYPE
 import static org.codehaus.groovy.ast.ClassHelper.VOID_TYPE
+import static org.codehaus.groovy.ast.ClassHelper.int_TYPE
+import static org.codehaus.groovy.ast.ClassHelper.long_TYPE
+import static org.codehaus.groovy.ast.ClassHelper.make
 import static org.codehaus.groovy.ast.ClassHelper.makeWithoutCaching
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.UNKNOWN_PARAMETER_TYPE
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.chooseBestMethod
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isSubtypeWithoutConversion
 
 final class StaticTypeCheckingSupportTest {
 
@@ -318,6 +328,77 @@ final class StaticTypeCheckingSupportTest {
         assert method.invoke(null, unbounded, extendsString) == false
         assert method.invoke(null, extendsString, unbounded) == false
         assert method.invoke(null, extendsString, extendsString) == true
+    }
+
+    @Test
+    void testIsSubtypeWithoutConversionSoundness() {
+        ClassNode charSequence = make(CharSequence)
+        ClassNode runnable = make(Runnable)
+
+        // null / UNKNOWN_PARAMETER_TYPE and null target
+        assert isSubtypeWithoutConversion(null, OBJECT_TYPE)
+        assert isSubtypeWithoutConversion(UNKNOWN_PARAMETER_TYPE, STRING_TYPE)
+        assert !isSubtypeWithoutConversion(UNKNOWN_PARAMETER_TYPE, int_TYPE)
+        assert !isSubtypeWithoutConversion(STRING_TYPE, null)
+
+        // Rigid type-variable target and source (including intersection bounds)
+        ClassNode t = placeholder('T')
+        ClassNode u = makeWithoutCaching('U')
+        u.setRedirect(t)
+        u.genericsPlaceHolder = true
+        u.usingGenerics = true
+        GenericsType uGt = new GenericsType(u, [t] as ClassNode[], null)
+        uGt.placeholder = true
+        u.genericsTypes = [uGt] as GenericsType[]
+
+        ClassNode inter = makeWithoutCaching('I')
+        inter.setRedirect(Number_TYPE)
+        inter.genericsPlaceHolder = true
+        inter.usingGenerics = true
+        GenericsType interGt = new GenericsType(inter, [Number_TYPE, runnable] as ClassNode[], null)
+        interGt.placeholder = true
+        inter.genericsTypes = [interGt] as GenericsType[]
+
+        assert !isSubtypeWithoutConversion(STRING_TYPE, t)
+        assert isSubtypeWithoutConversion(t, t)
+        assert isSubtypeWithoutConversion(u, t)
+        assert !isSubtypeWithoutConversion(t, u)
+        assert isSubtypeWithoutConversion(inter, Number_TYPE)
+        assert isSubtypeWithoutConversion(inter, runnable)
+        assert isSubtypeWithoutConversion(inter, OBJECT_TYPE)
+        assert !isSubtypeWithoutConversion(inter, STRING_TYPE)
+
+        // Bounded inference placeholder checks its upper bounds instead of returning true unconditionally
+        ClassNode infNum = makeWithoutCaching('#N')
+        infNum.setRedirect(Number_TYPE)
+        infNum.genericsPlaceHolder = true
+        infNum.usingGenerics = true
+        GenericsType infNumGt = new GenericsType(infNum, [Number_TYPE] as ClassNode[], null)
+        infNumGt.placeholder = true
+        infNum.genericsTypes = [infNumGt] as GenericsType[]
+        assert isSubtypeWithoutConversion(infNum, Number_TYPE)
+        assert !isSubtypeWithoutConversion(infNum, STRING_TYPE)
+
+        // JLS 4.10.3 array subtyping (including one-sided arrays)
+        assert isSubtypeWithoutConversion(Integer_TYPE.makeArray(), Number_TYPE.makeArray())
+        assert !isSubtypeWithoutConversion(Integer_TYPE.makeArray(), Long_TYPE.makeArray())
+        assert isSubtypeWithoutConversion(STRING_TYPE.makeArray().makeArray(), charSequence.makeArray().makeArray())
+        assert isSubtypeWithoutConversion(int_TYPE.makeArray(), int_TYPE.makeArray())
+        assert !isSubtypeWithoutConversion(int_TYPE.makeArray(), long_TYPE.makeArray())
+        assert !isSubtypeWithoutConversion(int_TYPE.makeArray(), Integer_TYPE.makeArray())
+        assert !isSubtypeWithoutConversion(Integer_TYPE.makeArray(), int_TYPE.makeArray())
+        assert isSubtypeWithoutConversion(STRING_TYPE.makeArray(), OBJECT_TYPE)
+        assert isSubtypeWithoutConversion(STRING_TYPE.makeArray(), CLONEABLE_TYPE)
+        assert isSubtypeWithoutConversion(STRING_TYPE.makeArray(), SERIALIZABLE_TYPE)
+        assert !isSubtypeWithoutConversion(STRING_TYPE.makeArray(), LIST_TYPE)
+        assert !isSubtypeWithoutConversion(STRING_TYPE.makeArray(), Integer_TYPE)
+        assert !isSubtypeWithoutConversion(OBJECT_TYPE, STRING_TYPE.makeArray())
+        assert !isSubtypeWithoutConversion(LIST_TYPE, STRING_TYPE.makeArray())
+
+        // No implicit Groovy conversion (GString -> String, Integer -> Long)
+        assert !isSubtypeWithoutConversion(GSTRING_TYPE, STRING_TYPE)
+        assert !isSubtypeWithoutConversion(Integer_TYPE, Long_TYPE)
+        assert isSubtypeWithoutConversion(make(ArrayList), LIST_TYPE)
     }
 
     private static MethodNode method(ClassNode owner, String name, ClassNode returnType, Parameter... params) {

@@ -19,11 +19,18 @@
 package groovy.transform.stc
 
 import groovy.test.NotYetImplemented
+import org.codehaus.groovy.ast.ClassHelper
+import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.GenericsType
+import org.codehaus.groovy.ast.tools.GenericsUtils
 import org.codehaus.groovy.control.MultipleCompilationErrorsException
 import org.codehaus.groovy.tools.javac.JavaAwareCompilationUnit
+import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+
+import java.util.stream.Stream
 
 import static org.junit.jupiter.api.Assertions.assertThrows
 
@@ -749,7 +756,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
         assertScript '''
             class Task {
                 def <T> T exec(args) {
-                    args
+                    (T) args
                 }
             }
             class Test {
@@ -2176,7 +2183,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
                 T t
             }
             def <X> X m() {
-                123
+                (X) 123
             }
             def <N extends Number> void test() {
                 int x = m()
@@ -3179,15 +3186,16 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
     void testMemberOfRawTypeIsErasedForRawBound() {
         assertScript '''
             class Holder<T extends List> {
-                Class<? extends T> type = ArrayList
+                Class<? extends T> type
                 List<T> items = []
+                Holder(Class<? extends T> type) { this.type = type }
                 Class<? extends T> get() { type }
             }
             Class<? extends List<String>> field(Holder holder) { holder.type }
             Class<? extends List<String>> method(Holder holder) { holder.get() }
             List<String> items(Holder holder) { holder.items }
 
-            def holder = new Holder()
+            def holder = new Holder(ArrayList)
             assert field(holder) == ArrayList
             assert method(holder) == ArrayList
             assert items(holder) == []
@@ -3200,6 +3208,14 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             Class<? extends List<String>> test(Holder<ArrayList> holder) { holder.type }
         ''',
             'Incompatible generic argument types. Cannot assign java.lang.Class<? extends java.util.ArrayList> to: java.lang.Class<? extends java.util.List<java.lang.String>>'
+
+        // concrete Class<ArrayList> is not assignable to Class<? extends T> for arbitrary T extends List
+        shouldFailWithMessages '''
+            class Holder<T extends List> {
+                Class<? extends T> type = ArrayList
+            }
+        ''',
+            'Incompatible generic argument types. Cannot assign java.lang.Class<java.util.ArrayList> to: java.lang.Class<? extends T>'
     }
 
     // GROOVY-12755
@@ -5038,7 +5054,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             class C<T extends A> {
                 T get() {
                     A a = null
-                    a.c.get(1)
+                    (T) a.c.get(1)
                 }
                 T get(int i) {
                 }
@@ -5150,7 +5166,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
                 }
             }
 
-            def <X extends I> X test(List<X> items) {
+            def <X extends I<X>> X test(List<X> items) {
                 X total = null
                 for (it in items) {
                     if (!total)
@@ -6748,8 +6764,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
-    // GROOVY-12775: compiles with 5.1.3 and 6.0.0; javac rejects
-    @NotYetImplemented
+    // GROOVY-12775
     @Test
     void testCollectOfClassIsCheckedAgainstEnclosingTypeParameter() {
         shouldFailWithMessages '''
@@ -6760,8 +6775,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12772: compiles with 5.1.3 and 6.0.0; javac rejects
-    @NotYetImplemented
+    // GROOVY-12772
     @Test
     void testClosureResultIsCheckedAgainstEnclosingTypeParameter() {
         shouldFailWithMessages '''
@@ -6773,8 +6787,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12773: compiles with 5.1.3 and 6.0.0; javac rejects
-    @NotYetImplemented
+    // GROOVY-12773
     @Test
     void testArgumentIsCheckedAgainstBoundOfEnclosingTypeParameter() {
         shouldFailWithMessages '''
@@ -6786,8 +6799,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12769: compiles with 5.1.3 and 6.0.0; javac rejects
-    @NotYetImplemented
+    // GROOVY-12769
     @Test
     void testClassOfTypeVariableIsNotTypeArgumentOfGenericCall() {
         shouldFailWithMessages '''
@@ -6799,8 +6811,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12774: compiles with 5.1.3 and 6.0.0; javac rejects
-    @NotYetImplemented
+    // GROOVY-12774
     @Test
     void testRawBoundArgumentOfParameterizedReceiver() {
         shouldFailWithMessages '''
@@ -6811,8 +6822,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot call'
     }
 
-    // GROOVY-12775: compiles with 5.1.3 and 6.0.0; javac rejects
-    @NotYetImplemented
+    // GROOVY-12775
     @Test
     void testClassArgumentOfCollectIsCheckedAgainstTarget() {
         shouldFailWithMessages '''
@@ -7147,6 +7157,155 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
         ''',
             '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.StringBuilder>, java.lang.String]',
             '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.CharSequence>, int]'
+    }
+
+    // GROOVY-12769, GROOVY-12772, GROOVY-12773, GROOVY-12775
+    @Test
+    void testTargetTypingWithEnclosingTypeVariablesAndSubtypes() {
+        // legal cases: same type var, bounded subtype var, null closure result, subtype of parameterized class,
+        // non-static generic method on parameterized/raw receiver, wildcard target with bounded type parameter, array return
+        assertScript '''
+            class StrList extends ArrayList<String> {}
+            class Box<X> {
+                <Y> Map<X, Y> makeMap() { Collections.emptyMap() }
+                <Y> List<Y> single(Y y) { [y] }
+            }
+            static <T extends Number> List<T> numbers() { Collections.emptyList() }
+            static <T> T[] emptyArray() { null }
+
+            def <T> List<T> identity(List<T> items) {
+                List<T> list = items.collect { it }
+                list
+            }
+            def <T, U extends T> List<T> widen(List<U> items) {
+                List<T> list = items.collect { it }
+                list
+            }
+            def <T, U extends T> List<Class<? extends T>> widenClass(Class<? extends U> c) {
+                List<Class<? extends T>> list = Collections.singletonList(c)
+                list
+            }
+            def <T> List<T> nulls(List<String> items) {
+                List<T> list = items.collect { null }
+                list
+            }
+            def <U extends Number> List<U> boundedOk() {
+                List<U> list = numbers()
+                list
+            }
+            List<Class<? extends List<String>>> strListClasses() {
+                [StrList].collect { it }
+            }
+            void checks(Box<String> box, Box rawBox) {
+                Map<String, Integer> m = box.makeMap()
+                Map<String, Integer> rawM = rawBox.makeMap()
+                List<Number> rawNums = rawBox.single(1)
+                List<?> w1 = numbers()
+                List<? extends Serializable> w2 = numbers()
+                List<String>[] arr = emptyArray()
+                assert m.isEmpty() && rawM.isEmpty() && rawNums == [1] && w1.isEmpty() && w2.isEmpty() && arr == null
+            }
+
+            assert identity(['a']) == ['a']
+            assert widen(['a']) == ['a']
+            assert widenClass(Integer) == [Integer]
+            assert nulls(['a']) == [null]
+            assert this.<Integer>boundedOk() == []
+            assert strListClasses() == [StrList]
+            checks(new Box<String>(), new Box())
+        '''
+
+        // enclosing type variable named E colliding with collect's own E
+        shouldFailWithMessages '''
+            def <E> List<E> cast(List<String> strings) {
+                List<E> list = strings.collect { String s -> s }
+                list
+            }
+        ''',
+            'Cannot assign'
+
+        // distinct unrelated enclosing type variables U vs T and unreachable bound chain V extends U
+        shouldFailWithMessages '''
+            def <T, U> List<T> wrong(List<U> items) {
+                List<T> list = items.collect { it }
+                list
+            }
+            def <T, U, V extends U> List<T> wrongChain(List<V> items) {
+                List<T> list = items.collect { it }
+                list
+            }
+        ''',
+            'Cannot assign',
+            'Cannot assign'
+
+        // invariant List<T> target receiving List<String> and List<U>
+        shouldFailWithMessages '''
+            def <T> List<List<T>> wrapStr(List<String> s) {
+                List<List<T>> list = Collections.singletonList(s)
+                list
+            }
+            def <T, U> List<List<T>> wrapOther(List<U> u) {
+                List<List<T>> list = Collections.singletonList(u)
+                list
+            }
+        ''',
+            'Cannot assign',
+            'Cannot assign'
+
+        // direct Class<? extends List<String>> assigned non-generic IntList
+        shouldFailWithMessages '''
+            class IntList extends ArrayList<Integer> {}
+            Class<? extends List<String>> c = IntList
+        ''',
+            'Cannot assign'
+
+        // unrelated nested generic call
+        shouldFailWithMessages '''
+            static <T> List<T> wrap(T x) { [x] }
+            List<Set<String>> unrelated = wrap(Collections.singletonList('a'))
+        ''',
+            'Cannot assign'
+    }
+
+    // GROOVY-12774
+    @Test
+    void testRawBoundArgumentOfParameterizedReceiverVariants() {
+        assertScript '''
+            class StrList extends ArrayList<String> {}
+            class Box<T> {
+                T value
+                void set(T v) { value = v }
+            }
+            void test(Map<String, Class<? extends List<String>>> map, Box<Class<? extends List<String>>> box,
+                      Class<? extends List<String>> exact, Map rawMap, Class<? extends List> raw) {
+                map.put('a', exact)
+                map['b'] = StrList
+                box.set(StrList)
+                rawMap.put('c', raw)
+                assert map['b'] == StrList && box.value == StrList && rawMap['c'] == raw
+            }
+            test([:], new Box<>(), StrList, [:], ArrayList)
+        '''
+
+        shouldFailWithMessages '''
+            class Box<T> {
+                T value
+                void set(T v) { value = v }
+            }
+            void test(Map<String, Class<? extends List<String>>> map,
+                      Box<Class<? extends List<String>>> box,
+                      List<Class<? extends List<String>>> list,
+                      Class<? extends List> raw) {
+                map['k'] = raw
+                box.set(raw)
+                box.value = raw
+                list.add(raw)
+            }
+        ''',
+            'Cannot call',
+            'Cannot call',
+            'Cannot assign',
+            'Cannot call'
     }
 
     // GROOVY-12757
@@ -8028,7 +8187,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             def a = new File(parentDir, 'Main.groovy')
             a.write '''
                 def <T> T getBean(Class<T> beanType) {
-                    { obj, Class target -> Optional.of(obj.toString()) } as Service
+                    (T) ({ obj, Class target -> Optional.of(obj.toString()) } as Service)
                 }
 
                 def result = getBean(Service).convert(new ArrayList(), String)
@@ -8064,19 +8223,19 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             abstract class A<Self extends A<Self>> {
                 Self foo(inputs) {
                     // ...
-                    this
+                    (Self) this
                 }
             }
             abstract class B<Self extends B<Self>> extends A<Self> {
                 Self bar(inputs) {
                     // ...
-                    this
+                    (Self) this
                 }
             }
             class C<Self extends C<Self>> extends B<Self> { // see org.testcontainers.containers.PostgreSQLContainer
                 Self baz(inputs) {
                     // ...
-                    this
+                    (Self) this
                 }
             }
 
@@ -8234,6 +8393,146 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
                 assert configuration.settings.isEmpty()
             """
         }
+    }
+
+    @Test
+    void testRigidBareTypeVariableTargetsAndUnifiedTargetTyping() {
+        // Rigid bare type-variable target rejected across assignment, return, closure, and ternary
+        for (code in [
+            'def <T extends CharSequence> void m() { T x = "abc" }',
+            'def <T extends CharSequence> T m() { return "abc" }',
+            'def <T> T m() { return 1 }',
+            'def <T extends Number> void m(Number n) { T x = n }',
+            'def <T extends CharSequence> void m(boolean c, T t) { T x = c ? t : "abc" }',
+            'def <T extends CharSequence> void m() { java.util.function.Supplier<T> s = () -> "abc" }',
+        ]) {
+            shouldFailWithMessages code, 'Cannot'
+        }
+
+        // Inherited generic field uses concrete superclass argument
+        shouldFailWithMessages '''
+            class Base {}
+            class Derived extends Base {}
+            class OtherDerived extends Base {}
+            class GBase<T extends Base> {
+                T field
+            }
+            class GDerived extends GBase<Derived> {
+                void test(OtherDerived o) {
+                    field = o
+                }
+            }
+        ''',
+            'Cannot assign value of type OtherDerived to variable of type Derived'
+
+        // Inner-class field with enclosing type parameter (both explicit declaration and inferred from make())
+        shouldFailWithMessages '''
+            class Outer<T> {
+                class Inner {
+                    public T x
+                }
+                Inner make() { new Inner() }
+                static void test() {
+                    Outer<Integer> outer = new Outer<>()
+                    def inner = outer.make()
+                    inner.x = 'bad'
+                }
+            }
+        ''',
+            'Cannot assign value of type java.lang.String to variable of type java.lang.Integer'
+
+        assertScript '''
+            class Outer<T> {
+                class Inner {
+                    public T x
+                }
+                Inner make() { new Inner() }
+                static String test() {
+                    Outer<String> outer = new Outer<>()
+                    def inner = outer.make()
+                    inner.x = 'ok'
+                    inner.x
+                }
+            }
+            assert Outer.test() == 'ok'
+        '''
+
+        // Loops and inferLoopElementType preserve rigid type variable element type across Iterable/Iterator/Stream/Enumeration
+        assertScript '''
+            import java.util.stream.Stream
+            def <X extends Number> List<X> copyAll(List<X> xs, Iterator<X> it, Stream<X> st) {
+                List<X> out = []
+                for (x in xs) { X v = x; out.add(v) }
+                it.each { X v = it; out.add(v) }
+                st.forEach { X v = it; out.add(v) }
+                out
+            }
+            def list = [1, 2]
+            assert copyAll(list, [3].iterator(), Stream.of(4)) == [1, 2, 3, 4]
+        '''
+        def xPlaceholder = ClassHelper.makeWithoutCaching('X').tap {
+            genericsPlaceHolder = true
+            genericsTypes = [new GenericsType(it, [ClassHelper.Number_TYPE] as ClassNode[], null).tap { placeholder = true }] as GenericsType[]
+        }
+        def xGt = xPlaceholder.genericsTypes[0]
+        for (raw in [Stream, Iterator, Enumeration]) {
+            def container = GenericsUtils.makeClassSafe0(ClassHelper.make(raw), xGt)
+            assert StaticTypeCheckingVisitor.inferLoopElementType(container).is(xPlaceholder)
+        }
+    }
+
+    @Test
+    void testInheritedGenericTraitPropertyAssignment() {
+        assertScript '''
+            trait Configurable<Type> {
+                Type configObject
+            }
+            class ModuleConfig { String name }
+            class Module implements Configurable<ModuleConfig> {
+                Module() {
+                    configObject = new ModuleConfig(name: 'init')
+                }
+                class Helper {
+                    void rename(String n) {
+                        configObject = new ModuleConfig(name: n)
+                    }
+                }
+            }
+            def m = new Module()
+            assert m.configObject.name == 'init'
+            new Module.Helper(m).rename('updated')
+            assert m.configObject.name == 'updated'
+        '''
+
+        shouldFailWithMessages '''
+            trait Configurable<Type> {
+                Type configObject
+            }
+            class ModuleConfig { String name }
+            class Module implements Configurable<ModuleConfig> {
+                Module() {
+                    configObject = 123
+                }
+            }
+        ''', 'Cannot assign value of type int to variable of type ModuleConfig'
+
+        shouldFailWithMessages '''
+            trait Configurable<Type> {
+                Type configObject
+                void reset() {
+                    configObject = 123
+                }
+            }
+        ''', 'Configurable__configObject$set'
+
+        shouldFailWithMessages '''
+            class Box<T> {
+                T item
+                void reset() {
+                    item = 123
+                }
+            }
+        ''', 'Incompatible generic argument types. Cannot assign java.lang.Integer to: T'
     }
 
     //--------------------------------------------------------------------------

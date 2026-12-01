@@ -18,9 +18,10 @@
  */
 package org.codehaus.groovy.ast
 
+import org.codehaus.groovy.ast.tools.GenericsUtils
 import org.junit.jupiter.api.Test
 
-import org.codehaus.groovy.ast.tools.GenericsUtils
+import java.lang.reflect.Modifier
 
 import static org.codehaus.groovy.ast.GenericsType.GenericsTypeName
 
@@ -166,6 +167,113 @@ public class GenericsTypeTest extends GenericsTestCase {
         placeholders = GenericsUtils.extractPlaceholders(placeholders[new GenericsTypeName('E')].type)
         assert placeholders[new GenericsTypeName('K')]?.type == ClassHelper.STRING_TYPE
         assert placeholders[new GenericsTypeName('V')]?.type == ClassHelper.Integer_TYPE
+    }
+
+    @Test
+    void testTypeVariableBoundAndReachabilityHelpers() {
+        def makeVar = { String name, ClassNode redirect = ClassHelper.OBJECT_TYPE, AnnotatedNode decl = null, ClassNode[] upper = null ->
+            ClassNode cn = ClassHelper.makeWithoutCaching(name)
+            cn.setRedirect(redirect)
+            cn.genericsPlaceHolder = true
+            cn.usingGenerics = true
+            GenericsType gt = new GenericsType(cn, upper, null)
+            gt.placeholder = true
+            gt.genericDeclaration = decl
+            cn.genericsTypes = [gt] as GenericsType[]
+            [cn, gt]
+        }
+
+        ClassNode ownerA = new ClassNode('OwnerA', Modifier.PUBLIC, ClassHelper.OBJECT_TYPE)
+        ClassNode ownerB = new ClassNode('OwnerB', Modifier.PUBLIC, ClassHelper.OBJECT_TYPE)
+        MethodNode methodDecl = new MethodNode('m', Modifier.PUBLIC, ClassHelper.VOID_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, null)
+
+        def (ClassNode tA, GenericsType gtTA) = makeVar('T', ClassHelper.OBJECT_TYPE, ownerA, null)
+        def (ClassNode tB, GenericsType gtTB) = makeVar('T', ClassHelper.OBJECT_TYPE, ownerB, null)
+        def (ClassNode tUnstamped, GenericsType gtTUnstamped) = makeVar('T', ClassHelper.OBJECT_TYPE, null, null)
+
+        // isSameTypeVariable
+        assert !GenericsType.isSameTypeVariable(null, tA)
+        assert !GenericsType.isSameTypeVariable(tA, null)
+        assert !GenericsType.isSameTypeVariable(ClassHelper.STRING_TYPE, tA)
+        assert !GenericsType.isSameTypeVariable(tA, ClassHelper.STRING_TYPE)
+        assert GenericsType.isSameTypeVariable(tA, tA)
+        assert !GenericsType.isSameTypeVariable(tA, tB) // distinct generic declarations
+        assert GenericsType.isSameTypeVariable(tA, tUnstamped)
+
+        // Intersection bounds recovered from genericDeclaration (both bare use-site and asGenericsType() synthetic redirect)
+        ClassNode runnableType = ClassHelper.make(Runnable)
+        ClassNode serializableType = ClassHelper.SERIALIZABLE_TYPE
+        def (ClassNode interDeclNode, GenericsType interDeclGt) = makeVar('I', ClassHelper.Number_TYPE, methodDecl, [ClassHelper.Number_TYPE, runnableType] as ClassNode[])
+        methodDecl.genericsTypes = [interDeclGt] as GenericsType[]
+        def (ClassNode interUse, GenericsType interUseGt) = makeVar('I', ClassHelper.Number_TYPE, methodDecl, null)
+
+        assert GenericsType.upperBoundsOf((ClassNode) null) == null
+        assert GenericsType.upperBoundsOf(ClassHelper.STRING_TYPE) == null
+        assert GenericsType.upperBoundsOf((GenericsType) null) == null
+        assert GenericsType.upperBoundsOf(new GenericsType(ClassHelper.STRING_TYPE)) == null
+        assert GenericsType.upperBoundsOf(interUse).toList() == [ClassHelper.Number_TYPE, runnableType]
+        assert GenericsType.upperBoundsOf(interUse.asGenericsType()).toList() == [ClassHelper.Number_TYPE, runnableType]
+        assert GenericsType.concreteUpperBoundsOf(interUse) == [ClassHelper.Number_TYPE, runnableType]
+        assert GenericsType.concreteUpperBoundsOf(interUse.asGenericsType()) == [ClassHelper.Number_TYPE, runnableType]
+        assert GenericsType.concreteUpperBoundsOf((ClassNode) null).isEmpty()
+        assert GenericsType.concreteUpperBoundsOf((GenericsType) null).isEmpty()
+        assert GenericsType.concreteUpperBoundsOf(ClassHelper.STRING_TYPE) == [ClassHelper.STRING_TYPE]
+        assert GenericsType.concreteUpperBoundsOf(new GenericsType(ClassHelper.STRING_TYPE)) == [ClassHelper.STRING_TYPE]
+
+        // Substituted explicit parameterized bound preserved over unresolved declaration bound
+        ClassNode listOfX = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, tA.asGenericsType())
+        ClassNode listOfString = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, ClassHelper.STRING_TYPE.asGenericsType())
+        def (ClassNode subDeclNode, GenericsType subDeclGt) = makeVar('S', ClassHelper.LIST_TYPE, ownerA, [listOfX] as ClassNode[])
+        ownerA.genericsTypes = [gtTA, subDeclGt] as GenericsType[]
+        def (ClassNode subUse, GenericsType subUseGt) = makeVar('S', ClassHelper.LIST_TYPE, ownerA, [listOfString] as ClassNode[])
+        assert GenericsType.upperBoundsOf(subUse).toList() == [listOfString]
+
+        // Placeholder-bounded intersection declaration wrapped via asGenericsType() recovers full bounds
+        def (ClassNode uDeclNode, GenericsType uDeclGt) = makeVar('U', tA, ownerB, [tB, runnableType] as ClassNode[])
+        ownerB.genericsTypes = [gtTB, uDeclGt] as GenericsType[]
+        def (ClassNode uBare, GenericsType uBareGt) = makeVar('U', tB, ownerB, null)
+        assert GenericsType.upperBoundsOf(uBare.asGenericsType()).toList() == [tB, runnableType]
+        assert GenericsType.concreteUpperBoundsOf(uBare) == [runnableType, ClassHelper.OBJECT_TYPE]
+
+        // One-hop redirect chain (V -> U -> T -> Object) with null genericsTypes on use-site node
+        ClassNode chainT = ClassHelper.makeWithoutCaching('T')
+        chainT.genericsPlaceHolder = true
+        chainT.usingGenerics = true
+        chainT.setRedirect(ClassHelper.OBJECT_TYPE)
+        ClassNode chainU = ClassHelper.makeWithoutCaching('U')
+        chainU.genericsPlaceHolder = true
+        chainU.usingGenerics = true
+        chainU.setRedirect(chainT)
+        ClassNode chainV = ClassHelper.makeWithoutCaching('V')
+        chainV.genericsPlaceHolder = true
+        chainV.usingGenerics = true
+        chainV.setRedirect(chainU)
+
+        assert GenericsType.upperBoundsOf(chainV).toList() == [chainU]
+        assert GenericsType.reachesTypeVariable(chainV, chainT)
+        assert GenericsType.reachesTypeVariable(chainV, chainU)
+        assert !GenericsType.reachesTypeVariable(chainT, chainV)
+        assert !GenericsType.reachesTypeVariable(null, chainT)
+        assert !GenericsType.reachesTypeVariable(ClassHelper.STRING_TYPE, chainT)
+
+        // Self-redirecting placeholder falls back to Object without looping
+        ClassNode selfPh = ClassHelper.makeWithoutCaching('Z')
+        selfPh.genericsPlaceHolder = true
+        selfPh.usingGenerics = true
+        assert GenericsType.upperBoundsOf(selfPh).toList() == [ClassHelper.OBJECT_TYPE]
+
+        // Cyclic bounds terminate cleanly without StackOverflowError
+        ClassNode cycA = ClassHelper.makeWithoutCaching('A')
+        cycA.genericsPlaceHolder = true
+        cycA.usingGenerics = true
+        ClassNode cycB = ClassHelper.makeWithoutCaching('B')
+        cycB.genericsPlaceHolder = true
+        cycB.usingGenerics = true
+        cycA.setRedirect(cycB)
+        cycB.setRedirect(cycA)
+        assert GenericsType.concreteUpperBoundsOf(cycA) == [ClassHelper.OBJECT_TYPE]
+        assert !GenericsType.reachesTypeVariable(cycA, chainT)
+        assert GenericsType.reachesTypeVariable(cycA, cycB)
     }
 
     // ------------------ Support methods -------------------------

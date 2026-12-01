@@ -33,6 +33,7 @@ final class Groovy7298Bug extends StaticTypeCheckingTestCase implements StaticCo
                 [1].each {
                     return executeLogicForAvailablePort(closure)
                 }
+                return null
             }
 
             private <T> T executeLogicForAvailablePort(Closure<T> closure) {

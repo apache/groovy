@@ -516,7 +516,7 @@ final class Groovy7204 {
 
     @Test
     void testCompileStatic8() {
-        assertScript shell, '''
+        def err = shouldFail shell, '''
             class Trie<T> {
             }
 
@@ -537,6 +537,7 @@ final class Groovy7204 {
 
             assert new Test().firstElement instanceof Trie
         '''
+        assert err.message.contains('Cannot call java.util.List#add(Trie<T>) with arguments [Trie<java.lang.String>]')
     }
 
     @Test

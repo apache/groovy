@@ -606,8 +606,10 @@ public class GenericsUtils {
                     ClassNode placeholder = ClassHelper.makeWithoutCaching(type.getUnresolvedName());
                     placeholder.setGenericsPlaceHolder(true);
                     return makeClassSafeWithGenerics(type, new GenericsType(placeholder));
-                } else if (!name.equals(type.getUnresolvedName())) {
+                } else if (!name.equals(type.getUnresolvedName()) && genericsSpec.containsKey(type.getUnresolvedName())) {
                     return correctToGenericsSpecRecurse(genericsSpec, type, exclusions);
+                } else {
+                    return type;
                 }
             }
         }
@@ -633,6 +635,10 @@ public class GenericsUtils {
                             newgTypes[i] = reapplyWildcard(genericsSpec, wildcard, plus(exclusions, placeholderName));
                         } else if (wildcard != null) {
                             newgTypes[i] = new GenericsType(oldgType.getType(), oldgType.getUpperBounds(), oldgType.getLowerBound());
+                        } else if (resolved != null && resolved.isGenericsPlaceHolder()
+                                && resolved.getGenericsTypes() != null && resolved.getGenericsTypes().length == 1
+                                && resolved.getGenericsTypes()[0].isPlaceholder()) {
+                            newgTypes[i] = resolved.getGenericsTypes()[0];
                         } else {
                             newgTypes[i] = new GenericsType(resolved);
                         }
@@ -711,7 +717,17 @@ public class GenericsUtils {
                 cn = type.getUpperBounds()[0]; // GROOVY-9891
         }
         if (cn == null) {
-            cn = type.getType();
+            cn = preservePlaceholderMetadata(type);
+        }
+        return cn;
+    }
+
+    private static ClassNode preservePlaceholderMetadata(final GenericsType type) {
+        ClassNode cn = type.getType();
+        if (type.isPlaceholder() && cn != null && cn.isGenericsPlaceHolder()
+                && cn.getGenericsTypes() == null
+                && (type.getGenericDeclaration() != null || type.getUpperBounds() != null)) {
+            return makeClassSafe0(cn, type);
         }
         return cn;
     }
@@ -727,7 +743,8 @@ public class GenericsUtils {
             String name = type.getGenericsTypes()[0].getName();
             type = genericsSpec.get(name);
             if (type != null && type.isGenericsPlaceHolder()
-                    && !name.equals(type.getUnresolvedName())) {
+                    && !name.equals(type.getUnresolvedName())
+                    && genericsSpec.containsKey(type.getUnresolvedName())) {
                 return correctToGenericsSpec(genericsSpec, type);
             }
         }
@@ -979,7 +996,7 @@ public class GenericsUtils {
                                 if (preserveWildcards && gt.isWildcard()) {
                                     cn = wildcardCarrier(gt); // GROOVY-11521
                                 } else {
-                                    cn = gt.isWildcard() && gt.getUpperBounds() != null ? gt.getUpperBounds()[0] : gt.getType();
+                                    cn = gt.isWildcard() && gt.getUpperBounds() != null ? gt.getUpperBounds()[0] : preservePlaceholderMetadata(gt);
                                 }
                             }
                             genericsSpec.put(tp[i].getName(), cn);
@@ -1026,7 +1043,7 @@ public class GenericsUtils {
             GenericsType ui = usage[i];
             GenericsType di = declaration[i];
             if (di.isPlaceholder()) {
-                ClassNode connected = ui.getType();
+                ClassNode connected = preservePlaceholderMetadata(ui);
                 if (preserveWildcards && ui.isWildcard() && !isUnboundedWildcard(ui)) {
                     connected = wildcardCarrier(ui); // GROOVY-11521
                 }

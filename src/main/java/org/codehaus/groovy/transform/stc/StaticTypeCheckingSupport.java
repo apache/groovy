@@ -70,11 +70,13 @@ import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.stream.BaseStream;
 
@@ -84,6 +86,7 @@ import static org.apache.groovy.ast.tools.ExpressionUtils.isNullConstant;
 import static org.codehaus.groovy.ast.ClassHelper.BigInteger_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.Byte_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.CLASS_Type;
+import static org.codehaus.groovy.ast.ClassHelper.CLONEABLE_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.CLOSURE_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.COLLECTION_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.Character_TYPE;
@@ -97,6 +100,7 @@ import static org.codehaus.groovy.ast.ClassHelper.Long_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.Number_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.OBJECT;
 import static org.codehaus.groovy.ast.ClassHelper.OBJECT_TYPE;
+import static org.codehaus.groovy.ast.ClassHelper.SERIALIZABLE_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.STRING_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.Short_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.VOID_TYPE;
@@ -802,6 +806,19 @@ public abstract class StaticTypeCheckingSupport {
     }
 
     /**
+     * Extracts the representative {@link ClassNode} for a generic type argument, preserving a
+     * rigid (non-inference) type variable along with its declaring {@link GenericsType} metadata
+     * instead of erasing it to its upper bound.
+     */
+    static ClassNode preserveTypeVariableOrBound(final GenericsType genericsType) {
+        if (genericsType.isPlaceholder() && !isInferencePlaceholder(genericsType)) {
+            ClassNode type = genericsType.getType();
+            return type.getGenericsTypes() != null ? type : GenericsUtils.makeClassSafe0(type, genericsType);
+        }
+        return getCombinedBoundType(genericsType);
+    }
+
+    /**
      * Tells if a class is one of the "accept all" classes as the left hand side of an
      * assignment.
      *
@@ -1442,7 +1459,7 @@ public abstract class StaticTypeCheckingSupport {
         return withoutMethodTypeParameters(classPlaceHolders(receiver, declaringClass, outerClass), method);
     }
 
-    private static Map<GenericsTypeName, GenericsType> classPlaceHolders(final ClassNode receiver, final ClassNode declaringClass, final ClassNode outerClass) {
+    static Map<GenericsTypeName, GenericsType> classPlaceHolders(final ClassNode receiver, final ClassNode declaringClass, final ClassNode outerClass) {
         Map<GenericsTypeName, GenericsType> spec = extractPlaceHolders(receiver, declaringClass);
         if (outerClass != null) {
             // The nearer enclosing type is recorded first, so its parameters hide outer ones of the same name.
@@ -2034,7 +2051,16 @@ out:    for (ClassNode type : todo) {
      * @return {@code true} when the assignment should be rejected
      */
     static boolean typeVariableBoundEscapes(final ClassNode target, final ClassNode source) {
-        if (target == null || source == null) return false;
+        if (target == null || source == null || target.isGenericsPlaceHolder()
+                || target.getGenericsTypes() == null || target.getGenericsTypes().length == 0) {
+            return false;
+        }
+        if (source.isGenericsPlaceHolder()) {
+            for (ClassNode bound : GenericsType.concreteUpperBoundsOf(source)) {
+                if (typeVariableBoundEscapes(target, bound)) return true;
+            }
+            return false;
+        }
         if (!target.equals(source)) {
             if (!implementsInterfaceOrIsSubclassOf(source, target)) return false;
             ClassNode viewed = GenericsUtils.parameterizeType(source, target);
@@ -2058,13 +2084,14 @@ out:    for (ClassNode type : todo) {
         // "#T" is an inference variable (diamond, literal), not a declared bound.
         if (isInferencePlaceholder(source)) return false;
         if (source.isPlaceholder() || (source.getType() != null && source.getType().isGenericsPlaceHolder() && !source.isWildcard())) {
-            return !targetAdmitsTypeVariable(target, typeVariableBound(source.getType()));
+            ClassNode sourceType = source.isPlaceholder() ? preserveTypeVariableOrBound(source) : source.getType();
+            return !targetAdmitsTypeVariable(target, sourceType);
         }
         if (source.isWildcard()) {
             ClassNode upper = firstBound(source.getUpperBounds());
             if (upper != null && isInferencePlaceholder(upper)) return false;
             if (upper != null && (upper.isGenericsPlaceHolder() || GenericsUtils.hasUnresolvedGenerics(upper))) {
-                return !targetAdmitsUpperVariable(target, typeVariableBound(upper));
+                return !targetAdmitsUpperVariable(target, upper);
             }
             ClassNode lower = source.getLowerBound();
             if (lower != null && isInferencePlaceholder(lower)) return false;
@@ -2097,7 +2124,7 @@ out:    for (ClassNode type : todo) {
      * @param withinBound {@code target} and {@code source} are the bounds of two wildcards, or type arguments of those bounds
      */
     private static boolean upperBoundEscapes(final ClassNode target, final ClassNode source, final boolean withinBound) {
-        if (target == null || source == null) return false;
+        if (target == null || source == null || target.isGenericsPlaceHolder() || source.isGenericsPlaceHolder()) return false;
         if (!target.equals(source)) {
             if (source.getGenericsTypes() == null || !implementsInterfaceOrIsSubclassOf(source, target)) return false;
             ClassNode viewed = GenericsUtils.parameterizeType(source, target);
@@ -2112,10 +2139,24 @@ out:    for (ClassNode type : todo) {
             ClassNode sourceBound = soleUpperBound(sourceArgs[i]);
             if (targetBound != null && sourceBound != null) {
                 if (upperBoundNotWithin(sourceBound, targetBound)) return true;
-            } else if (targetBound != null && !sourceArgs[i].isWildcard() && !sourceArgs[i].isPlaceholder()
-                    && isParameterized(targetBound.getOuterClassType()) && targetBound.equals(sourceArgs[i].getType())
-                    && !isParameterized(sourceArgs[i].getType().getOuterClassType())) {
-                return true; // Outer.Inner is not within "? extends Outer<T>.Inner"
+            } else if (targetBound != null && !sourceArgs[i].isWildcard()) {
+                ClassNode sourceArgType = sourceArgs[i].isPlaceholder() ? preserveTypeVariableOrBound(sourceArgs[i]) : sourceArgs[i].getType();
+                if (targetBound.isGenericsPlaceHolder() && !isInferencePlaceholder(targetBound)
+                        && !isSubtypeOfRigidTypeVariable(sourceArgType, targetBound)) {
+                    return true; // e.g. String is not within "? extends T"
+                }
+                if (!sourceArgs[i].isPlaceholder()
+                        && isParameterized(targetBound.getOuterClassType()) && targetBound.equals(sourceArgs[i].getType())
+                        && !isParameterized(sourceArgs[i].getType().getOuterClassType())) {
+                    return true; // Outer.Inner is not within "? extends Outer<T>.Inner"
+                }
+            } else if (targetArgs[i].isPlaceholder() && !isInferencePlaceholder(targetArgs[i])
+                    && !isInferencePlaceholder(sourceArgs[i])) {
+                if (!sourceArgs[i].isPlaceholder()
+                        || !Objects.equals(sourceArgs[i].getName(), targetArgs[i].getName())
+                        || GenericsType.areDistinctTypeVariables(sourceArgs[i].getType(), targetArgs[i].getType())) {
+                    return true; // e.g. List<String> or List<U> is not a List<T>
+                }
             } else if (withinBound && rawTypeArgument(sourceArgs[i], targetArgs[i])) {
                 return true;
             } else if (!targetArgs[i].isWildcard() && !targetArgs[i].isPlaceholder() && !sourceArgs[i].isWildcard() && !sourceArgs[i].isPlaceholder()
@@ -2141,8 +2182,14 @@ out:    for (ClassNode type : todo) {
         // "#T" is still to be inferred
         if (isInferencePlaceholder(source) || isInferencePlaceholder(target)) return false;
         if (source.isGenericsPlaceHolder()) {
-            if (target.isGenericsPlaceHolder()) return false; // two type variables are checked through their bounds
-            source = typeVariableBound(source); // JLS 4.10.2: a type variable is a subtype of its bound
+            if (target.isGenericsPlaceHolder()) return !isSubtypeOfRigidTypeVariable(source, target);
+            // JLS 4.10.2: an intersection-bounded type variable is within target iff at least one bound is
+            for (ClassNode bound : GenericsType.concreteUpperBoundsOf(source)) {
+                if (implementsInterfaceOrIsSubclassOf(bound, target) && !upperBoundNotWithin(bound, target)) {
+                    return false;
+                }
+            }
+            return true;
         } else if (target.isGenericsPlaceHolder()) {
             return true;
         }
@@ -2150,6 +2197,91 @@ out:    for (ClassNode type : todo) {
         if ((rareType || isParameterized(target)) && isRawType(source)) return true;
         if (rareType && source.equals(target) && source.getOuterClassType() == null) return true;
         return upperBoundEscapes(target, source, true);
+    }
+
+    /**
+     * JLS 4.10.2: {@code source} is a subtype of a rigid (in-scope) type variable
+     * {@code target} only when {@code source} is {@code null}, the same type variable,
+     * or a type variable whose upper-bound chain reaches {@code target}.
+     */
+    static boolean isSubtypeOfRigidTypeVariable(final ClassNode source, final ClassNode target) {
+        if (source == null || source == UNKNOWN_PARAMETER_TYPE) return true;
+        if (isInferencePlaceholder(source) || isInferencePlaceholder(target)) return true;
+        return GenericsType.reachesTypeVariable(source, target);
+    }
+
+    /**
+     * JLS 4.10.2 / 4.10.3: whether a value of {@code type} is already a {@code target}
+     * without Groovy implicit assignment conversion (such as {@code int} to {@code Long}
+     * or {@code GString} to {@code String}).
+     */
+    static boolean isSubtypeWithoutConversion(final ClassNode type, final ClassNode target) {
+        if (type == null || type == UNKNOWN_PARAMETER_TYPE) {
+            return target == null || !isPrimitiveType(target);
+        }
+        if (target == null) return false;
+        if (target.isGenericsPlaceHolder()) {
+            return isSubtypeOfRigidTypeVariable(type, target);
+        }
+        if (type.isGenericsPlaceHolder()) {
+            for (ClassNode bound : GenericsType.concreteUpperBoundsOf(type)) {
+                if (isSubtypeWithoutConversion(bound, target)) return true;
+            }
+            return false;
+        }
+        if (type.isArray() && target.isArray()) { // Integer[] is Number[], not Long[]; int[] is only int[]
+            ClassNode typeComponent = type.getComponentType(), targetComponent = target.getComponentType();
+            if (isPrimitiveType(typeComponent) || isPrimitiveType(targetComponent)) {
+                return typeComponent.equals(targetComponent);
+            }
+            return isSubtypeWithoutConversion(typeComponent, targetComponent);
+        }
+        if (type.isArray()) {
+            return isObjectType(target) || CLONEABLE_TYPE.equals(target) || SERIALIZABLE_TYPE.equals(target);
+        }
+        if (target.isArray()) {
+            return false;
+        }
+        return implementsInterfaceOrIsSubclassOf(
+                StaticTypeCheckingVisitor.wrapTypeIfNecessary(type),
+                StaticTypeCheckingVisitor.wrapTypeIfNecessary(target));
+    }
+
+    /**
+     * Checks whether {@code type} fails generic compatibility against {@code targetType},
+     * including rigid type-variable targets, wildcard containment, raw wildcard bounds,
+     * and type-variable escapes. Raw types and uninferred diamonds still skip the check
+     * (unchecked conversion).
+     */
+    static boolean hasIncompatibleGenerics(final ClassNode targetType, final ClassNode type) {
+        if (targetType == null || type == null || type == UNKNOWN_PARAMETER_TYPE
+                || isInferencePlaceholder(targetType)
+                || (!targetType.isUsingGenerics() && !targetType.isGenericsPlaceHolder())) {
+            return false;
+        }
+        if (targetType.isGenericsPlaceHolder()) {
+            return !isSubtypeOfRigidTypeVariable(type, targetType);
+        }
+        if (type.isDerivedFrom(CLOSURE_TYPE) && isSAMType(targetType)
+                && !implementsInterfaceOrIsSubclassOf(type, targetType)) {
+            return !isClosureCoercibleToSAM(targetType, type);
+        }
+        // A type variable is not "missing" generics: its bound is known.
+        // Raw types and uninferred diamonds still skip the check.
+        boolean unresolved = missesGenericsTypes(type);
+        return (unresolved ? typeVariableBoundEscapes(targetType, type)
+                           : !GenericsUtils.buildWildcardType(targetType).isCompatibleWith(type))
+                || concreteArgumentContainsWildcard(targetType, type)
+                || typeVariableArgumentGetsWildcard(targetType, type)
+                || upperBoundEscapes(targetType, type);
+    }
+
+    /**
+     * Returns {@code true} if {@code type} contains an inference placeholder ({@code #T})
+     * left open by a generic call.
+     */
+    static boolean containsInferencePlaceholder(final ClassNode type) {
+        return anyTypeVariable(type, name -> name != null && name.startsWith("#"));
     }
 
     /**
@@ -2173,41 +2305,45 @@ out:    for (ClassNode type : todo) {
         return type != null && ArrayGroovyMethods.asBoolean(type.getGenericsTypes());
     }
 
-    private static boolean isRawType(final ClassNode type) {
-        return type.getGenericsTypes() == null && type.redirect().getGenericsTypes() != null;
+    static boolean isRawType(final ClassNode type) {
+        return type.getGenericsTypes() == null && type.redirect().getGenericsTypes() != null && !type.isGenericsPlaceHolder();
     }
 
-    private static boolean isInferencePlaceholder(final GenericsType type) {
+    static boolean isInferencePlaceholder(final GenericsType type) {
         if (type.isPlaceholder() && type.getName() != null && type.getName().startsWith("#")) return true;
         return isInferencePlaceholder(type.getType());
     }
 
-    private static boolean isInferencePlaceholder(final ClassNode type) {
+    static boolean isInferencePlaceholder(final ClassNode type) {
         if (type == null || !type.isGenericsPlaceHolder()) return false;
         String name = type.getUnresolvedName();
         return name != null && name.startsWith("#");
     }
 
-    /** {@code T <= ? extends B} when {@code bound(T) <: B}. A concrete target does not contain {@code T}. */
-    private static boolean targetAdmitsTypeVariable(final GenericsType target, final ClassNode sourceBound) {
+    /** {@code T <= ? extends B} when some upper bound of {@code T} is within {@code B}, and {@code T <= ? super S} when {@code S <: T}. */
+    private static boolean targetAdmitsTypeVariable(final GenericsType target, final ClassNode sourceType) {
         if (target.isPlaceholder()) return true;
         if (!target.isWildcard()) return false;
-        if (target.getLowerBound() != null) return false;
+        if (target.getLowerBound() != null) {
+            return isSubtypeOfRigidTypeVariable(target.getLowerBound(), sourceType);
+        }
         ClassNode upper = firstBound(target.getUpperBounds());
         if (upper == null || isUnboundedUpper(upper)) return true;
-        if (upper.isGenericsPlaceHolder()) return true;
-        return boundWithin(sourceBound, upper);
+        if (upper.isGenericsPlaceHolder()) return isSubtypeOfRigidTypeVariable(sourceType, upper);
+        return anyBoundWithin(sourceType, upper);
     }
 
-    /** {@code ? extends T <= ? extends B} iff {@code bound(T) <: B}. */
-    private static boolean targetAdmitsUpperVariable(final GenericsType target, final ClassNode sourceBound) {
+    /** {@code ? extends T <= ? extends B} iff {@code T <: B}. */
+    private static boolean targetAdmitsUpperVariable(final GenericsType target, final ClassNode sourceUpper) {
         if (target.isPlaceholder()) return true;
         if (target.isWildcard()) {
             if (target.getLowerBound() != null) return false;
             ClassNode upper = firstBound(target.getUpperBounds());
             if (upper == null || isUnboundedUpper(upper)) return true;
-            if (upper.isGenericsPlaceHolder()) return true;
-            return boundWithin(sourceBound, upper);
+            if (upper.isGenericsPlaceHolder()) {
+                return isSubtypeOfRigidTypeVariable(sourceUpper, upper);
+            }
+            return anyBoundWithin(sourceUpper, upper);
         }
         return false;
     }
@@ -2239,26 +2375,17 @@ out:    for (ClassNode type : todo) {
         return sameTypeArgument(targetLower, sourceLower);
     }
 
+    private static boolean anyBoundWithin(final ClassNode source, final ClassNode targetBound) {
+        for (ClassNode bound : GenericsType.concreteUpperBoundsOf(source)) {
+            if (boundWithin(bound, targetBound)) return true;
+        }
+        return false;
+    }
+
     private static boolean boundWithin(final ClassNode sourceBound, final ClassNode targetBound) {
         if (sourceBound == null || targetBound == null) return false;
         if (isUnboundedUpper(targetBound)) return true;
         return GenericsUtils.buildWildcardType(targetBound).isCompatibleWith(sourceBound);
-    }
-
-    private static ClassNode typeVariableBound(final ClassNode placeholder) {
-        if (placeholder == null) return OBJECT_TYPE;
-        if (!placeholder.isGenericsPlaceHolder()) return placeholder;
-        GenericsType declared = placeholder.asGenericsType();
-        ClassNode upper = firstBound(declared.getUpperBounds());
-        if (upper != null && upper != placeholder) {
-            if (upper.isGenericsPlaceHolder()) return typeVariableBound(upper);
-            if (!isObjectType(upper)) return upper;
-        }
-        ClassNode redirect = placeholder.redirect();
-        if (redirect != null && redirect != placeholder && !redirect.isGenericsPlaceHolder() && !isObjectType(redirect)) {
-            return redirect;
-        }
-        return OBJECT_TYPE;
     }
 
     private static boolean mentionsTypeVariable(final GenericsType type) {
@@ -2315,6 +2442,7 @@ out:    for (ClassNode type : todo) {
         boolean failure = false;
         Set<GenericsTypeName> fixedPlaceHolders = Collections.emptySet();
         Map<GenericsTypeName, GenericsType> candidateGenerics = new HashMap<>();
+        GenericsType[] declaredTypeParameters = null;
         // correct receiver for inner class
         // we assume the receiver is an instance of the declaring class of the
         // candidate method, but findMethod() returns also outer class methods
@@ -2323,24 +2451,42 @@ out:    for (ClassNode type : todo) {
         if (!skipBecauseOfInnerClassNotReceiver) {
             if (candidateMethod instanceof ConstructorNode && isDiamondReceiver(receiver)) {
                 // "new C<>(...)": the type parameters of C are inferred from the arguments, like those of a generic method
-                GenericsUtils.extractPlaceholders(GenericsUtils.makeClassSafe0(OBJECT_TYPE, candidateMethod.getDeclaringClass().getGenericsTypes()), candidateGenerics);
+                extractOuterClassPlaceholders(receiver, candidateMethod, argumentTypes, candidateGenerics);
+                fixedPlaceHolders = new HashSet<>(candidateGenerics.keySet());
+                declaredTypeParameters = candidateMethod.getDeclaringClass().getGenericsTypes();
+                GenericsUtils.extractPlaceholders(GenericsUtils.makeClassSafe0(OBJECT_TYPE, declaredTypeParameters), candidateGenerics);
             } else if (candidateMethod instanceof ConstructorNode) {
                 candidateGenerics = GenericsUtils.extractPlaceholders(receiver);
+                extractOuterClassPlaceholders(receiver, candidateMethod, argumentTypes, candidateGenerics);
                 fixedPlaceHolders = new HashSet<>(candidateGenerics.keySet());
+                GenericsType[] ctorGts = candidateMethod.getGenericsTypes();
+                if (ctorGts != null) {
+                    for (GenericsType gt : ctorGts) {
+                        GenericsTypeName name = new GenericsTypeName(gt.getName());
+                        candidateGenerics.remove(name);
+                        fixedPlaceHolders.remove(name);
+                    }
+                    declaredTypeParameters = applyGenericsContext(candidateGenerics, ctorGts);
+                    GenericsUtils.extractPlaceholders(GenericsUtils.makeClassSafe0(OBJECT_TYPE, declaredTypeParameters), candidateGenerics);
+                }
             } else {
                 failure = inferenceCheck(fixedPlaceHolders, candidateGenerics, candidateMethod.getDeclaringClass(), receiver, false);
 
                 GenericsType[] gts = candidateMethod.getGenericsTypes();
                 if (candidateMethod.isStatic()) {
                     candidateGenerics.clear(); // not in scope
-                } else if (gts != null) {
-                    // first remove hidden params
-                    for (GenericsType gt : gts) {
-                        candidateGenerics.remove(new GenericsTypeName(gt.getName()));
+                } else {
+                    extractOuterClassPlaceholders(receiver, candidateMethod, argumentTypes, candidateGenerics);
+                    if (gts != null) {
+                        // first remove hidden params
+                        for (GenericsType gt : gts) {
+                            candidateGenerics.remove(new GenericsTypeName(gt.getName()));
+                        }
+                        // GROOVY-8034: non-static method may use class generics
+                        gts = applyGenericsContext(candidateGenerics, gts);
                     }
-                    // GROOVY-8034: non-static method may use class generics
-                    gts = applyGenericsContext(candidateGenerics, gts);
                 }
+                declaredTypeParameters = gts;
                 GenericsUtils.extractPlaceholders(GenericsUtils.makeClassSafe0(OBJECT_TYPE, gts), candidateGenerics);
 
                 // the outside context parts till now define placeholder we are not allowed to
@@ -2353,39 +2499,103 @@ out:    for (ClassNode type : todo) {
         }
 
         int lastParamIndex = parameters.length - 1;
+        boolean checkFixedParameters = !skipBecauseOfInnerClassNotReceiver
+                && !isRawForDeclaringClass(receiver, candidateMethod.getDeclaringClass())
+                && !isDiamondReceiver(receiver);
+        Set<GenericsTypeName> initialFixed = fixedPlaceHolders;
         for (int i = 0, n = argumentTypes.length; i < n; i += 1) {
+            boolean lastArg = i >= lastParamIndex;
             ClassNode parameterType = parameters[Math.min(i, lastParamIndex)].getOriginType();
             ClassNode argumentType = StaticTypeCheckingVisitor.wrapTypeIfNecessary(argumentTypes[i]);
+            ClassNode effectiveParamType = unwrapVarargsParameterType(parameterType, argumentType, lastArg, n, parameters.length);
             // Declared parameters only. The resolved type inside inferenceCheck
             // is where diamonds and Collectors.toList() still carry wildcards
             // that are not containment errors.
-            if (!GenericsUtils.hasUnresolvedGenerics(parameterType)
+            if (!GenericsUtils.hasUnresolvedGenerics(effectiveParamType)
                     && !GenericsUtils.hasUnresolvedGenerics(argumentType)
-                    && (concreteArgumentContainsWildcard(parameterType, argumentType)
-                        || upperBoundEscapes(parameterType, argumentType))) {
+                    && (concreteArgumentContainsWildcard(effectiveParamType, argumentType)
+                        || upperBoundEscapes(effectiveParamType, argumentType))) {
                 failure = true;
             }
-            // a parameter typed by type variables in scope, not by the method's own, is checked as an assignment;
-            // take its type before the argument is used to infer anything
-            if (!failure && !skipBecauseOfInnerClassNotReceiver && !isRawReceiver(receiver) && !isDiamondReceiver(receiver)
-                    && !mentionsTypeParameterOf(parameterType, candidateMethod)) {
-                ClassNode resolvedType = applyGenericsContext(candidateGenerics, parameterType);
-                if (GenericsUtils.hasUnresolvedGenerics(resolvedType) && !GenericsUtils.hasUnresolvedGenerics(argumentType)
-                        && (upperBoundEscapes(resolvedType, argumentType) || typeVariableArgumentGetsWildcard(resolvedType, argumentType))) {
+            // A parameter whose type variables are all fixed (by receiver or extension self)
+            // is checked as an assignment before inferenceCheck.
+            Set<GenericsTypeName> currentFixed = initialFixed;
+            if (!failure && checkFixedParameters
+                    && allTypeParametersSatisfy(effectiveParamType, declaredTypeParameters,
+                        tp -> currentFixed.contains(new GenericsTypeName(tp.getName())))) {
+                ClassNode resolvedType = applyGenericsContext(candidateGenerics, effectiveParamType);
+                if ((!GenericsUtils.hasUnresolvedGenerics(argumentType) || GenericsUtils.hasUnresolvedGenerics(resolvedType))
+                        && hasIncompatibleGenerics(resolvedType, argumentType)) {
                     failure = true;
                 }
             }
-            failure |= inferenceCheck(fixedPlaceHolders, candidateGenerics, parameterType, argumentType, i >= lastParamIndex);
+            failure |= inferenceCheck(initialFixed, candidateGenerics, parameterType, argumentType, lastArg);
 
             if (i == 0 && isExtensionMethod) { // re-load fixed names for extension
-                fixedPlaceHolders = extractResolvedPlaceHolders(candidateGenerics);
+                initialFixed = extractResolvedPlaceHolders(candidateGenerics);
             }
         }
         return !failure;
     }
 
-    private static boolean isRawReceiver(final ClassNode receiver) {
-        return receiver.getGenericsTypes() == null && receiver.redirect().getGenericsTypes() != null && !receiver.isGenericsPlaceHolder();
+    private static ClassNode unwrapVarargsParameterType(final ClassNode parameterType, final ClassNode argumentType, final boolean lastArg, final int argCount, final int paramCount) {
+        if (lastArg && parameterType.isArray() && (argCount > paramCount || !argumentType.isArray())) {
+            return parameterType.getComponentType();
+        }
+        return parameterType;
+    }
+
+    private static void extractOuterClassPlaceholders(final ClassNode receiver, final MethodNode candidateMethod, final ClassNode[] argumentTypes, final Map<GenericsTypeName, GenericsType> candidateGenerics) {
+        ClassNode declaringClass = candidateMethod.getDeclaringClass();
+        if ((declaringClass.getModifiers() & Opcodes.ACC_STATIC) != 0 || declaringClass.getOuterClass() == null) {
+            return;
+        }
+        for (ClassNode outer = receiver.getOuterClassType(); outer != null; outer = outer.getOuterClassType()) {
+            if (outer.getGenericsTypes() != null) {
+                GenericsUtils.extractPlaceholders(outer).forEach(candidateGenerics::putIfAbsent);
+            }
+        }
+        if (candidateMethod instanceof ConstructorNode && argumentTypes.length > 0) {
+            ClassNode outerDecl = declaringClass.getOuterClass();
+            ClassNode enclosingArg = argumentTypes[0];
+            for (ClassNode bound : GenericsType.concreteUpperBoundsOf(enclosingArg)) {
+                if (implementsInterfaceOrIsSubclassOf(bound, outerDecl)) {
+                    ClassNode viewed = outerDecl.equals(bound) ? bound : GenericsUtils.parameterizeType(bound, outerDecl);
+                    for (ClassNode outer = viewed; outer != null; outer = outer.getOuterClassType()) {
+                        if (outer.getGenericsTypes() != null) {
+                            GenericsUtils.extractPlaceholders(outer).forEach(candidateGenerics::putIfAbsent);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private static boolean isRawForDeclaringClass(final ClassNode receiver, final ClassNode declaringClass) {
+        for (ClassNode base : GenericsType.concreteUpperBoundsOf(receiver)) {
+            if (isSingleTypeRawForDeclaringClass(base, declaringClass)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isSingleTypeRawForDeclaringClass(final ClassNode base, final ClassNode declaringClass) {
+        if (isRawType(base)) return true;
+        if ((declaringClass.getModifiers() & Opcodes.ACC_STATIC) == 0) {
+            for (ClassNode outer = base.getOuterClassType(); outer != null; outer = outer.getOuterClassType()) {
+                if (isRawType(outer)) return true;
+            }
+        }
+        if (declaringClass.redirect().getGenericsTypes() != null && !base.equals(declaringClass) && implementsInterfaceOrIsSubclassOf(base, declaringClass)) {
+            ClassNode current = base;
+            while (!current.equals(declaringClass)) {
+                ClassNode next = getNextSuperClass(current, declaringClass);
+                if (next == null || next == current) break;
+                if (isRawType(next)) return true;
+                current = next;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2395,35 +2605,43 @@ out:    for (ClassNode type : todo) {
         return receiver.getGenericsTypes() != null && receiver.getGenericsTypes().length == 0;
     }
 
-    private static boolean mentionsTypeParameterOf(final ClassNode type, final MethodNode method) {
-        GenericsType[] typeParameters = method.getGenericsTypes();
-        if (typeParameters == null || typeParameters.length == 0) return false;
-        Set<String> used = new HashSet<>();
-        collectTypeVariableNames(type, used);
+    private static boolean allTypeParametersSatisfy(final ClassNode type, final GenericsType[] typeParameters, final Predicate<GenericsType> predicate) {
+        if (typeParameters == null || typeParameters.length == 0) return true;
         for (GenericsType tp : typeParameters) {
-            if (used.contains(tp.getName())) return true;
+            if (!predicate.test(tp) && anyTypeVariable(type, tp.getName()::equals)) {
+                return false;
+            }
         }
-        return false;
+        return true;
     }
 
-    private static void collectTypeVariableNames(final ClassNode type, final Set<String> names) {
-        if (type == null) return;
-        if (type.isArray()) {
-            collectTypeVariableNames(type.getComponentType(), names);
-        } else if (type.isGenericsPlaceHolder()) {
-            names.add(type.getUnresolvedName());
-        } else if (type.getGenericsTypes() != null) {
-            for (GenericsType gt : type.getGenericsTypes()) {
+    static boolean mentionsAnyTypeVariable(final ClassNode type, final Set<String> names) {
+        return !names.isEmpty() && anyTypeVariable(type, names::contains);
+    }
+
+    static boolean anyTypeVariable(final ClassNode type, final Predicate<String> namePredicate) {
+        if (type == null) return false;
+        if (type.isArray()) return anyTypeVariable(type.getComponentType(), namePredicate);
+        if (type.isGenericsPlaceHolder()) return namePredicate.test(type.getUnresolvedName());
+        GenericsType[] gts = type.getGenericsTypes();
+        if (gts != null) {
+            for (GenericsType gt : gts) {
                 if (gt.isPlaceholder()) {
-                    names.add(gt.getName());
+                    String name = gt.getName();
+                    if (namePredicate.test(name != null ? name : gt.getType().getUnresolvedName())) return true;
                 } else if (gt.isWildcard()) {
-                    collectTypeVariableNames(gt.getLowerBound(), names);
-                    if (gt.getUpperBounds() != null) for (ClassNode bound : gt.getUpperBounds()) collectTypeVariableNames(bound, names);
-                } else {
-                    collectTypeVariableNames(gt.getType(), names);
+                    if (anyTypeVariable(gt.getLowerBound(), namePredicate)) return true;
+                    if (gt.getUpperBounds() != null) {
+                        for (ClassNode bound : gt.getUpperBounds()) {
+                            if (anyTypeVariable(bound, namePredicate)) return true;
+                        }
+                    }
+                } else if (anyTypeVariable(gt.getType(), namePredicate)) {
+                    return true;
                 }
             }
         }
+        return anyTypeVariable(type.getOuterClassType(), namePredicate);
     }
 
     private static Set<GenericsTypeName> extractResolvedPlaceHolders(final Map<GenericsTypeName, GenericsType> resolvedMethodGenerics) {
@@ -2613,7 +2831,7 @@ out:    for (ClassNode type : todo) {
         List<ClassNode> captureBounds = new ArrayList<>();
         if (wildcard.getUpperBounds() != null) {
             for (ClassNode bound : wildcard.getUpperBounds()) {
-                captureBounds.add(typeVariableBound(bound));
+                captureBounds.addAll(GenericsType.concreteUpperBoundsOf(bound));
             }
         }
         GenericsType[] typeParameters = argumentType.redirect().getGenericsTypes();
@@ -2662,14 +2880,14 @@ out:    for (ClassNode type : todo) {
             String name = bound.getUnresolvedName();
             if (wildcard != null && wildcard.getUpperBounds() != null) {
                 for (ClassNode upper : wildcard.getUpperBounds()) { // "? extends T" is within T
-                    if (upper.isGenericsPlaceHolder() && name.equals(upper.getUnresolvedName())) return true;
+                    if (upper.isGenericsPlaceHolder() && GenericsType.reachesTypeVariable(upper, bound)) return true;
                 }
             }
             if (!visiting.add(name)) return true;
             // another argument may widen the type parameter, so its bounds are the constraint
             GenericsType other = resolvedMethodGenerics.get(new GenericsTypeName(name));
             GenericsType declared = other != null && other.isPlaceholder() ? other : bound.asGenericsType();
-            ClassNode[] upperBounds = declared.getUpperBounds();
+            ClassNode[] upperBounds = GenericsType.upperBoundsOf(declared);
             if (upperBounds != null) {
                 for (ClassNode upper : upperBounds) {
                     if (upper == bound) continue;
@@ -2691,7 +2909,7 @@ out:    for (ClassNode type : todo) {
                         if (value.isPlaceholder()) continue;
                         ClassNode placeholder = make(entry.getKey().getName());
                         placeholder.setGenericsPlaceHolder(true);
-                        if (!captureWithinBound(Collections.singletonList(typeVariableBound(value.getType())), null,
+                        if (!captureWithinBound(GenericsType.concreteUpperBoundsOf(value.getType()), null,
                                 placeholder, resolvedMethodGenerics, visiting)) {
                             return false;
                         }
@@ -3025,9 +3243,14 @@ out:    for (ClassNode type : todo) {
 
             // GROOVY-10646: non-static inner class + outer class type parameter
             if ((type.getModifiers() & Opcodes.ACC_STATIC) == 0) {
-                ClassNode oc = type.getOuterClass();
-                if (oc != null && oc.getGenericsTypes() != null) {
+                ClassNode oc = type.getOuterClassType();
+                if (oc != null) {
                     newType.setOuterClassType(applyGenericsContext(ctx, spec, oc));
+                } else {
+                    oc = type.getOuterClass();
+                    if (oc != null && oc.getGenericsTypes() != null) {
+                        newType.setOuterClassType(applyGenericsContext(ctx, spec, oc));
+                    }
                 }
             }
         }
@@ -3070,14 +3293,21 @@ out:    for (ClassNode type : todo) {
      * Applies the supplied generics context to the given type.
      */
     static ClassNode applyGenericsContext(final Map<GenericsTypeName, GenericsType> spec, final ClassNode type) {
-        if (type == null || !isUsingGenericsOrIsArrayUsingGenerics(type)) {
+        if (type == null || (!isUsingGenericsOrIsArrayUsingGenerics(type) && !(asBoolean(spec) && hasOuterClassType(type)))) {
             return type;
         }
         return applyGenericsContext(new BoundExpansionContext(), spec, type);
     }
 
+    private static boolean hasOuterClassType(ClassNode type) {
+        while (type != null && type.isArray()) {
+            type = type.getComponentType();
+        }
+        return type != null && type.getOuterClassType() != null;
+    }
+
     private static ClassNode applyGenericsContext(final BoundExpansionContext ctx, final Map<GenericsTypeName, GenericsType> spec, final ClassNode type) {
-        if (type == null || !isUsingGenericsOrIsArrayUsingGenerics(type)) {
+        if (type == null || (!isUsingGenericsOrIsArrayUsingGenerics(type) && !(asBoolean(spec) && hasOuterClassType(type)))) {
             return type;
         }
         if (type.isArray()) {
@@ -3094,6 +3324,9 @@ out:    for (ClassNode type : todo) {
         if (!type.isGenericsPlaceHolder()) { // convert Type<T> to Type<...>
             ClassNode cn = type.getPlainNodeReference();
             cn.setGenericsTypes(GenericsUtils.legalTypeArguments(type, gt));
+            if (type.getOuterClassType() != null) {
+                cn.setOuterClassType(applyGenericsContext(ctx, spec, type.getOuterClassType()));
+            }
             return cn;
         }
 

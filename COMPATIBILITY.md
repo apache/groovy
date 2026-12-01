@@ -2542,6 +2542,46 @@ Assigning `o` to `Class<? extends Number>` or `Class<String>` without checking
 is now a compile error, as in Java; use `o.asSubclass(Number)` when a runtime
 subtype check is intended, or keep `Class<?>` / raw `Class`.
 
+### Groovy 7 — rigid enclosing type variables, parameterized subtypes, and fixed receiver parameters are checked (GROOVY-12769, GROOVY-12772, GROOVY-12773, GROOVY-12774, GROOVY-12775)
+
+Under `@TypeChecked` and `@CompileStatic`:
+
+- **Generic calls and `collect` check rigid enclosing type variables and
+  non-generic subtypes of parameterized classes (GROOVY-12769, GROOVY-12772,
+  GROOVY-12773, GROOVY-12775).**
+  - `Collections.singletonList(u.getClass())`,
+    `Collections.singletonList(c)` (for `Class<? extends Number> c` targeting
+    `List<Class<? extends U>>` where `<U extends Number>`), and
+    `items.collect { it.getClass() }` for `List<Class<? extends T>>` are now
+    compile errors, matching direct assignment and spread expressions.
+  - A closure whose inferred return type does not fit an invariant enclosing
+    type variable target, such as `List<T> l = strings.collect { String s -> s }`,
+    is now a compile error.
+  - A non-generic subclass of a parameterized type (such as
+    `class IntList extends ArrayList<Integer>`) is checked against wildcard
+    bounds through its parameterized supertype, so `Class<? extends List<String>>`
+    and `List<Class<? extends List<String>>> l = [IntList].collect { it }` now
+    reject `IntList`.
+- **A raw wildcard bound is rejected by a parameterized receiver (GROOVY-12774).**
+  Passing a `Class<? extends List>` to a `Map<String, Class<? extends List<String>>>`
+  (`map.put('k', raw)` or `map['k'] = raw`), a `Box<Class<? extends List<String>>>`
+  (`box.set(raw)`), or a `List<Class<? extends List<String>>>` (`list.add(raw)`)
+  compiled and stored a raw-bounded class where a parameterized bound was
+  expected. These are now compile errors, as in Java.
+- **Rigid type variables are enforced consistently as assignment and return targets.**
+  Assigning or returning a concrete subtype of a type variable's upper bound to a
+  bare type variable (such as `T x = "abc"` or `return "abc"` for
+  `<T extends CharSequence>`) is now a compile error across assignments, returns,
+  closure/lambda returns, conditionals, and method arguments, matching Java.
+  Inherited generic fields and non-static inner-class fields parameterized via an
+  enclosing type (`Outer<String>.Inner.x`) resolve against their concrete type
+  arguments, and loops over `Iterable<T>` / `Iterator<T>` / `Stream<T>` /
+  `Enumeration<T>` preserve the rigid type variable `T`.
+
+**What is unchanged.** Dynamic code. Raw types themselves (not inside a wildcard
+bound) still permit unchecked conversion, and members of raw types keep their
+existing erasure rules.
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

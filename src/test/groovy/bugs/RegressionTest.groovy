@@ -1702,7 +1702,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-7719: Type incompatibility of generic placeholders not detected for method called on field
-    @NotYetImplemented @Test
+    @Test
     void testGroovy7719() {
         def err = shouldFail(MultipleCompilationErrorsException) {
             new GroovyClassLoader().parseClass('''
@@ -1720,7 +1720,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-7720: Type incompatibility of generic placeholders not detected on assignment
-    @NotYetImplemented @Test
+    @Test
     void testGroovy7720() {
         def err = shouldFail(MultipleCompilationErrorsException) {
             new GroovyClassLoader().parseClass('''
@@ -3660,7 +3660,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-10625: Issue in subtyping leads to unsound results
-    @NotYetImplemented @Test
+    @Test
     void testGroovy10625() {
         def err = shouldFail(MultipleCompilationErrorsException) {
             new GroovyClassLoader().parseClass('''
@@ -4219,7 +4219,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-10977: STC does not catch the type error when a generic is instantiated with bounded type parameter
-    @NotYetImplemented @Test
+    @Test
     void testGroovy10977() {
         def err = shouldFail(MultipleCompilationErrorsException) {
             new GroovyClassLoader().parseClass('''
@@ -5464,7 +5464,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12769: STC: a Class of a type-variable value is accepted as Class<? extends U> through a generic method call
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12769() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked
@@ -5513,7 +5513,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12772: STC: a closure's result is not checked against a type parameter of the calling method that the target gives a generic call
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12772() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked
@@ -5527,7 +5527,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12773: STC: an argument of a generic call is not checked against a type argument that the target gives in terms of a bounded type parameter of the calling method
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12773() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked
@@ -5541,7 +5541,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12774: STC: a Class<? extends List> argument is accepted for a Class<? extends List<String>> type argument of a parameterized receiver
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12774() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked
@@ -5554,16 +5554,18 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12775: STC: the result of collect is not checked against a target's Class<? extends X> type argument
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12775() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked
-            def test() {
+            class C {
+                static class IntList extends ArrayList<Integer> { }
                 def <T> void classes(List<Object> items) {
                     List<Class<? extends T>> list = items.collect { it.getClass() }
                 }
-                class IntList extends ArrayList<Integer> { }
-                List<Class<? extends List<String>>> list = [IntList].collect { it }
+                void test() {
+                    List<Class<? extends List<String>>> list = [IntList].collect { it }
+                }
             }
         '''
         assert err.message.contains('Cannot assign')

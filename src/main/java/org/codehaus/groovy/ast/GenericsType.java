@@ -22,13 +22,19 @@ import org.codehaus.groovy.ast.tools.GenericsUtils;
 import org.codehaus.groovy.ast.tools.WideningCategories;
 
 import java.lang.reflect.Modifier;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
 
+import static org.codehaus.groovy.ast.ClassHelper.OBJECT_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.isObjectType;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf;
 
@@ -45,6 +51,7 @@ public class GenericsType extends ASTNode {
      * Zero-length array shared by nodes that have no type arguments.
      */
     public static final GenericsType[] EMPTY_ARRAY = new GenericsType[0];
+    private static final ClassNode[] OBJECT_UPPER_BOUNDS = {OBJECT_TYPE};
 
     private String name;
     private ClassNode type;
@@ -309,6 +316,202 @@ public class GenericsType extends ASTNode {
     }
 
     /**
+     * Returns {@code true} when both nodes are type-variable placeholders with the same
+     * spelling and compatible generic declarations.
+     *
+     * @param left  first type node
+     * @param right second type node
+     * @return {@code true} if both nodes represent the same type variable
+     * @since 7.0.0
+     */
+    public static boolean isSameTypeVariable(final ClassNode left, final ClassNode right) {
+        return left != null && right != null
+                && left.isGenericsPlaceHolder() && right.isGenericsPlaceHolder()
+                && Objects.equals(left.getUnresolvedName(), right.getUnresolvedName())
+                && !areDistinctTypeVariables(left, right);
+    }
+
+    /**
+     * Returns the direct declared upper bounds of a type-variable placeholder,
+     * preserving intersection bounds by consulting the generic declaration when the
+     * use-site node only carries an erased redirect. Returns {@code null} when
+     * {@code placeholder} is {@code null} or is not a generics placeholder.
+     *
+     * @param placeholder a type-variable {@link ClassNode}
+     * @return non-empty array of direct upper bounds (defaulting to {@code Object}),
+     *         or {@code null} if {@code placeholder} is not a placeholder
+     * @since 7.0.0
+     */
+    public static ClassNode[] upperBoundsOf(final ClassNode placeholder) {
+        if (placeholder == null || !placeholder.isGenericsPlaceHolder()) return null;
+        GenericsType[] gts = placeholder.getGenericsTypes();
+        GenericsType gt = (gts != null && gts.length > 0) ? gts[0] : null;
+        return declaredUpperBounds(gt, placeholder);
+    }
+
+    /**
+     * Returns the direct declared upper bounds of a placeholder {@link GenericsType},
+     * or {@code null} when {@code placeholder} is {@code null} or not a placeholder.
+     *
+     * @param placeholder a type-variable {@link GenericsType}
+     * @return non-empty array of direct upper bounds (defaulting to {@code Object}),
+     *         or {@code null} if {@code placeholder} is not a placeholder
+     * @since 7.0.0
+     */
+    public static ClassNode[] upperBoundsOf(final GenericsType placeholder) {
+        if (placeholder == null || !placeholder.isPlaceholder()) return null;
+        return declaredUpperBounds(placeholder, placeholder.getType());
+    }
+
+    private static ClassNode[] declaredUpperBounds(final GenericsType gt, final ClassNode type) {
+        if (gt != null) {
+            ClassNode[] explicit = gt.getUpperBounds();
+            boolean hasExplicit = explicit != null && explicit.length > 0;
+            if (!hasExplicit) {
+                ClassNode[] fromDecl = upperBoundsFromDeclaration(gt, type);
+                if (fromDecl != null) return fromDecl;
+            } else if (explicit.length == 1 && type != null) {
+                // ClassNode.asGenericsType() synthesizes a single-element [this.redirect] bound for
+                // bare use-site placeholders; prefer the declaring type parameter's full bounds.
+                boolean erasedRedirect = explicit[0] == type.redirect()
+                        || (!explicit[0].isGenericsPlaceHolder() && explicit[0].getGenericsTypes() == null
+                            && explicit[0].equals(type.redirect()));
+                if (erasedRedirect || explicit[0].isGenericsPlaceHolder()) {
+                    ClassNode[] fromDecl = upperBoundsFromDeclaration(gt, type);
+                    if (fromDecl != null && (erasedRedirect
+                            || (fromDecl.length > 1 && isSameTypeVariable(explicit[0], fromDecl[0])))) {
+                        return fromDecl;
+                    }
+                }
+                return explicit;
+            } else {
+                return explicit;
+            }
+        }
+        if (type != null && type.isGenericsPlaceHolder()) {
+            // ClassNode.asGenericsType() inspects the one-hop redirect field rather than the
+            // transitive redirect(), preserving chains such as V -> U -> T -> Object.
+            ClassNode[] fromNode = type.asGenericsType().getUpperBounds();
+            if (fromNode != null && fromNode.length > 0) {
+                return (fromNode.length == 1 && fromNode[0] == type) ? OBJECT_UPPER_BOUNDS : fromNode;
+            }
+        }
+        return OBJECT_UPPER_BOUNDS;
+    }
+
+    private static ClassNode[] upperBoundsFromDeclaration(final GenericsType gt, final ClassNode type) {
+        GenericsType[] declaredParams = null;
+        AnnotatedNode decl = gt.getGenericDeclaration();
+        if (decl == null) decl = genericDeclarationOf(type);
+        if (decl instanceof ClassNode cn) {
+            declaredParams = cn.getGenericsTypes();
+        } else if (decl instanceof MethodNode mn) {
+            declaredParams = mn.getGenericsTypes();
+        }
+        if (declaredParams == null) return null;
+        String varName = type != null && type.isGenericsPlaceHolder() ? type.getUnresolvedName() : gt.getName();
+        if (varName == null) return null;
+        for (GenericsType tp : declaredParams) {
+            if (varName.equals(tp.getName()) && tp.getUpperBounds() != null && tp.getUpperBounds().length > 0) {
+                return tp.getUpperBounds();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Resolves all transitive non-placeholder upper bounds of a type variable,
+     * preserving every component of intersection bounds (e.g. {@code T extends Number & Serializable})
+     * and guarding against cyclic type-variable bounds.
+     *
+     * @param placeholder a type-variable {@link ClassNode} (or concrete type)
+     * @return non-empty list of concrete upper bounds (or empty list if {@code placeholder} is {@code null})
+     * @since 7.0.0
+     */
+    public static List<ClassNode> concreteUpperBoundsOf(final ClassNode placeholder) {
+        if (placeholder == null) return Collections.emptyList();
+        if (!placeholder.isGenericsPlaceHolder()) return Collections.singletonList(placeholder);
+        return collectConcreteUpperBounds(placeholder.getUnresolvedName(), upperBoundsOf(placeholder));
+    }
+
+    /**
+     * Resolves all transitive non-placeholder upper bounds of a placeholder {@link GenericsType}.
+     *
+     * @param placeholder a type-variable {@link GenericsType}
+     * @return non-empty list of concrete upper bounds (or empty list if {@code placeholder} is {@code null})
+     * @since 7.0.0
+     */
+    public static List<ClassNode> concreteUpperBoundsOf(final GenericsType placeholder) {
+        if (placeholder == null) return Collections.emptyList();
+        if (!placeholder.isPlaceholder()) return concreteUpperBoundsOf(placeholder.getType());
+        return collectConcreteUpperBounds(placeholder.getName(), upperBoundsOf(placeholder));
+    }
+
+    private static List<ClassNode> collectConcreteUpperBounds(final String startName, final ClassNode[] initialBounds) {
+        List<ClassNode> concrete = new ArrayList<>(2);
+        Set<String> visited = new HashSet<>(2);
+        if (startName != null) visited.add(startName);
+        Deque<ClassNode> work = new ArrayDeque<>(2);
+        if (initialBounds != null) {
+            for (ClassNode b : initialBounds) {
+                if (b != null) work.add(b);
+            }
+        }
+        while (!work.isEmpty()) {
+            ClassNode current = work.poll();
+            if (current.isGenericsPlaceHolder()) {
+                String currentName = current.getUnresolvedName();
+                if (currentName != null && !visited.add(currentName)) continue;
+                ClassNode[] next = upperBoundsOf(current);
+                if (next != null) {
+                    for (ClassNode b : next) {
+                        if (b != null && b != current) work.add(b);
+                    }
+                }
+            } else {
+                concrete.add(current);
+            }
+        }
+        return concrete.isEmpty() ? Collections.singletonList(OBJECT_TYPE) : concrete;
+    }
+
+    /**
+     * JLS 4.10.2: returns {@code true} when type-variable placeholder {@code source}
+     * denotes the same type variable as {@code target} or reaches {@code target} through
+     * its declared upper-bound chain.
+     *
+     * @param source candidate subtype placeholder
+     * @param target candidate supertype placeholder
+     * @return {@code true} if {@code source <: target} via identity or upper-bound chains
+     * @since 7.0.0
+     */
+    public static boolean reachesTypeVariable(final ClassNode source, final ClassNode target) {
+        if (source == null || target == null
+                || !source.isGenericsPlaceHolder() || !target.isGenericsPlaceHolder()) {
+            return false;
+        }
+        return reachesTypeVariable(source, upperBoundsOf(source), target, null);
+    }
+
+    private static boolean reachesTypeVariable(final ClassNode source, final ClassNode[] bounds,
+            final ClassNode target, Set<String> visited) {
+        if (isSameTypeVariable(source, target)) return true;
+        if (bounds == null || bounds.length == 0) return false;
+        String sourceName = source.getUnresolvedName();
+        if (visited == null) {
+            visited = new HashSet<>(2);
+        }
+        if (sourceName == null || !visited.add(sourceName)) return false;
+        for (ClassNode bound : bounds) {
+            if (bound != null && bound.isGenericsPlaceHolder()
+                    && reachesTypeVariable(bound, upperBoundsOf(bound), target, visited)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Marks this generic type as a placeholder type variable. Setting to true also sets resolved=true
      * and clears the wildcard flag, since placeholders and wildcards are mutually exclusive.
      *
@@ -475,12 +678,14 @@ public class GenericsType extends ASTNode {
     }
 
     /**
-     * Subtype test that includes type arguments when both types are parameterized
-     * and falls back to a raw subtype test otherwise.
+     * Subtype test that includes type arguments unless {@code specific} is a raw type
+     * or {@code general} is not parameterized. A non-generic subtype of a parameterized
+     * type (such as {@code class IntList extends ArrayList<Integer>}) is checked against
+     * {@code general}'s type arguments rather than erased to a raw subtype test.
      */
     private static boolean genericSubtype(final ClassNode specific, final ClassNode general) {
-        if (specific != null && general != null
-                && specific.getGenericsTypes() != null && general.getGenericsTypes() != null) {
+        if (specific != null && general != null && general.getGenericsTypes() != null
+                && !(specific.getGenericsTypes() == null && specific.redirect().getGenericsTypes() != null)) {
             return containedByBound(specific, general);
         }
         return implementsInterfaceOrIsSubclassOf(specific, general);

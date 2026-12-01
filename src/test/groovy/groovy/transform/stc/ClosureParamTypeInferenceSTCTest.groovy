@@ -78,7 +78,7 @@ class ClosureParamTypeInferenceSTCTest extends StaticTypeCheckingTestCase {
     @Test
     void testFirstParam1() {
         assertScript '''
-            def <T> T foo(T t, @ClosureParams(FirstParam) Closure c) { c.call(t) }
+            def <T> T foo(T t, @ClosureParams(FirstParam) Closure<T> c) { c.call(t) }
             assert foo('a') { it.toUpperCase() } == 'A'
         '''
     }

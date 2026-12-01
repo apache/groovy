@@ -90,7 +90,7 @@ final class GenericsUsageOrderingTest {
                 X getFirstElement() {
                     def list = new ArrayList<Integer>()
                     list.add(123)
-                    T t = list
+                    T t = (T) list
                     X x = t.get(0)
                     return x
                 }
@@ -113,7 +113,7 @@ final class GenericsUsageOrderingTest {
                 {
                     def list = new ArrayList<Integer>()
                     list.add(123)
-                    t = list
+                    t = (T) list
                 }
 
                 X getFirstElement() {
