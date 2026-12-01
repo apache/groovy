@@ -252,6 +252,15 @@ public class StaticInvocationWriter extends InvocationWriter {
         controller.getCompileStack().pop();
     }
 
+    @Override
+    protected boolean delegatesToSuperDynamically(final ConstructorNode ctor) {
+        ConstructorCallExpression superCall = findSuperConstructorCall(ctor);
+        if (superCall != null && superCall.getNodeMetaData(StaticTypesMarker.DIRECT_METHOD_CALL_TARGET) != null) {
+            return false;
+        }
+        return super.delegatesToSuperDynamically(ctor);
+    }
+
     /**
      * Returns the public instance method of {@code Object} that the given
      * method is or overrides, like {@code toString()}, or {@code null}.

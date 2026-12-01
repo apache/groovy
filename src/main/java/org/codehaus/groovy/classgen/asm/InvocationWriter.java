@@ -829,17 +829,16 @@ public class InvocationWriter {
     }
 
     /**
-     * Whether the given generated constructor (of an anonymous inner class)
-     * will delegate to its super constructor through the dynamic
-     * {@code selectConstructorAndTransformArguments} path rather than a direct
-     * {@code invokespecial}. Mirrors the choice made when the constructor
-     * itself is compiled: {@link #makeDirectConstructorCall} binds directly
-     * only for a spread-free argument list with an arity-unique candidate.
+     * Finds the {@code super(...)} constructor call inside a generated anonymous inner class
+     * constructor, if present.
+     *
+     * @param ctor the generated anonymous inner class constructor
+     * @return the {@code super(...)} call expression, or {@code null} if none exists
+     * @since 7.0.0
      */
-    private static boolean delegatesToSuperDynamically(final ConstructorNode ctor) {
+    protected static ConstructorCallExpression findSuperConstructorCall(final ConstructorNode ctor) {
         // the generated constructor's super call is not necessarily the first
         // statement (the this$0 assignment may precede it)
-        ConstructorCallExpression superCall = null;
         Statement code = ctor.getCode();
         List<Statement> statements = code instanceof BlockStatement block
                 ? block.getStatements() : List.of(code);
@@ -847,10 +846,26 @@ public class InvocationWriter {
             if (statement instanceof ExpressionStatement es
                     && es.getExpression() instanceof ConstructorCallExpression cce
                     && cce.isSuperCall()) {
-                superCall = cce;
-                break;
+                return cce;
             }
         }
+        return null;
+    }
+
+    /**
+     * Whether the given generated constructor (of an anonymous inner class)
+     * will delegate to its super constructor through the dynamic
+     * {@code selectConstructorAndTransformArguments} path rather than a direct
+     * {@code invokespecial}. Mirrors the choice made when the constructor
+     * itself is compiled: {@link #makeDirectConstructorCall} binds directly
+     * only for a spread-free argument list with an arity-unique candidate.
+     *
+     * @param ctor the generated anonymous inner class constructor
+     * @return {@code true} if the super constructor call uses dynamic selection
+     * @since 7.0.0
+     */
+    protected boolean delegatesToSuperDynamically(final ConstructorNode ctor) {
+        ConstructorCallExpression superCall = findSuperConstructorCall(ctor);
         if (superCall == null) {
             return false; // no super delegation to select for
         }

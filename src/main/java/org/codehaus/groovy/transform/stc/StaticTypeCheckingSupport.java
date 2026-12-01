@@ -38,6 +38,8 @@ import org.codehaus.groovy.ast.expr.ConstantExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.ListExpression;
 import org.codehaus.groovy.ast.expr.MapExpression;
+import org.codehaus.groovy.ast.expr.MethodCall;
+import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.ReturnStatement;
 import org.codehaus.groovy.ast.tools.GeneralUtils;
@@ -2279,6 +2281,16 @@ out:    for (ClassNode type : todo) {
     }
 
     /**
+     * Checks whether {@code expression} of inferred {@code type} fails generic compatibility
+     * against {@code targetType}, treating an open generic call whose inference placeholder
+     * ({@code #T}) has not been resolved against {@code targetType} as not yet compatible.
+     */
+    static boolean hasIncompatibleGenerics(final ClassNode targetType, final ClassNode type, final Expression expression) {
+        return hasIncompatibleGenerics(targetType, type)
+                || (targetType != null && targetType.isUsingGenerics() && isOpenGenericCall(expression, type));
+    }
+
+    /**
      * Returns {@code true} if {@code type} contains an inference placeholder ({@code #T})
      * left open by a generic call.
      */
@@ -2424,28 +2436,46 @@ out:    for (ClassNode type : todo) {
      * any explicit type arguments, and argument expressions supplied at the call site.
      */
     static boolean typeCheckMethodsWithGenerics(final ClassNode receiver, final ClassNode[] argumentTypes, final MethodNode candidateMethod, final GenericsType[] explicitTypeArguments, final List<Expression> arguments) {
+        return typeCheckMethodsWithGenerics(receiver, argumentTypes, candidateMethod, explicitTypeArguments, null, arguments, null);
+    }
+
+    /**
+     * Checks whether the candidate method remains compatible after applying generics,
+     * explicit or target-determined type arguments, and call-site argument expressions.
+     * When {@code resolvedOut} is non-{@code null} and the check succeeds, copies the
+     * resolved generics map into it.
+     */
+    static boolean typeCheckMethodsWithGenerics(final ClassNode receiver, final ClassNode[] argumentTypes, final MethodNode candidateMethod,
+            final GenericsType[] explicitTypeArguments, final Map<GenericsTypeName, GenericsType> targetTypeArguments,
+            final List<Expression> arguments, final Map<GenericsTypeName, GenericsType> resolvedOut) {
         if (candidateMethod instanceof ExtensionMethodNode) {
             ClassNode[] realTypes = new ClassNode[argumentTypes.length + 1];
             realTypes[0] = receiver; // object expression is implicit argument
             System.arraycopy(argumentTypes, 0, realTypes, 1, argumentTypes.length);
             MethodNode realMethod = ((ExtensionMethodNode) candidateMethod).getExtensionMethodNode();
-            return typeCheckMethodsWithGenerics(realMethod.getDeclaringClass(), realTypes, realMethod, explicitTypeArguments, arguments, true);
+            return typeCheckMethodsWithGenerics(realMethod.getDeclaringClass(), realTypes, realMethod,
+                    explicitTypeArguments, targetTypeArguments, arguments, resolvedOut, true);
         }
 
         if (receiver.isUsingGenerics()
                 && isClassType(receiver)
                 && !isClassType(candidateMethod.getDeclaringClass())) {
-            return typeCheckMethodsWithGenerics(receiver.getGenericsTypes()[0].getType(), argumentTypes, candidateMethod, explicitTypeArguments, arguments);
+            return typeCheckMethodsWithGenerics(receiver.getGenericsTypes()[0].getType(), argumentTypes, candidateMethod,
+                    explicitTypeArguments, targetTypeArguments, arguments, resolvedOut);
         }
 
-        return typeCheckMethodsWithGenerics(StaticTypeCheckingVisitor.wrapTypeIfNecessary(receiver), argumentTypes, candidateMethod, explicitTypeArguments, arguments, false);
+        return typeCheckMethodsWithGenerics(StaticTypeCheckingVisitor.wrapTypeIfNecessary(receiver), argumentTypes, candidateMethod,
+                explicitTypeArguments, targetTypeArguments, arguments, resolvedOut, false);
     }
 
-    private static boolean typeCheckMethodsWithGenerics(final ClassNode receiver, final ClassNode[] argumentTypes, final MethodNode candidateMethod, final GenericsType[] explicitTypeArguments, final List<Expression> arguments, final boolean isExtensionMethod) {
+    private static boolean typeCheckMethodsWithGenerics(final ClassNode receiver, final ClassNode[] argumentTypes, final MethodNode candidateMethod,
+            final GenericsType[] explicitTypeArguments, final Map<GenericsTypeName, GenericsType> targetTypeArguments,
+            final List<Expression> arguments, final Map<GenericsTypeName, GenericsType> resolvedOut, final boolean isExtensionMethod) {
         Parameter[] parameters = candidateMethod.getParameters();
         boolean hasExplicitTypeArgs = explicitTypeArguments != null && explicitTypeArguments.length > 0;
+        boolean hasTargetTypeArgs = targetTypeArguments != null && !targetTypeArguments.isEmpty();
         boolean isZeroVarargsCall = parameters.length == argumentTypes.length + 1 && isVargs(parameters);
-        if (!hasExplicitTypeArgs && (parameters.length == 0 || (parameters.length > argumentTypes.length && !isZeroVarargsCall))) {
+        if (!hasExplicitTypeArgs && !hasTargetTypeArgs && (parameters.length == 0 || (parameters.length > argumentTypes.length && !isZeroVarargsCall))) {
             // this is a limitation that must be removed in a future version; we
             // cannot check generic type arguments if there is default argument!
             return true;
@@ -2508,7 +2538,7 @@ out:    for (ClassNode type : todo) {
                 // parameter, in case of an extension method we must not.
                 fixedPlaceHolders = extractResolvedPlaceHolders(candidateGenerics);
             }
-        } else if (hasExplicitTypeArgs) {
+        } else if (hasExplicitTypeArgs || hasTargetTypeArgs) {
             declaredTypeParameters = candidateMethod.getGenericsTypes();
         }
 
@@ -2522,15 +2552,33 @@ out:    for (ClassNode type : todo) {
             }
         }
 
+        if (hasTargetTypeArgs && declaredTypeParameters != null) {
+            if (fixedPlaceHolders.isEmpty()) {
+                fixedPlaceHolders = new HashSet<>();
+            }
+            for (Map.Entry<GenericsTypeName, GenericsType> entry : targetTypeArguments.entrySet()) {
+                candidateGenerics.put(entry.getKey(), entry.getValue());
+                fixedPlaceHolders.add(entry.getKey());
+            }
+        }
+
         if (parameters.length == 0 || (parameters.length > argumentTypes.length && !isZeroVarargsCall)) {
+            if (!failure && hasTargetTypeArgs && declaredTypeParameters != null
+                    && !typeArgumentsKeepBounds(declaredTypeParameters, candidateGenerics, false)) {
+                return false;
+            }
+            if (!failure && resolvedOut != null) {
+                resolvedOut.putAll(candidateGenerics);
+            }
             return !failure;
         }
 
         int lastParamIndex = parameters.length - 1;
         int argOffset = isExtensionMethod ? 1 : 0;
         Set<String> updatedTypeParameters = argumentTypes.length > 1 ? new HashSet<>(2) : null;
+        boolean rawForDeclaring = !skipBecauseOfInnerClassNotReceiver && isRawForDeclaringClass(receiver, candidateMethod.getDeclaringClass());
         boolean checkFixedParameters = !skipBecauseOfInnerClassNotReceiver
-                && !isRawForDeclaringClass(receiver, candidateMethod.getDeclaringClass())
+                && !rawForDeclaring
                 && !isDiamondReceiver(receiver);
         Set<GenericsTypeName> initialFixed = fixedPlaceHolders;
         for (int i = 0, n = argumentTypes.length; i < n; i += 1) {
@@ -2538,6 +2586,8 @@ out:    for (ClassNode type : todo) {
             ClassNode parameterType = parameters[Math.min(i, lastParamIndex)].getOriginType();
             ClassNode argumentType = StaticTypeCheckingVisitor.wrapTypeIfNecessary(argumentTypes[i]);
             ClassNode effectiveParamType = unwrapVarargsParameterType(parameterType, argumentType, lastArg, n, parameters.length);
+            int exprIdx = i - argOffset;
+            Expression argExpr = arguments != null && exprIdx >= 0 && exprIdx < arguments.size() ? arguments.get(exprIdx) : null;
             // Declared parameters only. The resolved type inside inferenceCheck
             // is where diamonds and Collectors.toList() still carry wildcards
             // that are not containment errors.
@@ -2548,14 +2598,15 @@ out:    for (ClassNode type : todo) {
                 failure = true;
             }
             // A parameter whose type variables are all fixed (by receiver, extension self,
-            // or explicit type arguments) is checked as an assignment before inferenceCheck.
+            // explicit type arguments, or target type) is checked as an assignment before inferenceCheck.
             Set<GenericsTypeName> currentFixed = initialFixed;
-            if (!failure && (checkFixedParameters || hasExplicitTypeArgs)
+            boolean checkTargetParam = hasTargetTypeArgs && (!rawForDeclaring || mentionsOnlyDeclaredTypeParams(effectiveParamType, declaredTypeParameters));
+            if (!failure && (checkFixedParameters || hasExplicitTypeArgs || checkTargetParam)
                     && allTypeParametersSatisfy(effectiveParamType, declaredTypeParameters,
                         tp -> currentFixed.contains(new GenericsTypeName(tp.getName())))) {
                 ClassNode resolvedType = applyGenericsContext(candidateGenerics, effectiveParamType);
-                if ((hasExplicitTypeArgs || !GenericsUtils.hasUnresolvedGenerics(argumentType) || GenericsUtils.hasUnresolvedGenerics(resolvedType))
-                        && hasIncompatibleGenerics(resolvedType, argumentType)) {
+                if (hasIncompatibleGenerics(resolvedType, argumentType, argExpr)
+                        || (hasTargetTypeArgs && !isSubtypeWithoutConversion(argumentType, resolvedType))) {
                     failure = true;
                 }
             }
@@ -2564,8 +2615,18 @@ out:    for (ClassNode type : todo) {
             }
 
             if (i == 0 && isExtensionMethod) { // re-load fixed names for extension
-                initialFixed = extractResolvedPlaceHolders(candidateGenerics);
+                Set<GenericsTypeName> updatedFixed = extractResolvedPlaceHolders(candidateGenerics);
+                if (!fixedPlaceHolders.isEmpty()) {
+                    updatedFixed = updatedFixed.isEmpty() ? new HashSet<>(fixedPlaceHolders) : updatedFixed;
+                    updatedFixed.addAll(fixedPlaceHolders);
+                }
+                initialFixed = updatedFixed;
             }
+        }
+
+        if (!failure && hasTargetTypeArgs && declaredTypeParameters != null
+                && !typeArgumentsKeepBounds(declaredTypeParameters, candidateGenerics, false)) {
+            return false;
         }
 
         if (!failure && updatedTypeParameters != null && !updatedTypeParameters.isEmpty()) {
@@ -2595,7 +2656,39 @@ out:    for (ClassNode type : todo) {
                 }
             }
         }
+        if (!failure && resolvedOut != null) {
+            resolvedOut.putAll(candidateGenerics);
+        }
         return !failure;
+    }
+
+    private static boolean mentionsOnlyDeclaredTypeParams(final ClassNode type, final GenericsType[] declaredTypeParameters) {
+        if (declaredTypeParameters == null || declaredTypeParameters.length == 0) return false;
+        return !anyTypeVariable(type, name -> {
+            for (GenericsType tp : declaredTypeParameters) {
+                if (tp.getName().equals(name)) return false;
+            }
+            return true;
+        });
+    }
+
+    /**
+     * Whether {@code expression} is an unparameterized call of a generic method whose
+     * inferred {@code type} still carries an open inference placeholder ({@code #T}).
+     */
+    static boolean isOpenGenericCall(final Expression expression, final ClassNode type) {
+        if (!(expression instanceof MethodCall)
+                || (expression instanceof MethodCallExpression mce && mce.isUsingGenerics())
+                || !containsInferencePlaceholder(type)) {
+            return false;
+        }
+        MethodNode method = expression.getNodeMetaData(StaticTypesMarker.DIRECT_METHOD_CALL_TARGET);
+        if (method == null) return false;
+        if (method instanceof ExtensionMethodNode emn) {
+            method = emn.getExtensionMethodNode();
+        }
+        GenericsType[] typeParameters = method.getGenericsTypes();
+        return typeParameters != null && typeParameters.length > 0;
     }
 
     /**

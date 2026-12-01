@@ -3386,7 +3386,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-10257: STC: no error for incompatible method argument
-    @NotYetImplemented @Test
+    @Test
     void testGroovy10257() {
         def err = shouldFail(MultipleCompilationErrorsException) {
             new GroovyClassLoader().parseClass('''
@@ -4614,7 +4614,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-11446: Missing type mismatch when dealing with a polymorphic function expecting a wildcard
-    @NotYetImplemented @Test
+    @Test
     void testGroovy11446() {
         def err = shouldFail(MultipleCompilationErrorsException) {
             new GroovyClassLoader().parseClass('''
@@ -5396,7 +5396,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12765: STC: a diamond constructor call is not checked against its target, so a Holder<Number> can wrap a List<Integer>
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12765() {
         def err = shouldFail '''
             @groovy.transform.TypeChecked
@@ -5573,44 +5573,43 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12776: STC: a constructor reference is not checked against the parameter types of a functional interface whose type parameters a generic call infers
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12776() {
         def err = shouldFail '''
             import java.util.function.Function
             @groovy.transform.TypeChecked
-            def test() {
+            class C {
                 def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
-                Function<Object, Object> f = toFunction(StringBuilder::new)
+                void test() {
+                    Function<Object, Object> f = toFunction(StringBuilder::new)
+                }
             }
-            test()
         '''
         assert err.message.contains('Cannot assign')
 
     }
 
     // GROOVY-12777: STC: a method reference whose method has a bounded type parameter is not checked when the generic call it is passed to is itself an argument
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12777() {
         def err = shouldFail '''
             import java.util.function.Consumer
             @groovy.transform.TypeChecked
             class C {
                 static <T extends Number> void takeNumber(T t) { }
-            }
-            @groovy.transform.TypeChecked
-            def test() {
                 def <T> Consumer<T> toConsumer(Consumer<T> c) { c }
                 void use(Consumer<String> c) { c.accept('x') }
-                use(toConsumer(C::takeNumber))
+                void test() {
+                    use(toConsumer(C::takeNumber))
+                }
             }
-            test()
         '''
         assert err.message.contains('Cannot call')
 
     }
 
     // GROOVY-12778: STC: a method reference to a method whose type parameter is bounded by itself is inferred as Object for a generic call
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12778() {
         def err = shouldFail '''
             import java.util.function.BinaryOperator
@@ -5618,35 +5617,33 @@ def cfg = new ConfigSlurper().parse("""
             class C {
                 static <T extends Comparable<T>> T max(T a, T b) { a.compareTo(b) >= 0 ? a : b }
             }
+            def <T> BinaryOperator<T> toBinaryOperator(BinaryOperator<T> b) { b }
             @groovy.transform.TypeChecked
             def test() {
-                def <T> BinaryOperator<T> toBinaryOperator(BinaryOperator<T> b) { b }
                 BinaryOperator<Object> max = toBinaryOperator(C::max)
             }
             test()
         '''
         assert err.message.contains('Cannot assign')
-
     }
 
     // GROOVY-12779:  STC: Type::extensionMethod with further parameters is not found when passed to a generic call
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12779() {
         assertScript '''
             import java.util.function.BiFunction
+            def <T, U, R> BiFunction<T, U, R> toBiFunction(BiFunction<T, U, R> fn) { fn }
             @groovy.transform.TypeChecked
             def test() {
-                def <T, U, R> BiFunction<T, U, R> toBiFunction(BiFunction<T, U, R> fn) { fn }
                 BiFunction<List<String>, String, String> join = toBiFunction(List::join)
                 assert join.apply(['a', 'b'], '-') == 'a-b'
             }
             test()
         '''
-
     }
 
     // GROOVY-12780: STC: Comparator.comparing(Type::method) is rejected when the method returns a type parameter of a generic Type
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12780() {
         assertScript '''
             @groovy.transform.TypeChecked
@@ -5657,7 +5654,6 @@ def cfg = new ConfigSlurper().parse("""
             }
             test()
         '''
-
     }
 
     // GROOVY-12781: A method reference to overloaded methods selects by declared parameter types under @CompileStatic and by argument types under @TypeChecked

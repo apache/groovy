@@ -1448,7 +1448,8 @@ public class GenericsUtils {
         Map<GenericsType.GenericsTypeName, GenericsType> spec = extractPlaceholders(
             samType.equals(declaringClass) ? samType : parameterizeType(samType, declaringClass));
 
-        if (spec.isEmpty() && declaringClass.getGenericsTypes() != null) {
+        boolean rawSAM = spec.isEmpty() && declaringClass.getGenericsTypes() != null;
+        if (rawSAM) {
             for (GenericsType tp : declaringClass.getGenericsTypes()) // apply erasure
                 spec.put(new GenericsType.GenericsTypeName(tp.getName()), erasure(tp));
         } else {
@@ -1456,8 +1457,14 @@ public class GenericsUtils {
             spec.replaceAll((name, type) -> type.isWildcard() && type.getLowerBound() != null ? type.getLowerBound().asGenericsType() : type);
         }
 
-        ClassNode[] parameterTypes = Arrays.stream(abstractMethod.getParameters()).map(p -> resolveClassNodeGenerics(spec, null, p.getType())).toArray(ClassNode[]::new);
+        ClassNode[] parameterTypes = Arrays.stream(abstractMethod.getParameters())
+                .map(p -> resolveClassNodeGenerics(spec, null, p.getType()))
+                .map(t -> rawSAM ? nonGeneric(t) : t)
+                .toArray(ClassNode[]::new);
         ClassNode returnType = resolveClassNodeGenerics(spec, null, abstractMethod.getReturnType());
+        if (rawSAM) {
+            returnType = nonGeneric(returnType);
+        }
         return new Tuple2<>(parameterTypes, returnType);
     }
 

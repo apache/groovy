@@ -347,6 +347,21 @@ final class GenericsUtilsTest {
         assert typeInfo.v2.toString(false) == 'java.lang.CharSequence'
     }
 
+    @Test
+    void testParameterizeSAMWithRawTypeErasesParameterizedReturn() {
+        def classNodeList = compile '''
+            abstract class A implements Iterable {
+            }
+        '''
+        ClassNode samType = findClassNode('java.lang.Iterable', findClassNode('A', classNodeList).interfaces)
+
+        def typeInfo = GenericsUtils.parameterizeSAM(samType)
+
+        assert typeInfo.v1.length == 0
+        assert typeInfo.v2.toString(false) == 'java.util.Iterator'
+        assert !typeInfo.v2.isUsingGenerics()
+    }
+
     // GROOVY-10067, GROOVY-11057
     @Test
     void testParameterizeType1() {

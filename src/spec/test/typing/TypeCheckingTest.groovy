@@ -1240,6 +1240,18 @@ import groovy.transform.stc.FirstParam
             }
             // end::stc_generics_diamond_arguments_fail[]
         ''', 'Cannot call Holder#<init>(java.util.List<java.lang.Number>) with arguments [java.util.List<java.lang.String>]'
+
+        shouldFailWithMessages '''
+            class Holder<T extends Number> {
+                List<T> items
+                Holder(List<T> items) { this.items = items }
+            }
+            // tag::stc_generics_diamond_target_fail[]
+            Holder<Number> wrap(List<Integer> integers) {
+                new Holder<>(integers)                  // fails
+            }
+            // end::stc_generics_diamond_target_fail[]
+        ''', 'Cannot call Holder#<init>(java.util.List<java.lang.Number>) with arguments [java.util.List<java.lang.Integer>]'
     }
 
     @Test

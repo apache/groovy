@@ -2075,6 +2075,13 @@ include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_diamond_argume
 include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_diamond_arguments_fail,indent=0]
 ----
 
+When a diamond takes its type arguments from a target, the constructor arguments must still fit the constructor parameters with those target type arguments:
+
+[source,groovy]
+----
+include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_diamond_target_fail,indent=0]
+----
+
 *The type arguments of a generic method are inferred from the arguments of the call, or given explicitly.* Every argument must fit its parameter with the inferred or explicit type arguments, and the type arguments must stay within the bounds that the method declares:
 
 [source,groovy]

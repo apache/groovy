@@ -143,7 +143,6 @@ import java.lang.reflect.Modifier;
 import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
@@ -180,7 +179,6 @@ import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.isGenerated;
 import static org.apache.groovy.ast.tools.ClassNodeUtils.getNestHost;
@@ -375,10 +373,12 @@ import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isComp
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isGStringOrGStringStringLUB;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isGenericsPlaceHolderOrArrayOf;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isInferencePlaceholder;
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isOpenGenericCall;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isOperationInGroup;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isParameterizedWithGStringOrGStringString;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isParameterizedWithString;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isPowerOperator;
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isRawType;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isShiftOperation;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isTraitSelf;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isUsingGenericsOrIsArrayUsingGenerics;
@@ -390,7 +390,6 @@ import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.pretty
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.prettyPrintTypeName;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.resolveClassNodeGenerics;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.toMethodParametersString;
-import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.typeArgumentsKeepBounds;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.typeCheckMethodArgumentWithGenerics;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.typeCheckMethodsWithGenerics;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.CLOSURE_ARGUMENTS;
@@ -444,7 +443,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
     /** Metadata key marking an untyped closure or lambda parameter declared with the type its functional interface gives it. */
     private static final Object FUNCTIONAL_PARAMETER_TYPE = new Object();
     /** Metadata key for the type a method call's value is assigned or returned to, a witness for its type arguments. */
-    private static final Object CALL_TARGET_TYPE = new Object();
+    static final Object CALL_TARGET_TYPE = new Object();
     /** Cached {@code Closure#getDelegate()} method. */
     protected static final MethodNode GET_DELEGATE = CLOSURE_TYPE.getGetterMethod("getDelegate");
     /** Cached {@code Closure#getOwner()} method. */
@@ -1394,16 +1393,23 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 if (isDynamicTyped(lType) && rType == UNKNOWN_PARAMETER_TYPE)
                     lType.putNodeMetaData("non-primitive type", Boolean.TRUE);
             } else if (isAssignment(op)) {
-                if (rightExpression instanceof ConstructorCallExpression)
-                    inferDiamondType((ConstructorCallExpression) rightExpression, lType);
+                if (rightExpression instanceof ConstructorCallExpression cce) {
+                    inferDiamondType(cce, lType);
+                }
 
-                // handle unchecked assignment: List<Type> list = []
-                resultType = adjustForTargetType(resultType, lType);
+                // if ensureValidSetter already target-typed the RHS, use that type so checkAssignment does not re-write TARGET_TYPED
+                ClassNode targetTyped = rightExpression.getNodeMetaData(TARGET_TYPED);
+                if (targetTyped != null) {
+                    resultType = targetTyped;
+                } else {
+                    // handle unchecked assignment: List<Type> list = []
+                    resultType = adjustForTargetType(resultType, lType, rightExpression);
+                }
 
                 ClassNode originType = getOriginalDeclarationType(leftExpression);
                 boolean accepted = checkAssignment(expression, leftExpression, originType, rightExpression, resultType);
                 // a generic call or spread expression typed by its target gives the variable that type
-                ClassNode targetTyped = rightExpression.getNodeMetaData(TARGET_TYPED);
+                targetTyped = rightExpression.getNodeMetaData(TARGET_TYPED);
                 if (targetTyped != null) resultType = targetTyped;
                 // a variable declared with def keeps its initializer for the hint of a failed call
                 if (expression instanceof DeclarationExpression && leftExpression instanceof VariableExpression variable
@@ -1432,7 +1438,14 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                         resultType = originType; // TODO: Find accessible type in hierarchy of resultType?
                     } else if (GenericsUtils.hasUnresolvedGenerics(resultType)) { // GROOVY-9033, GROOVY-10089, et al.
                         Map<GenericsTypeName, GenericsType> enclosing = extractGenericsParameterMapOfThis(typeCheckingContext);
-                        resultType = fullyResolveType(resultType, enclosing != null ? enclosing : Collections.emptyMap());
+                        ClassNode resolved = fullyResolveType(resultType, enclosing != null ? enclosing : Collections.emptyMap());
+                        if (resolved.isUsingGenerics() && containsInferencePlaceholder(resultType)
+                                && rightExpression.getNodeMetaData(TARGET_TYPED) == null
+                                && !checkTypeGenerics(resolved, resultType, rightExpression)) {
+                            resultType = originType;
+                        } else {
+                            resultType = resolved;
+                        }
                     }
                 }
 
@@ -1835,58 +1848,10 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * Infers generic arguments for constructor calls that use the diamond operator.
      */
     protected void inferDiamondType(final ConstructorCallExpression cce, final ClassNode lType) {
-        ClassNode cceType = cce.getType(), inferredType = lType;
-        boolean isAIC = cce.isUsingAnonymousInnerClass();
-        if (isAIC) {
-            ClassNode diamond = GenericsUtils.diamondTargetOfAnonymousClass(cce.getType());
-            if (diamond != null) cceType = diamond;
-        }
-        // check if constructor call expression makes use of the diamond operator
-        if (cceType.getGenericsTypes() != null && cceType.getGenericsTypes().length == 0) {
-            ArgumentListExpression argumentList = InvocationWriter.makeArgumentList(cce.getArguments());
-            ConstructorNode constructor = cce.getNodeMetaData(DIRECT_METHOD_CALL_TARGET);
-            if (isAIC && constructor != null && constructor.getDeclaringClass() != cceType.redirect()) {
-                constructor = matchingConstructor(cceType.redirect(), argumentList.getExpressions().size());
-            }
-            if (!argumentList.getExpressions().isEmpty() && constructor != null) {
-                ClassNode type = GenericsUtils.parameterizeType(cceType, cceType);
-                type = inferReturnTypeGenerics(type, constructor, argumentList);
-                if (lType.getGenericsTypes() != null // GROOVY-10367: nothing to inspect
-                        && (type.toString(false).indexOf('#') > 0 // GROOVY-9983, GROOVY-10291, GROOVY-10368: unresolved generic
-                        // GROOVY-6232, GROOVY-9956: if cce not assignment compatible, process target as additional type witness
-                        || checkCompatibleAssignmentTypes(lType, type, cce) && !GenericsUtils.buildWildcardType(lType).isCompatibleWith(type))) {
-                    // allow covariance of each type parameter, but maintain semantics for nested generics
-
-                    ClassNode pType = GenericsUtils.parameterizeType(lType, type);
-                    GenericsType[] lhs = pType.getGenericsTypes(), rhs = type.getGenericsTypes();
-                    if (lhs == null || rhs == null || lhs.length != rhs.length) throw new GroovyBugError(
-                            "Parameterization failed: " + prettyPrintType(pType) + " ~ " + prettyPrintType(type));
-
-                    if (IntStream.range(0, lhs.length).allMatch(i ->
-                            GenericsUtils.buildWildcardType(getCombinedBoundType(lhs[i])).isCompatibleWith(rhs[i].getType()))) {
-                        type = pType; // lType proved to be a viable type witness
-                    }
-                }
-                inferredType = type;
-            }
-            // GROOVY-10344, GROOVY-10847: "T t = new C<>()" where "T" may extend another type parameter
-            while (inferredType.isGenericsPlaceHolder() && asBoolean(inferredType.getGenericsTypes())) {
-                inferredType = getCombinedBoundType(inferredType.getGenericsTypes()[0]);
-            }
-            adjustGenerics(inferredType, cceType);
-            storeType(cce, isAIC ? cce.getType() : cceType);
-        }
+        TargetTypeResolver.resolveDiamond(this, cce, lType).commit(this);
     }
 
-    private static ConstructorNode matchingConstructor(final ClassNode type, final int argumentCount) {
-        if (type == null || type.isInterface()) return null;
-        for (ConstructorNode ctor : type.getDeclaredConstructors()) {
-            if (ctor.getParameters().length == argumentCount) return ctor;
-        }
-        return null;
-    }
-
-    private void adjustGenerics(final ClassNode source, final ClassNode target) {
+    void adjustGenerics(final ClassNode source, final ClassNode target) {
         GenericsType[] genericsTypes = source.getGenericsTypes();
         if (genericsTypes == null) { // Map foo = new HashMap<>()
             genericsTypes = target.redirect().getGenericsTypes().clone();
@@ -2442,7 +2407,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
     }
 
-    private static final String TARGET_TYPED = "_TARGET_TYPED";
+    static final String TARGET_TYPED = "_TARGET_TYPED";
 
     private static final String DEF_INITIALIZER = "_DEF_INITIALIZER";
 
@@ -2453,323 +2418,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 || isNullConstant(rightExpression) || UNKNOWN_PARAMETER_TYPE.equals(rightExpressionType)) {
             return true;
         }
-        ClassNode right = wrapTypeIfNecessary(rightExpressionType);
-        if (hasIncompatibleGenerics(leftExpressionType, right)) {
-            if (isTypedByTarget(leftExpressionType, right, rightExpression)) {
-                rightExpression.setNodeMetaData(TARGET_TYPED, leftExpressionType); // the expression has the type of its target
-            } else {
-                addStaticTypeError("Incompatible generic argument types. Cannot assign " + prettyPrintType(rightExpressionType) + " to: " + prettyPrintType(leftExpressionType), rightExpression);
-                return false;
-            }
-        } else if (GenericsUtils.hasUnresolvedGenerics(right) && !GenericsUtils.hasUnresolvedGenerics(leftExpressionType)
-                && isTypedByTarget(leftExpressionType, right, rightExpression)) {
-            // a type parameter that the arguments left open takes its type from the target
-            rightExpression.setNodeMetaData(TARGET_TYPED, leftExpressionType);
+        TargetTypeResolver.Resolution resolution = TargetTypeResolver.resolve(this, leftExpressionType, rightExpressionType, rightExpression);
+        if (resolution.isAccepted()) {
+            resolution.commit(this);
+            return true;
         }
-        return true;
-    }
-
-    /**
-     * Whether an expression whose own type does not fit the target is typed by the target:
-     * a call of a generic method or a spread expression, in an assignment or return context.
-     */
-    private boolean isTypedByTarget(final ClassNode targetType, final ClassNode type, final Expression expression) {
-        return isApplicableForTargetType(targetType, expression)
-                || isSpreadApplicableForTargetType(targetType, type, expression);
-    }
-
-    /**
-     * A spread expression such as {@code list*.getClass()} or {@code list*.name} makes a new
-     * list, so in an assignment or return context its element type is taken from the target,
-     * as it is for {@code list.collect { it.getClass() }}. The expression is accepted when the
-     * type of its elements fits the type argument of the target.
-     */
-    private boolean isSpreadApplicableForTargetType(final ClassNode targetType, final ClassNode spreadType, final Expression expression) {
-        boolean spread = expression instanceof MethodCallExpression ? ((MethodCallExpression) expression).isSpreadSafe()
-                : expression instanceof PropertyExpression && ((PropertyExpression) expression).isSpreadSafe();
-        if (!spread || !LIST_TYPE.equals(spreadType)) return false;
-        GenericsType[] elementTypes = spreadType.getGenericsTypes();
-        if (elementTypes == null || elementTypes.length != 1 || elementTypes[0].isWildcard() || elementTypes[0].isPlaceholder()) return false;
-        if (!LIST_TYPE.equals(targetType) && !implementsInterfaceOrIsSubclassOf(LIST_TYPE, targetType)) return false;
-
-        ClassNode declared = LIST_TYPE.redirect();
-        ClassNode viewed = LIST_TYPE.equals(targetType) ? declared : GenericsUtils.parameterizeType(declared, targetType);
-        Map<GenericsTypeName, GenericsType> connections = new HashMap<>();
-        extractGenericsConnections(connections, targetType, viewed);
-        GenericsType expected = connections.get(new GenericsTypeName(declared.getGenericsTypes()[0].getName()));
-        if (expected == null || expected.isWildcard() || expected.isPlaceholder()) return false;
-
-        ClassNode elementType = wrapTypeIfNecessary(elementTypes[0].getType());
-        return typeCheckMethodArgumentWithGenerics(expected.getType(), elementType, false)
-                && isSubtypeWithoutConversion(elementTypes[0].getType(), expected.getType())
-                && !hasIncompatibleGenerics(expected.getType(), elementType);
-    }
-
-    /**
-     * Whether a value of {@code type} is a {@code target} as it is. A value given a type argument
-     * from the target is stored as it is, so it is not converted as an assigned value may be, such
-     * as an {@code int} to a {@code Long} or a {@code GString} to a {@code String}.
-     */
-    private static boolean isSubtypeWithoutConversion(final ClassNode type, final ClassNode target) {
-        if (type.isArray() && target.isArray()) { // Integer[] is a Number[], but not a Long[]; int[] is only an int[]
-            ClassNode typeComponent = type.getComponentType(), targetComponent = target.getComponentType();
-            if (isPrimitiveType(typeComponent) || isPrimitiveType(targetComponent)) return typeComponent.equals(targetComponent);
-            return isSubtypeWithoutConversion(typeComponent, targetComponent);
-        }
-        if (type.isArray() || target.isArray() || target.isGenericsPlaceHolder()) return true; // checked elsewhere
-        return implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(type), wrapTypeIfNecessary(target));
-    }
-
-    /**
-     * A call of a generic method in an assignment or return context takes its type arguments
-     * from the target type as well as from the arguments (JLS 18.5.2), so that
-     * {@code List<Class<?>> list = Collections.singletonList(x.getClass())} is accepted although
-     * the arguments alone give {@code List<Class<? extends String>>}. The call is accepted when
-     * the type parameters that the target determines keep their bounds and every argument fits
-     * its parameter with them.
-     */
-    private boolean isApplicableForTargetType(final ClassNode targetType, final Expression call) {
-        if (!(call instanceof MethodCall) || (call instanceof MethodCallExpression mce && mce.isUsingGenerics())) return false;
-        MethodNode method = call.getNodeMetaData(DIRECT_METHOD_CALL_TARGET);
-        if (method == null) return false;
-        List<Expression> arguments = new ArrayList<>(InvocationWriter.makeArgumentList(((MethodCall) call).getArguments()).getExpressions());
-        Map<GenericsTypeName, GenericsType> receiverContext = Collections.emptyMap();
-        boolean rawReceiver = false;
-        if (method instanceof ExtensionMethodNode emn) {
-            if (!(call instanceof MethodCallExpression mce)) return false;
-            method = emn.getExtensionMethodNode();
-            arguments.add(0, mce.getObjectExpression());
-        } else if (call instanceof MethodCallExpression mce && !method.isStatic()) {
-            Expression objectExpression = mce.getObjectExpression();
-            ClassNode receiverType = objectExpression.getNodeMetaData(StaticCompilationMetadataKeys.PROPERTY_OWNER);
-            if (receiverType == null) receiverType = getType(objectExpression);
-            if (receiverType != null && implementsInterfaceOrIsSubclassOf(receiverType, method.getDeclaringClass())) {
-                if (isRawType(receiverType)) {
-                    rawReceiver = true;
-                } else if (receiverType.getGenericsTypes() != null) {
-                    receiverContext = extractPlaceHoldersVisibleToDeclaration(receiverType, method, null);
-                }
-            }
-        }
-        GenericsType[] typeParameters = method.getGenericsTypes();
-        ClassNode returnType = method.getReturnType();
-        if (typeParameters == null || typeParameters.length == 0 || !GenericsUtils.hasUnresolvedGenerics(returnType)) return false;
-        Set<String> names = new HashSet<>();
-        for (GenericsType tp : typeParameters) names.add(tp.getName());
-        if (!receiverContext.isEmpty()) {
-            for (String name : names) receiverContext.remove(new GenericsTypeName(name));
-            returnType = applyGenericsContext(receiverContext, returnType);
-            typeParameters = applyGenericsContext(receiverContext, typeParameters);
-        }
-        // only the type parameters of the method may take their type from the target
-        if (!mentionsAnyTypeVariable(returnType, names)) return false;
-        if (rawReceiver && anyTypeVariable(returnType, name -> !names.contains(name))) return false;
-
-        ClassNode viewed = returnType;
-        if (!returnType.isGenericsPlaceHolder() && !returnType.equals(targetType)) {
-            if (returnType.isArray() && targetType.isArray()) {
-                // extractGenericsConnections unwraps matching array dimensions directly
-            } else if (!implementsInterfaceOrIsSubclassOf(returnType, targetType)) {
-                return false;
-            } else {
-                viewed = GenericsUtils.parameterizeType(returnType, targetType);
-            }
-        }
-        Map<GenericsTypeName, GenericsType> connections = new HashMap<>();
-        extractGenericsConnections(connections, targetType, viewed);
-        connections.keySet().removeIf(name -> !names.contains(name.getName()));
-        for (Map.Entry<GenericsTypeName, GenericsType> entry : connections.entrySet()) {
-            GenericsType value = entry.getValue();
-            if (value.isWildcard()) { // take "? extends B" or "? super B" as B
-                ClassNode bound = value.getLowerBound() != null ? value.getLowerBound()
-                        : value.getUpperBounds() != null ? value.getUpperBounds()[0] : OBJECT_TYPE;
-                entry.setValue(bound.asGenericsType());
-            }
-        }
-        if (connections.isEmpty()) return false;
-
-        Set<String> openTypeParameters = new HashSet<>(names);
-        for (GenericsTypeName resolved : connections.keySet()) {
-            openTypeParameters.remove(resolved.getName());
-        }
-
-        if (!typeArgumentsKeepBounds(typeParameters, connections, false)) return false; // the target must keep each type parameter within its bounds
-        // a wildcard taken as its bound must still fit the target where the type parameter is
-        // nested in an invariant type argument, as T is in List<List<T>>
-        ClassNode instantiated = applyGenericsContext(connections, viewed);
-        if (!mentionsAnyTypeVariable(viewed, openTypeParameters) && hasIncompatibleGenerics(targetType, instantiated)) return false;
-
-        Parameter[] parameters = method.getParameters();
-        int n = arguments.size();
-        // a method with no parameters, such as Map.Entry.comparingByKey(), takes its type arguments from the target alone
-        if (n != parameters.length && !isVargs(parameters)) return false;
-        // the functional interface types that the target gives the method references of the call
-        Map<MethodReferenceExpression, ClassNode> retargeted = new HashMap<>();
-        for (int i = 0; i < n; i += 1) {
-            Expression argument = arguments.get(i);
-            ClassNode rawParameterType = parameters[Math.min(i, parameters.length - 1)].getOriginType();
-            if (!receiverContext.isEmpty()) {
-                rawParameterType = applyGenericsContext(receiverContext, rawParameterType);
-            }
-            if (!GenericsUtils.hasUnresolvedGenerics(rawParameterType)) continue;
-            boolean lastArg = i >= parameters.length - 1;
-            if (lastArg && rawParameterType.isArray() && (n != parameters.length || !getType(argument).isArray())) {
-                rawParameterType = rawParameterType.getComponentType();
-            }
-            boolean parameterHasOpenTypeVar = mentionsAnyTypeVariable(rawParameterType, openTypeParameters);
-            ClassNode parameterType = applyGenericsContext(connections, rawParameterType);
-            if (isNullConstant(argument)) continue;
-            if (argument instanceof ClosureExpression || argument instanceof LambdaExpression || argument instanceof MethodPointerExpression) {
-                // a closure or lambda must return what the parameterized target expects
-                ClassNode expected = null;
-                boolean expectedHasOpenTypeVar = false;
-                ClassNode[] samParameterTypes = null;
-                List<FunctorSignature> fitting = null;
-                if (CLOSURE_TYPE.equals(parameterType)) {
-                    GenericsType[] rawGts = rawParameterType.getGenericsTypes();
-                    if (rawGts != null && rawGts.length == 1) {
-                        ClassNode rawExpected = rawGts[0].isPlaceholder() ? rawGts[0].getType() : getCombinedBoundType(rawGts[0]);
-                        expectedHasOpenTypeVar = mentionsAnyTypeVariable(rawExpected, openTypeParameters);
-                    }
-                    GenericsType[] gts = parameterType.getGenericsTypes();
-                    if (gts != null && gts.length == 1) {
-                        expected = gts[0].isPlaceholder() ? gts[0].getType() : getCombinedBoundType(gts[0]);
-                    }
-                } else if (isSAMType(parameterType)) {
-                    expectedHasOpenTypeVar = isSAMType(rawParameterType)
-                            ? mentionsAnyTypeVariable(GenericsUtils.parameterizeSAM(rawParameterType).getV2(), openTypeParameters)
-                            : parameterHasOpenTypeVar;
-                    Tuple2<ClassNode[], ClassNode> sam = GenericsUtils.parameterizeSAM(parameterType);
-                    expected = sam.getV2();
-                    samParameterTypes = sam.getV1();
-                    // the target gives the parameters of the SAM, so a closure, lambda or
-                    // method reference must accept them
-                    if (argument instanceof ClosureExpression closure && !acceptsParameters(closure, samParameterTypes)) return false;
-                    if (argument instanceof MethodPointerExpression pointer) {
-                        fitting = fittingSignatures(pointer, samParameterTypes);
-                        if (fitting != null && fitting.isEmpty()) return false;
-                        if (pointer instanceof MethodReferenceExpression reference && parameterType.isInterface()
-                                && !parameterHasOpenTypeVar) {
-                            retargeted.put(reference, parameterType);
-                        }
-                    }
-                }
-                if (expected == null || expectedHasOpenTypeVar || isPrimitiveVoid(expected)) continue;
-                ClassNode inferred = argument instanceof MethodPointerExpression ? getMethodPointerReturnType(argument) : getInferredReturnType(argument);
-                // a method pointer to a method that returns its type parameter has no type of its own for what
-                // it returns; the methods that fit give it
-                boolean declared = inferred == null && fitting != null && !fitting.isEmpty()
-                        && fitting.stream().allMatch(f -> f.returnType() != null);
-                if (inferred == null && !declared) return false; // what the argument returns is not known
-                // the reference was typed before the target gave the SAM's parameters, so the type
-                // that each method that fits returns is taken from them; each must fit the target
-                List<FunctorSignature> functors = declared ? fitting : fitting != null && fitting.size() > 1
-                        && fitting.stream().anyMatch(f -> f.returnType() != null && GenericsUtils.hasUnresolvedGenerics(f.returnType()))
-                        ? fitting : fitting != null && fitting.size() == 1 ? fitting : Collections.singletonList(null);
-                for (FunctorSignature functor : functors) {
-                    ClassNode actual = declared ? functor.returnType() : inferred;
-                    if (functor != null) {
-                        // a type parameter of the referenced method takes its type from the SAM's parameters
-                        Map<GenericsTypeName, GenericsType> spec = new HashMap<>();
-                        for (int j = 0; j < samParameterTypes.length; j += 1) {
-                            if (samParameterTypes[j] != null) extractGenericsConnections(spec, samParameterTypes[j], functor.parameterTypeFor(j, samParameterTypes));
-                        }
-                        if (functor.returnType() != null && GenericsUtils.hasUnresolvedGenerics(functor.returnType())) {
-                            ClassNode returned = applyGenericsContext(spec, functor.returnType());
-                            if (!GenericsUtils.hasUnresolvedGenerics(returned)) actual = returned;
-                        }
-                        if (GenericsUtils.hasUnresolvedGenerics(actual)) actual = applyGenericsContext(spec, actual);
-                    }
-                    if (functor != null && functor.typeParameters() != null && GenericsUtils.hasUnresolvedGenerics(actual)) {
-                        // a type parameter that the SAM's parameters leave open takes its type from what the SAM returns
-                        Map<GenericsTypeName, GenericsType> returned = typeArgumentsFromTarget(functor.typeParameters(), actual, expected);
-                        if (!typeArgumentsKeepBounds(functor.typeParameters(), returned, false)) return false;
-                        actual = applyGenericsContext(returned, actual);
-                    }
-                    if (argument instanceof MethodPointerExpression && GenericsUtils.hasUnresolvedGenerics(actual)) continue; // its parameters were checked
-                    actual = wrapTypeIfNecessary(actual);
-                    if (!typeCheckMethodArgumentWithGenerics(expected, actual, false)
-                            || !isSubtypeWithoutConversion(actual, expected)
-                            || hasIncompatibleGenerics(wrapTypeIfNecessary(expected), actual)) return false;
-                }
-                continue;
-            }
-            ClassNode argumentType = wrapTypeIfNecessary(getType(argument));
-            if (parameterHasOpenTypeVar) {
-                // a type parameter that the target does not determine was inferred from the arguments
-                if (!isAssignableTo(argumentType, parameterType)) return false;
-            } else if (!typeCheckMethodArgumentWithGenerics(parameterType, argumentType, lastArg)
-                    || !isSubtypeWithoutConversion(argumentType, parameterType)
-                    || hasIncompatibleGenerics(wrapTypeIfNecessary(parameterType), argumentType)) {
-                // a nested generic call or spread expression is typed by the parameter in turn
-                if (!isTypedByTarget(parameterType, argumentType, argument)) return false;
-            }
-        }
-        // a method reference was visited before the target gave its functional interface type;
-        // the method it calls is selected, and adapted if variadic, by the parameter types of
-        // that type, as for a method reference that is assigned to it directly
-        retargeted.forEach((reference, functionalType) -> {
-            reference.putNodeMetaData(PARAMETER_TYPE, functionalType);
-            reference.putNodeMetaData(CLOSURE_ARGUMENTS, GenericsUtils.parameterizeSAM(functionalType).getV1());
-        });
-        return true;
-    }
-
-    /**
-     * The type arguments that {@code targetType} gives the type parameters named in {@code type},
-     * a wildcard taken as its bound. Empty if {@code type} is not a {@code targetType}.
-     */
-    private static Map<GenericsTypeName, GenericsType> typeArgumentsFromTarget(final GenericsType[] typeParameters, final ClassNode type, final ClassNode targetType) {
-        Map<GenericsTypeName, GenericsType> connections = new HashMap<>();
-        ClassNode viewed = type;
-        if (!type.isGenericsPlaceHolder() && !type.equals(targetType)) {
-            if (!implementsInterfaceOrIsSubclassOf(type, targetType)) return connections;
-            viewed = GenericsUtils.parameterizeType(type, targetType);
-        }
-        extractGenericsConnections(connections, targetType, viewed);
-        Set<String> names = new HashSet<>();
-        for (GenericsType tp : typeParameters) names.add(tp.getName());
-        connections.keySet().removeIf(name -> !names.contains(name.getName()));
-        connections.values().removeIf(GenericsType::isPlaceholder);
-        for (Map.Entry<GenericsTypeName, GenericsType> entry : connections.entrySet()) {
-            GenericsType value = entry.getValue();
-            if (value.isWildcard()) {
-                ClassNode bound = value.getLowerBound() != null ? value.getLowerBound()
-                        : value.getUpperBounds() != null ? value.getUpperBounds()[0] : OBJECT_TYPE;
-                entry.setValue(bound.asGenericsType());
-            }
-        }
-        return connections;
-    }
-
-    /**
-     * Whether each explicitly typed parameter of a closure or lambda accepts the type that the
-     * SAM passes to it. A parameter whose type the target does not determine is not checked.
-     */
-    private static boolean acceptsParameters(final ClosureExpression closure, final ClassNode[] samParameterTypes) {
-        Parameter[] parameters = closure.getParameters();
-        if (parameters == null || parameters.length != samParameterTypes.length) return true;
-        for (int i = 0; i < parameters.length; i += 1) {
-            ClassNode samParameterType = samParameterTypes[i];
-            if (parameters[i].isDynamicTyped() || samParameterType == null || GenericsUtils.hasUnresolvedGenerics(samParameterType)) continue;
-            if (!isAssignableTo(wrapTypeIfNecessary(samParameterType), wrapTypeIfNecessary(parameters[i].getOriginType()))) return false;
-        }
-        return true;
-    }
-
-    /**
-     * The type that a method pointer or method reference returns, from its type {@code Closure<R>}.
-     */
-    private ClassNode getMethodPointerReturnType(final Expression pointer) {
-        ClassNode type = getType(pointer);
-        if (!CLOSURE_TYPE.equals(type)) return null;
-        GenericsType[] gts = type.getGenericsTypes();
-        if (gts == null || gts.length != 1 || gts[0].isWildcard() || gts[0].isPlaceholder()) return null;
-        return gts[0].getType();
-    }
-
-    private static boolean isRawType(final ClassNode type) {
-        return type.getGenericsTypes() == null && type.redirect().getGenericsTypes() != null && !type.isGenericsPlaceHolder();
+        addStaticTypeError("Incompatible generic argument types. Cannot assign " + prettyPrintType(rightExpressionType) + " to: " + prettyPrintType(leftExpressionType), rightExpression);
+        return false;
     }
 
     /**
@@ -4318,31 +3973,27 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
             ClassNode inferredReturnType = getInferredReturnType(enclosingClosure.getClosureExpression());
             // GROOVY-9995: return ctor call with diamond operator
-            if (expression instanceof ConstructorCallExpression) {
-                inferDiamondType((ConstructorCallExpression) expression, inferredReturnType != null ? inferredReturnType : /*GROOVY-10080:*/dynamicType());
+            if (expression instanceof ConstructorCallExpression cce) {
+                ClassNode diamondTarget = inferredReturnType != null ? inferredReturnType : /*GROOVY-10080:*/dynamicType();
+                inferDiamondType(cce, diamondTarget);
+                type = getType(expression);
             }
             if (inferredReturnType != null
-                    && isRigidEnclosingTypeVariable(inferredReturnType)
+                    && (isRigidEnclosingTypeVariable(inferredReturnType)
+                        || (inferredReturnType.isUsingGenerics() && !GenericsUtils.hasUnresolvedGenerics(inferredReturnType)))
                     && !statement.isReturningNullOrVoid()
                     && !isPrimitiveVoid(type)) {
-                ClassNode wrappedType = wrapTypeIfNecessary(type);
-                if (implementsInterfaceOrIsSubclassOf(wrappedType, wrapTypeIfNecessary(inferredReturnType))) {
-                    if (hasIncompatibleGenerics(inferredReturnType, wrappedType)
-                            && !isTypedByTarget(inferredReturnType, wrappedType, expression)
-                            && !extension.handleIncompatibleReturnType(statement, type)) {
+                type = getLiteralResultType(inferredReturnType, type, expression);
+                if (implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(type), wrapTypeIfNecessary(inferredReturnType))) {
+                    TargetTypeResolver.Resolution resolution = TargetTypeResolver.resolve(this, inferredReturnType, type, expression);
+                    if (resolution.isAccepted()) {
+                        resolution.commit(this);
+                    } else if (!extension.handleIncompatibleReturnType(statement, type)) {
                         String which = (enclosingClosure.getClosureExpression() instanceof LambdaExpression ? "lambda" : "closure");
                         addStaticTypeError("Cannot return value of type " + prettyPrintValueType(type, expression) + " for " + which + " expecting " + prettyPrintType(inferredReturnType), expression);
                     }
                     return inferredReturnType;
                 }
-            }
-            if (inferredReturnType != null
-                    && inferredReturnType.equals(type)
-                    && inferredReturnType.isUsingGenerics()
-                    && !GenericsUtils.hasUnresolvedGenerics(inferredReturnType)
-                    && hasIncompatibleGenerics(inferredReturnType, wrapTypeIfNecessary(type))
-                    && isTypedByTarget(inferredReturnType, wrapTypeIfNecessary(type), expression)) {
-                type = inferredReturnType; // a generic call or spread expression typed by the declared return type
             }
             if (inferredReturnType != null
                     && !inferredReturnType.equals(type)
@@ -4399,7 +4050,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * @return {@code false} if the types are incompatible, which the caller reports; a literal,
      *         generics or precision error is reported here and still returns {@code true}
      */
-    private boolean checkReturnValue(final ClassNode target, final ClassNode type, final Expression value, final ReturnStatement statement) {
+    boolean checkReturnValue(final ClassNode target, final ClassNode type, final Expression value, final ReturnStatement statement) {
         boolean literal = statement != null && !target.isArray() && !isPrimitiveType(target) // arrays: see addPrecisionErrors
                 && (value instanceof ListExpression || value instanceof MapExpression);
         if (!checkCompatibleAssignmentTypes(target, type, value, literal)) {
@@ -4413,8 +4064,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else if (implementsInterfaceOrIsSubclassOf(type, target)
                 || (target.isGenericsPlaceHolder() && implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(type), target))) {
             if (statement != null) {
+                ClassNode valueType = type;
+                if (value instanceof ConstructorCallExpression cce) {
+                    inferDiamondType(cce, target);
+                    valueType = getType(cce);
+                }
                 BinaryExpression dummy = assignX(varX("{target}", target), value, statement);
-                ClassNode resultType = getResultType(target, ASSIGN, type, dummy); // GROOVY-10295
+                ClassNode resultType = getResultType(target, ASSIGN, valueType, dummy); // GROOVY-10295
                 checkTypeGenerics(target, resultType, value);
             }
         } else if (type.isDerivedFrom(CLOSURE_TYPE) && isSAMType(target) // GROOVY-12599: Closure<R> value for SAM type
@@ -4433,11 +4089,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * this for the type of their return statements; method pointers and method references use it for
      * the return type of the referenced method when the functional interface returns a reference type.
      */
-    private static boolean isCovariantReturn(final ClassNode target, final ClassNode type) {
+    static boolean isCovariantReturn(final ClassNode target, final ClassNode type) {
         return GenericsUtils.buildWildcardType(wrapTypeIfNecessary(target)).isCompatibleWith(wrapTypeIfNecessary(type));
     }
 
-    private boolean isRigidEnclosingTypeVariable(final ClassNode type) {
+    boolean isRigidEnclosingTypeVariable(final ClassNode type) {
         if (!type.isGenericsPlaceHolder() || containsInferencePlaceholder(type)) {
             return false;
         }
@@ -4452,18 +4108,6 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
         GenericsType declared = inScope.get(new GenericsTypeName(type.getUnresolvedName()));
         return declared != null && typeDecl == declared.getGenericDeclaration();
-    }
-
-    private boolean isInScopeTypeVariable(final ClassNode type) {
-        if (!type.isGenericsPlaceHolder() || containsInferencePlaceholder(type)) {
-            return false;
-        }
-        Map<GenericsTypeName, GenericsType> inScope = extractGenericsParameterMapOfThis(typeCheckingContext);
-        if (inScope == null) {
-            return false;
-        }
-        GenericsType declared = inScope.get(new GenericsTypeName(type.getUnresolvedName()));
-        return declared != null && !GenericsType.areDistinctTypeVariables(type, declared.getType());
     }
 
     /**
@@ -4527,9 +4171,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                             Map<GenericsTypeName, GenericsType> resolvedContext = context;
                             parameters = Arrays.stream(parameters).map(p -> new Parameter(applyGenericsContext(resolvedContext, p.getType()), p.getName())).toArray(Parameter[]::new);
                         }
-                        resolvePlaceholdersFromImplicitTypeHints(argumentTypes, argumentList, parameters,
-                                hasExplicitCtorArgs ? null : ctor, false, true);
-                        typeCheckMethodsWithGenericsOrFail(receiver, argumentTypes, ctor, call);
+                        List<TargetTypeResolver.Resolution> deferredCommits = resolvePlaceholdersFromImplicitTypeHints(argumentTypes, argumentList, parameters,
+                                hasExplicitCtorArgs ? null : ctor, false);
+                        if (typeCheckMethodsWithGenericsOrFail(receiver, argumentTypes, ctor, call)) {
+                            deferredCommits.forEach(r -> r.commit(this));
+                        }
                         checkForbiddenSpreadArgument(argumentList, parameters);
                     } else {
                         checkForbiddenSpreadArgument(argumentList);
@@ -4537,6 +4183,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
                 if (ctor != null) {
                     storeTargetMethod(call, ctor);
+                    if (call.isUsingAnonymousInnerClass() && ctor instanceof ConstructorNode anonCtor) {
+                        refineAnonymousConstructorParameters(call.getType(), anonCtor, argumentTypes);
+                    }
                     if (call.isUsingGenerics()) {
                         GenericsType[] typeParameters = ctor.getGenericsTypes();
                         if (typeParameters != null && typeParameters.length != call.getGenericsTypes().length) {
@@ -4553,7 +4202,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 if (diamondTarget != null && diamondTarget.getGenericsTypes() != null && diamondTarget.getGenericsTypes().length == 0) {
                     BinaryExpression enclosingBinaryExpression = typeCheckingContext.getEnclosingBinaryExpression();
                     ClassNode lType = null;
-                    if (enclosingBinaryExpression != null && isAssignment(enclosingBinaryExpression.getOperation().getType())) {
+                    if (enclosingBinaryExpression != null
+                            && isAssignment(enclosingBinaryExpression.getOperation().getType())
+                            && isTypeSource(call, enclosingBinaryExpression.getRightExpression())) {
                         lType = getType(enclosingBinaryExpression.getLeftExpression());
                     }
                     if (lType != null) { // assignment target type is the primary JLS 15.9.3 witness
@@ -4631,7 +4282,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             }
             IntPredicate arity = null;
             if (type != null && exp instanceof MethodPointerExpression) {
-                arity = functorArity((MethodPointerExpression) exp);
+                arity = FunctorSignatureResolver.functorArity(this, (MethodPointerExpression) exp);
             } else if (type != null && exp instanceof ClosureExpression) {
                 arity = functorArity((ClosureExpression) exp);
             }
@@ -4659,168 +4310,6 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
         int least = min;
         return n -> n >= least && n <= max;
-    }
-
-    /**
-     * Returns the numbers of arguments a method reference or pointer can be called with,
-     * as the methods of its name allow: their own parameters for a static method or a
-     * bound receiver, one more (the receiver) for {@code Type::instanceMethod}; or
-     * {@code null} if no method is known.
-     */
-    private IntPredicate functorArity(final MethodPointerExpression pointer) {
-        List<FunctorSignature> signatures = functorSignatures(pointer);
-        if (signatures == null) return null;
-
-        BitSet counts = new BitSet();
-        int varargsFrom = Integer.MAX_VALUE;
-        for (FunctorSignature signature : signatures) {
-            int count = signature.parameterTypes().length;
-            counts.set(count);
-            if (signature.varargs()) {
-                varargsFrom = Math.min(varargsFrom, count - 1);
-            }
-        }
-        int fromVarargs = varargsFrom;
-        return n -> n >= fromVarargs || counts.get(n);
-    }
-
-    /**
-     * Returns the parameter types of each method or constructor a method reference or pointer
-     * can call: their own parameters for a static method, a constructor or a bound receiver,
-     * preceded by the receiver for {@code Type::instanceMethod}; or {@code null} if no method
-     * is known.
-     */
-    private List<FunctorSignature> functorSignatures(final MethodPointerExpression pointer) {
-        if (!(pointer.getMethodName() instanceof ConstantExpression)) return null;
-        String name = pointer.getMethodName().getText();
-        Expression receiver = pointer.getExpression();
-        boolean typeReceiver = receiver instanceof ClassExpression;
-        ClassNode receiverType = typeReceiver ? receiver.getType() : getType(receiver);
-        if (receiverType == null) return null;
-        receiverType = wrapTypeIfNecessary(receiverType);
-
-        List<MethodNode> methods = new ArrayList<>();
-        if ("new".equals(name)) {
-            if (receiverType.isArray()) return Collections.singletonList(new FunctorSignature(new ClassNode[]{int_TYPE}, false, null, null));
-            methods.addAll(receiverType.getDeclaredConstructors());
-            typeReceiver = false;
-        } else {
-            methods.addAll(findMethodsWithGenerated(receiverType, name));
-            methods.addAll(findDGMMethodsForClassNode(getSourceUnit().getClassLoader(), receiverType, name));
-        }
-        if (methods.isEmpty()) return null;
-
-        // the receiver of Type::instanceMethod with the type parameters of its class, so that
-        // they take their type arguments from the functional interface
-        ClassNode declaredReceiverType = receiverType;
-        if (receiverType.getGenericsTypes() == null && receiverType.redirect().getGenericsTypes() != null) {
-            declaredReceiverType = receiverType.getPlainNodeReference();
-            declaredReceiverType.setGenericsTypes(receiverType.redirect().getGenericsTypes());
-        }
-
-        List<FunctorSignature> signatures = new ArrayList<>(methods.size());
-        for (MethodNode method : methods) {
-            ClassNode[] parameterTypes;
-            boolean varargs;
-            if (typeReceiver && method instanceof ExtensionMethodNode extension && !extension.isStaticExtension()) {
-                method = extension.getExtensionMethodNode(); // its first parameter is the receiver
-                parameterTypes = extractTypesFromParameters(method.getParameters());
-                varargs = parameterTypes.length > 1 && parameterTypes[parameterTypes.length - 1].isArray();
-            } else {
-                parameterTypes = extractTypesFromParameters(method.getParameters());
-                varargs = parameterTypes.length > 0 && parameterTypes[parameterTypes.length - 1].isArray();
-                if (typeReceiver && !method.isStatic()) {
-                    ClassNode[] withReceiver = new ClassNode[parameterTypes.length + 1];
-                    withReceiver[0] = declaredReceiverType;
-                    System.arraycopy(parameterTypes, 0, withReceiver, 1, parameterTypes.length);
-                    parameterTypes = withReceiver;
-                }
-            }
-            signatures.add(new FunctorSignature(parameterTypes, varargs, method.getGenericsTypes(),
-                    method instanceof ConstructorNode ? null : method.getReturnType()));
-        }
-        return signatures;
-    }
-
-    /**
-     * The parameter types a method reference or pointer can be called with, whether the
-     * last is a varargs parameter, and the type parameters and declared return type of the
-     * method, if any.
-     */
-    @SuppressWarnings("java:S6218") // internal data carrier; equals/hashCode/toString are never used
-    private record FunctorSignature(ClassNode[] parameterTypes, boolean varargs, GenericsType[] typeParameters, ClassNode returnType) {
-        /**
-         * The type of the parameter that takes argument {@code i} of {@code argumentTypes}:
-         * the component type of a varargs parameter, unless one array is given for it.
-         */
-        ClassNode parameterTypeFor(final int i, final ClassNode[] argumentTypes) {
-            int count = parameterTypes.length;
-            ClassNode parameterType = parameterTypes[Math.min(i, count - 1)];
-            if (varargs && i >= count - 1 && !(argumentTypes.length == count
-                    && argumentTypes[i] != null && argumentTypes[i].isArray())) {
-                parameterType = parameterType.getComponentType();
-            }
-            return parameterType;
-        }
-    }
-
-    /**
-     * Returns the methods a method reference or pointer names that can be called with the
-     * parameter types of a SAM: they take that many arguments, and each SAM parameter type is
-     * assignable to the method's parameter, or to the component type of its varargs parameter.
-     * A SAM parameter type that is not resolved is not checked, and a parameter type of the
-     * method that is not resolved is checked by its class only, but a type
-     * parameter of the method that the SAM parameter types determine must be within its
-     * bounds. Returns {@code null} if the functor's methods are not known.
-     */
-    private List<FunctorSignature> fittingSignatures(final MethodPointerExpression pointer, final ClassNode[] samParameterTypes) {
-        List<FunctorSignature> signatures = functorSignatures(pointer);
-        if (signatures == null) return null;
-        int n = samParameterTypes.length;
-        List<FunctorSignature> fitting = new ArrayList<>();
-        for (FunctorSignature functor : signatures) {
-            int count = functor.parameterTypes().length;
-            if (n != count && !(functor.varargs() && n >= count - 1)) continue;
-            // the type arguments of the receiver of Type::instanceMethod, from the first SAM parameter
-            Map<GenericsTypeName, GenericsType> receiverSpec = new HashMap<>();
-            if (n > 0 && count > 0 && samParameterTypes[0] != null && !GenericsUtils.hasUnresolvedGenerics(samParameterTypes[0])
-                    && !functor.parameterTypes()[0].isGenericsPlaceHolder() && !functor.parameterTypes()[0].isArray()
-                    && GenericsUtils.hasUnresolvedGenerics(functor.parameterTypes()[0])) {
-                extractGenericsConnections(receiverSpec, wrapTypeIfNecessary(samParameterTypes[0]), functor.parameterTypes()[0]);
-                receiverSpec.values().removeIf(value -> value.isWildcard() || value.isPlaceholder());
-                if (functor.typeParameters() != null) { // a type parameter of the method takes its type from every parameter
-                    for (GenericsType tp : functor.typeParameters()) receiverSpec.remove(new GenericsTypeName(tp.getName()));
-                }
-            }
-            boolean fits = true;
-            for (int i = 0; i < n && fits; i += 1) {
-                ClassNode samParameterType = samParameterTypes[i];
-                ClassNode parameterType = functor.parameterTypeFor(i, samParameterTypes);
-                if (i > 0 && !receiverSpec.isEmpty()) parameterType = applyGenericsContext(receiverSpec, parameterType);
-                if (samParameterType == null || GenericsUtils.hasUnresolvedGenerics(samParameterType)) continue;
-                if (GenericsUtils.hasUnresolvedGenerics(parameterType)) {
-                    // a parameterized type such as List<T> is checked by its class
-                    if (parameterType.isGenericsPlaceHolder() || parameterType.isArray()) continue;
-                    parameterType = parameterType.getPlainNodeReference();
-                }
-                fits = isAssignableTo(wrapTypeIfNecessary(samParameterType), wrapTypeIfNecessary(parameterType));
-            }
-            if (fits && functor.typeParameters() != null) {
-                Map<GenericsTypeName, GenericsType> spec = new HashMap<>();
-                for (int i = 0; i < n; i += 1) {
-                    ClassNode samParameterType = samParameterTypes[i];
-                    ClassNode parameterType = functor.parameterTypeFor(i, samParameterTypes);
-                    if (samParameterType != null && !GenericsUtils.hasUnresolvedGenerics(samParameterType)
-                            && GenericsUtils.hasUnresolvedGenerics(parameterType)) {
-                        extractGenericsConnections(spec, wrapTypeIfNecessary(samParameterType), parameterType);
-                    }
-                }
-                spec.values().removeIf(value -> value.isWildcard() || value.isPlaceholder());
-                fits = typeArgumentsKeepBounds(functor.typeParameters(), spec, false);
-            }
-            if (fits) fitting.add(functor);
-        }
-        return fitting;
     }
 
     private Map<VariableExpression, ClassNode> scanVars(final ClosureExpression expr) {
@@ -4945,7 +4434,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 candidates.addAll(findDGMMethodsForClassNode(getSourceUnit().getClassLoader(), receiverType, nameText));
 
                 if (candidates.size() > 1) {
+                    List<MethodNode> unfiltered = candidates;
                     candidates = filterMethodCandidates(candidates, expression.getExpression(), expression.getNodeMetaData(CLOSURE_ARGUMENTS));
+                    if (candidates.isEmpty() && expression instanceof MethodReferenceExpression reference) {
+                        candidates = FunctorSignatureResolver.retryMethodReferenceCandidatesWithCallTarget(this, reference, unfiltered);
+                    }
                 }
                 if (!candidates.isEmpty()) {
                     break;
@@ -4961,32 +4454,37 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
             if (!candidates.isEmpty()) {
                 ClassNode[] arguments = expression.getNodeMetaData(CLOSURE_ARGUMENTS);
-                if (asBoolean(arguments) && missesGenericsTypes(receiverType) // GROOVY-10984
-                                         && expression.getExpression() instanceof ClassExpression) {
-                    receiverType = GenericsUtils.parameterizeType(arguments[0], receiverType); // GROOVY-11241
-                }
-
-                ClassNode ownerType = receiverType;
                 ClassNode targetSAM = expression.getNodeMetaData(PARAMETER_TYPE);
                 // a method pointer is not given the SAM parameter types, so its methods stay
                 // selected at run time; they are used only to resolve a returned type parameter
                 ClassNode[] samArguments = arguments != null || expression instanceof MethodReferenceExpression
                         || !isSAMType(targetSAM) ? arguments : GenericsUtils.parameterizeSAM(targetSAM).getV1();
+                boolean classReceiver = expression.getExpression() instanceof ClassExpression;
+                if (asBoolean(samArguments) && missesGenericsTypes(receiverType) && classReceiver // GROOVY-10984
+                        && implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(samArguments[0]), receiverType)) {
+                    receiverType = GenericsUtils.parameterizeType(samArguments[0], receiverType); // GROOVY-11241
+                }
+
+                ClassNode ownerType = receiverType;
+                boolean openClassReceiver = classReceiver && missesGenericsTypes(ownerType)
+                        && (!asBoolean(samArguments) || !implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(samArguments[0]), ownerType));
                 // GROOVY-12716: only the methods that these parameter types can select are returned from
-                List<MethodNode> selectable = samArguments != arguments ? findSelectableMethods(expression, ownerType, candidates, samArguments) : candidates;
+                List<MethodNode> selectable = samArguments != arguments
+                        ? FunctorSignatureResolver.findSelectableMethods(ownerType, candidates, samArguments)
+                        : candidates;
                 List<ClassNode> returnTypes = candidates.stream()
                         .peek(candidate -> checkOrMarkPrivateAccess(expression, candidate)) // GROOVY-11365
                         .filter(selectable::contains)
                         .map (candidate -> {
                             ClassNode returnType = candidate.getReturnType();
-                            if (!isStaticInContext(candidate) // GROOVY-11683
+                            if (!isStaticInContext(candidate) && !openClassReceiver // GROOVY-11683, GROOVY-12780
                                     && GenericsUtils.hasUnresolvedGenerics(returnType)) {
                                 Map<GenericsTypeName, GenericsType> spec = new HashMap<>(); // GROOVY-11364
                                 extractGenericsConnections(spec, ownerType, candidate.getDeclaringClass());
                                 returnType = applyGenericsContext(spec, returnType);
                             }
                             if (returnType.isGenericsPlaceHolder() && asBoolean(samArguments)) { // GROOVY-12623
-                                returnType = resolveMethodReferenceReturnType(expression, candidate, returnType, samArguments);
+                                returnType = FunctorSignatureResolver.resolveMethodReferenceReturnType(expression, candidate, returnType, samArguments);
                             }
                             return returnType;
                         })
@@ -4994,15 +4492,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 ClassNode returnType = returnTypes.stream().reduce(WideningCategories::lowestUpperBound).get();
                 storeType(expression, wrapClosureType(returnType));
                 // GROOVY-10858: check method return type
-                if (isSAMType(targetSAM)) {
-                    ClassNode samReturnType = GenericsUtils.parameterizeSAM(targetSAM).getV2();
-                    // GROOVY-12607: a reference type takes the value unconverted, from any overload that returns a compatible type;
-                    // not its type arguments, which for an argument of a generic method may be bounds standing in for type parameters
-                    if (isPrimitiveType(samReturnType) ? !isPrimitiveVoid(samReturnType) && !returnType.isGenericsPlaceHolder() && !checkReturnValue(samReturnType, returnType, expression, null)
-                            : returnTypes.stream().noneMatch(type -> type.isGenericsPlaceHolder() || isCovariantReturn(samReturnType.getPlainNodeReference(), type))) { // TODO: ext.handleIncompatibleReturnType
-                        addStaticTypeError("Invalid return type: " + prettyPrintType(returnType) + " is not convertible to " + prettyPrintType(samReturnType), expression);
-                    }
-                }
+                FunctorSignatureResolver.checkMethodPointerReturnType(this, expression, targetSAM, returnTypes, returnType);
                 expression.putNodeMetaData(MethodNode.class, candidates);
 
                 if (asBoolean(arguments)) {
@@ -5021,70 +4511,6 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 addStaticTypeError("Cannot find matching method " + prettyPrintTypeName(type) + "#" + nameText + ". Please check if the declared type is correct and if the method exists.", nameExpr);
             }
         }
-    }
-
-    /**
-     * Finds the methods that a method pointer can call for values of the parameter types of the
-     * functional interface it implements. It selects its method at run time from the argument
-     * values, so these are the best match for the parameter types and any method with narrower
-     * parameter types, which a value of a subtype selects. A method that takes the arguments only
-     * by converting them, such as {@code abs(long)} for an {@code Integer}, is not selected while
-     * {@code abs(int)} exists.
-     *
-     * @return the methods, or all the candidates if the parameter types select none of them
-     *         or an instance method referenced through its class takes the first as its receiver
-     */
-    private static List<MethodNode> findSelectableMethods(final MethodPointerExpression expression, final ClassNode receiverType,
-                                                          final List<MethodNode> candidates, final ClassNode[] arguments) {
-        if (expression.getExpression() instanceof ClassExpression && candidates.stream().anyMatch(candidate -> !candidate.isStatic())) {
-            return candidates;
-        }
-        List<MethodNode> bestMatches = chooseBestMethod(receiverType, candidates, arguments);
-        List<MethodNode> selectable = candidates.stream()
-                .filter(candidate -> bestMatches.contains(candidate) || takesSubtypesOf(candidate.getParameters(), arguments))
-                .collect(Collectors.toList());
-        return selectable.isEmpty() ? candidates : selectable;
-    }
-
-    private static boolean takesSubtypesOf(final Parameter[] parameters, final ClassNode[] types) {
-        if (parameters.length != types.length) return false;
-        for (int i = 0, n = parameters.length; i < n; i += 1) {
-            if (!implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(parameters[i].getType()), wrapTypeIfNecessary(types[i]))) return false;
-        }
-        return true;
-    }
-
-    /**
-     * Resolves a type parameter of the referenced method that the method returns, from the
-     * parameter types of the functional interface. The method's parameters take the functional
-     * interface's parameters, after the receiver for an instance method referenced through its
-     * class, or after the self parameter for an extension method referenced through an instance.
-     *
-     * @return the type argument, or {@code returnType} if it cannot be resolved
-     */
-    private static ClassNode resolveMethodReferenceReturnType(final MethodPointerExpression expression, final MethodNode candidate,
-                                                              final ClassNode returnType, final ClassNode[] arguments) {
-        boolean referenceThroughClass = expression.getExpression() instanceof ClassExpression;
-        MethodNode method = candidate;
-        int offset = 0; // index of the functional interface parameter given to the method's first parameter
-        if (candidate instanceof ExtensionMethodNode extension && !extension.isStaticExtension()) {
-            method = extension.getExtensionMethodNode(); // the self parameter comes first
-            if (!referenceThroughClass) offset = -1; // the receiver is the self parameter
-        } else if (!candidate.isStatic() && referenceThroughClass) {
-            offset = 1; // the first parameter is the receiver
-        }
-        Parameter[] parameters = method.getParameters();
-        Map<GenericsTypeName, GenericsType> spec = new HashMap<>();
-        for (int i = Math.max(0, -offset), n = parameters.length; i < n && i + offset < arguments.length; i += 1) {
-            ClassNode parameterType = parameters[i].getType();
-            ClassNode argumentType = wrapTypeIfNecessary(arguments[i + offset]);
-            if (parameterType.isArray() && !argumentType.isArray() && i == n - 1) {
-                parameterType = parameterType.getComponentType(); // variadic
-            }
-            extractGenericsConnections(spec, argumentType, parameterType);
-        }
-        ClassNode resolved = applyGenericsContext(spec, returnType);
-        return resolved.isGenericsPlaceHolder() ? returnType : resolved;
     }
 
     private static Expression typedValueExpression(final ClassNode type) {
@@ -5126,7 +4552,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return null;
     }
 
-    private List<MethodNode> filterMethodCandidates(final List<MethodNode> candidates, final Expression objectOrType, /*@Nullable*/ ClassNode[] signature) {
+    List<MethodNode> filterMethodCandidates(final List<MethodNode> candidates, final Expression objectOrType, /*@Nullable*/ ClassNode[] signature) {
         List<MethodNode> result = filterMethodsByVisibility(candidates, typeCheckingContext.getEnclosingClassNode());
         // assignment or parameter target type may help reduce the list
         if (result.size() > 1) {
@@ -5676,8 +5102,10 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                         storeTargetMethod(call, targetMethod); // trigger onMethodSelection
                         if (call.getNodeMetaData(DIRECT_METHOD_CALL_TARGET) == targetMethod) {
                             // GROOVY-8909, GROOVY-8961, GROOVY-9734, GROOVY-9844, GROOVY-9915, et al.
-                            resolvePlaceholdersFromImplicitTypeHints(args, argumentList, targetMethod.getParameters(), targetMethod, false, true);
-                            typeCheckMethodsWithGenericsOrFail(type, args, targetMethod, call);
+                            List<TargetTypeResolver.Resolution> deferredCommits = resolvePlaceholdersFromImplicitTypeHints(args, argumentList, targetMethod.getParameters(), targetMethod, false);
+                            if (typeCheckMethodsWithGenericsOrFail(type, args, targetMethod, call)) {
+                                deferredCommits.forEach(r -> r.commit(this));
+                            }
 
                             ClassNode returnType = getCallReturnType(targetMethod, true);
                             if (isUsingGenericsOrIsArrayUsingGenerics(returnType)) {
@@ -6295,7 +5723,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * {@code ? extends X} determines {@code X}, one without a bound nothing; a type outside the bounds of the
      * type parameter is not taken.
      */
-    private void extractGenericsConnectionsFromCallTarget(final Expression arguments, final ClassNode returnType,
+    void extractGenericsConnectionsFromCallTarget(final Expression arguments, final ClassNode returnType,
             final GenericsType[] typeParameters, final Map<GenericsTypeName, GenericsType> context) {
         Expression call = typeCheckingContext.getEnclosingMethodCall();
         if (!(call instanceof MethodCall) || ((MethodCall) call).getArguments() != arguments) return;
@@ -7076,8 +6504,8 @@ out:                if (mn.size() != 1) {
                             Map<GenericsTypeName, GenericsType> context = paramContext;
                             parameters = Arrays.stream(parameters).map(p -> new Parameter(applyGenericsContext(context, p.getType()), p.getName())).toArray(Parameter[]::new);
                         }
-                        resolvePlaceholdersFromImplicitTypeHints(args, argumentList, parameters,
-                                hasExplicitTypeArgs ? null : targetMethod, rawReceiver, true);
+                        List<TargetTypeResolver.Resolution> deferredCommits = resolvePlaceholdersFromImplicitTypeHints(args, argumentList, parameters,
+                                hasExplicitTypeArgs ? null : targetMethod, rawReceiver);
 
                         ClassNode returnType = getCallReturnType(targetMethod, objectExpression instanceof ClassExpression
                                 || (isThisObjectExpression && typeCheckingContext.isInStaticContext)); // "this" is the class
@@ -7109,6 +6537,7 @@ out:                if (mn.size() != 1) {
                         }
 
                         if (typeCheckMethodsWithGenericsOrFail(chosenReceiver.getType(), args, targetMethod, call)) {
+                            deferredCommits.forEach(r -> r.commit(this));
                             // the chosen method is supposed to be a call on delegate, owner, or thisObject
                             // so store the delegation information for the static compiler
                             storeReceiverData(call, chosenReceiver);
@@ -8404,6 +7833,56 @@ trying: for (ClassNode[] signature : signatures) {
         return true;
     }
 
+    /**
+     * Records call-site argument types on trailing synthetic {@code Object} pass-through
+     * parameters generated by {@code InnerClassVisitor#addConstructor} via
+     * {@link StaticTypesMarker#INFERRED_TYPE} metadata so the anonymous class's {@code super(...)}
+     * call resolves overloaded superclass constructors accurately without altering the generated
+     * constructor's bytecode descriptor.
+     */
+    private static void refineAnonymousConstructorParameters(final ClassNode anonType, final ConstructorNode anonCtor, final ClassNode[] argumentTypes) {
+        if (Boolean.TRUE.equals(anonType.getNodeMetaData(StaticTypeCheckingVisitor.class))
+                || !anonCtor.firstStatementIsSpecialConstructorCall()) {
+            return;
+        }
+        Statement first = anonCtor.getFirstStatement();
+        if (!(first instanceof ExpressionStatement es) || !(es.getExpression() instanceof ConstructorCallExpression superCall) || !superCall.isSuperCall()) {
+            return;
+        }
+        List<Expression> superArgs = InvocationWriter.makeArgumentList(superCall.getArguments()).getExpressions();
+        Parameter[] params = anonCtor.getParameters();
+        int superCount = superArgs.size();
+        if (superCount == 0 || params.length != argumentTypes.length || superCount > params.length) {
+            return;
+        }
+        int offset = params.length - superCount;
+        for (int i = 0; i < superCount; i += 1) {
+            Parameter p = params[offset + i];
+            if (!isObjectType(p.getOriginType()) || p.getOriginType().isGenericsPlaceHolder()) {
+                continue;
+            }
+            if (!(superArgs.get(i) instanceof VariableExpression ve) || ve.getAccessedVariable() != p) {
+                continue;
+            }
+            ClassNode argType = argumentTypes[offset + i];
+            if (isRefinableAnonymousConstructorArgumentType(argType)) {
+                p.putNodeMetaData(INFERRED_TYPE, argType);
+            }
+        }
+    }
+
+    private static boolean isRefinableAnonymousConstructorArgumentType(final ClassNode argType) {
+        if (argType == null || argType == UNKNOWN_PARAMETER_TYPE || isPrimitiveVoid(argType)
+                || (isObjectType(argType) && !argType.isGenericsPlaceHolder())) {
+            return false;
+        }
+        return !(argType instanceof WideningCategories.LowestUpperBoundClassNode)
+                && !(argType instanceof UnionTypeClassNode)
+                && !(argType instanceof IntersectionTypeClassNode)
+                && !(argType instanceof InnerClassNode icn && icn.isAnonymous())
+                && !isInferencePlaceholder(argType);
+    }
+
     /** {@inheritDoc} */
     @Override
     public void visitTernaryExpression(final TernaryExpression expression) {
@@ -8490,24 +7969,35 @@ trying: for (ClassNode[] signature : signatures) {
             targetType = type.getPlainNodeReference();
         if (type == UNKNOWN_PARAMETER_TYPE) return targetType;
 
-        if (expr instanceof ConstructorCallExpression) { // GROOVY-9972, GROOVY-9983, GROOVY-10114
-            inferDiamondType((ConstructorCallExpression) expr, targetType);
+        ClassNode exprType = type;
+        if (expr instanceof ConstructorCallExpression cce) { // GROOVY-9972, GROOVY-9983, GROOVY-10114
+            inferDiamondType(cce, targetType);
+            exprType = getType(expr);
         }
 
-        if (isRigidEnclosingTypeVariable(targetType)
-                && implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(type), wrapTypeIfNecessary(targetType))) {
-            ClassNode wrapped = wrapTypeIfNecessary(type);
-            if (hasIncompatibleGenerics(targetType, wrapped)) {
-                if (isTypedByTarget(targetType, wrapped, expr)) {
-                    expr.setNodeMetaData(TARGET_TYPED, targetType);
+        if (targetType.isUsingGenerics()) {
+            if (expr instanceof ListExpression || expr instanceof MapExpression) {
+                ClassNode literalType = getLiteralResultType(targetType, exprType, expr);
+                if (literalType != exprType) return literalType;
+            }
+            if (implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(exprType), wrapTypeIfNecessary(targetType))) {
+                TargetTypeResolver.Resolution resolution = TargetTypeResolver.resolve(this, targetType, exprType, expr);
+                if (!resolution.isAccepted()) {
+                    addStaticTypeError("Incompatible generic argument types. Cannot assign " + prettyPrintType(exprType) + " to: " + prettyPrintType(targetType), expr);
                     return targetType;
                 }
-                addStaticTypeError("Incompatible generic argument types. Cannot assign " + prettyPrintType(type) + " to: " + prettyPrintType(targetType), expr);
-                return targetType;
+                if (resolution.resolvedType() != exprType) {
+                    resolution.commit(this);
+                    return resolution.resolvedType();
+                }
             }
         }
 
-        return adjustForTargetType(type, targetType);
+        return adjustForTargetType(exprType, targetType, expr);
+    }
+
+    private static ClassNode adjustForTargetType(final ClassNode resultType, final ClassNode targetType, final Expression expression) {
+        return isOpenGenericCall(expression, resultType) ? resultType : adjustForTargetType(resultType, targetType);
     }
 
     private static ClassNode adjustForTargetType(final ClassNode resultType, final ClassNode targetType) {
@@ -9936,7 +9426,7 @@ trying: for (ClassNode[] signature : signatures) {
      * of an array's component type. The result is a raw type, as if written without type
      * arguments in source.
      */
-    private static ClassNode erasureOf(final ClassNode type) {
+    static ClassNode erasureOf(final ClassNode type) {
         if (type.isArray()) return erasureOf(type.getComponentType()).makeArray();
         if (type instanceof IntersectionTypeClassNode intersection) return erasureOf(intersection.getComponents()[0]);
         ClassNode erasure = GenericsUtils.erasure(type);
@@ -9953,6 +9443,8 @@ trying: for (ClassNode[] signature : signatures) {
     private Map<GenericsTypeName, GenericsType> extractGenericsConnectionsFromArguments(final GenericsType[] methodGenericTypes, final Parameter[] parameters, final Expression arguments, final GenericsType[] explicitTypeHints) {
         Map<GenericsTypeName, GenericsType> resolvedPlaceholders = new HashMap<>();
 
+        Map<GenericsTypeName, GenericsTypeName> linkedMethodParams = null;
+
         if (asBoolean(explicitTypeHints)) { // resolve type parameters from type arguments
             applyExplicitTypeArguments(methodGenericTypes, resolveExplicitTypeArguments(explicitTypeHints), resolvedPlaceholders, null);
         } else if (parameters.length > 0) { // resolve type parameters from call arguments
@@ -9960,6 +9452,7 @@ trying: for (ClassNode[] signature : signatures) {
             boolean isVargs = isVargs(parameters);
             int nArguments = expressions.size();
             int nParams = parameters.length;
+            Set<String> methodParamNames = null;
 
             if (isVargs ? nArguments >= nParams - 1 : nArguments == nParams) {
                 for (int i = 0; i < nArguments; i += 1) {
@@ -9984,11 +9477,11 @@ trying: for (ClassNode[] signature : signatures) {
                             // source type information
                             ClassNode returnType = isClosureWithType(argumentType)
                                     ? (argumentType.getGenericsTypes()[0].isPlaceholder()
-                                            && isInScopeTypeVariable(argumentType.getGenericsTypes()[0].getType())
                                             ? argumentType.getGenericsTypes()[0].getType()
                                             : getCombinedBoundType(argumentType.getGenericsTypes()[0]))
                                         : wrapTypeIfNecessary(getInferredReturnType(argument));
                             ClassNode[] p;
+                            boolean openClassReceiver = false;
                             if (argument instanceof ClosureExpression closure) {
                                 p = extractTypesFromParameters(getParametersSafe(closure));
                             } else { // argument instanceof MethodPointerExpression
@@ -10000,6 +9493,7 @@ trying: for (ClassNode[] signature : signatures) {
                                         // GROOVY-11241: implicit receiver for "Optional::get" is resolved
                                         if (!candidates.get(0).isStatic() && isClassClassNodeWrappingConcreteType(getType(methodPointer.getExpression()))) {
                                             extractGenericsConnections(connections, q[0], p[0].redirect());
+                                            openClassReceiver = missesGenericsTypes(p[0]) && connections.isEmpty();
                                         }
                                         // a variadic parameter that is given one value, not an array, takes it as an element
                                         ClassNode[] given = argument.getNodeMetaData(CLOSURE_ARGUMENTS);
@@ -10026,11 +9520,31 @@ trying: for (ClassNode[] signature : signatures) {
 
                             // parameters and return type correspond to the SAM's
                             for (int j = 0; j < p.length && j < q.length; j += 1) {
-                                if (!isDynamicTyped(p[j]))
-                                    // GROOVY-10054, GROOVY-10699, GROOVY-10749, et al.
-                                    extractGenericsConnections(connections, wrapTypeIfNecessary(p[j]), q[j]);
+                                if ((j == 0 && openClassReceiver) || isDynamicTyped(p[j])) continue;
+                                // GROOVY-10054, GROOVY-10699, GROOVY-10749, et al.
+                                extractGenericsConnections(connections, wrapTypeIfNecessary(p[j]), q[j]);
                             }
                             extractGenericsConnections(connections, returnType, samParamsAndReturnType.getV2());
+                            if (argument instanceof MethodPointerExpression) {
+                                // GROOVY-12778: SAM parameter placeholders substituted back into the method pointer
+                                // are not concrete witnesses; strip T -> T and defer R -> A until A is resolved
+                                if (methodParamNames == null) {
+                                    methodParamNames = new HashSet<>(methodGenericTypes.length);
+                                    for (GenericsType gt : methodGenericTypes) methodParamNames.add(gt.getName());
+                                }
+                                for (var iter = connections.entrySet().iterator(); iter.hasNext(); ) {
+                                    var entry = iter.next();
+                                    GenericsType value = entry.getValue();
+                                    if (value.isPlaceholder() && methodParamNames.contains(value.getName())) {
+                                        if (entry.getKey().getName().equals(value.getName())) {
+                                            iter.remove();
+                                        } else {
+                                            if (linkedMethodParams == null) linkedMethodParams = new HashMap<>(2);
+                                            linkedMethodParams.put(entry.getKey(), new GenericsTypeName(value.getName()));
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             extractGenericsConnections(connections, applyKnownTypeArgs(argumentType, paramType), paramType);
                         }
@@ -10059,6 +9573,15 @@ trying: for (ClassNode[] signature : signatures) {
                 gtx.setResolved(true);
                 return gtx;
             });
+        }
+        if (linkedMethodParams != null) {
+            for (var entry : linkedMethodParams.entrySet()) {
+                GenericsType current = resolvedPlaceholders.get(entry.getKey());
+                GenericsType target = resolvedPlaceholders.get(entry.getValue());
+                if (current != null && current.isPlaceholder() && current.getName().equals(entry.getValue().getName()) && target != null) {
+                    resolvedPlaceholders.put(entry.getKey(), target);
+                }
+            }
         }
 
         return resolvedPlaceholders;
@@ -10103,8 +9626,9 @@ trying: for (ClassNode[] signature : signatures) {
      * argument is {@code List<T>} without explicit type arguments. Now, knowing
      * the method target of "m", {@code T} could be resolved.
      */
-    private void resolvePlaceholdersFromImplicitTypeHints(final ClassNode[] actuals, final ArgumentListExpression argumentList,
-            final Parameter[] parameterArray, final MethodNode targetMethod, final boolean rawReceiver, final boolean recordTargetTyped) {
+    private List<TargetTypeResolver.Resolution> resolvePlaceholdersFromImplicitTypeHints(final ClassNode[] actuals, final ArgumentListExpression argumentList,
+            final Parameter[] parameterArray, final MethodNode targetMethod, final boolean rawReceiver) {
+        List<TargetTypeResolver.Resolution> deferredCommits = Collections.emptyList();
         Set<String> openTargetParams = Collections.emptySet();
         if (targetMethod != null) {
             MethodNode declared = targetMethod instanceof ExtensionMethodNode emn ? emn.getExtensionMethodNode() : targetMethod;
@@ -10129,10 +9653,7 @@ trying: for (ClassNode[] signature : signatures) {
                 actuals[i] = at = getLiteralResultType(pt, at, LinkedHashMap_TYPE);
             } else if (a instanceof ConstructorCallExpression cce) {
                 GenericsType[] cceGts = cce.getType().getGenericsTypes();
-                ClassNode diamondTarget = pt;
-                while (diamondTarget.isGenericsPlaceHolder() && asBoolean(diamondTarget.getGenericsTypes())) {
-                    diamondTarget = getCombinedBoundType(diamondTarget.getGenericsTypes()[0]);
-                }
+                ClassNode diamondTarget = TargetTypeResolver.unwrapPlaceholderBound(pt);
                 boolean emptyOpenDiamond = cceGts != null && cceGts.length == 0
                         && pt.isGenericsPlaceHolder() && openTargetParams.contains(pt.getUnresolvedName())
                         && diamondTarget.getGenericsTypes() == null
@@ -10149,12 +9670,24 @@ trying: for (ClassNode[] signature : signatures) {
                 actuals[i] = getType(a);
             }
 
-            // a generic call or spread expression takes its type from the parameter, as from an assignment target
-            if (!GenericsUtils.hasUnresolvedGenerics(pt) && !GenericsUtils.hasUnresolvedGenerics(at)) {
-                ClassNode wrapped = wrapTypeIfNecessary(at);
-                if (hasIncompatibleGenerics(pt, wrapped) && isTypedByTarget(pt, wrapped, a)) {
-                    a.setNodeMetaData(TARGET_TYPED, pt);
-                    actuals[i] = pt;
+            // a generic call, diamond, or spread expression takes its type from the parameter, as from an assignment target
+            boolean parameterFixed = rawReceiver ? !GenericsUtils.hasUnresolvedGenerics(pt) : !mentionsAnyTypeVariable(pt, openTargetParams);
+            TargetTypeResolver.Resolution resolution = null;
+            if (parameterFixed) {
+                resolution = TargetTypeResolver.resolve(this, pt, at, a);
+            } else if (!rawReceiver && pt.isGenericsPlaceHolder() && openTargetParams.contains(pt.getUnresolvedName())) {
+                resolution = TargetTypeResolver.resolveOpenTypeParameter(this, pt, at, a, openTargetParams);
+            }
+            if (resolution != null) {
+                if (!resolution.isAccepted()) {
+                    continue; // rejected; leave actuals[i] unchanged for typeCheckMethodsWithGenerics to fail
+                }
+                if (resolution.resolvedType() != at) {
+                    if (resolution.hasDeferredCommits()) {
+                        if (deferredCommits.isEmpty()) deferredCommits = new ArrayList<>(1);
+                        deferredCommits.add(resolution);
+                    }
+                    actuals[i] = resolution.resolvedType();
                     continue;
                 }
             }
@@ -10186,9 +9719,12 @@ trying: for (ClassNode[] signature : signatures) {
                 for (Map.Entry<GenericsTypeName, GenericsType> e : source.entrySet()) {
                     if (e.getValue().getNodeMetaData(GenericsType.class) == placeholder) {
                         GenericsType gt = target.get(e.getKey());
-                        // skip "f(g())" for "f(T<String>)" and "<U extends Number> U g()"
-                        if (gt != null && isAssignableTo(gt.getType(), placeholder.getType())) {
-                            linked.put(new GenericsTypeName(e.getValue().getName()), gt);
+                        if (gt != null) {
+                            GenericsType bound = gt.isWildcard() ? TargetTypeResolver.concreteWildcardBound(gt).asGenericsType() : gt;
+                            // skip "f(g())" for "f(T<String>)" and "<U extends Number> U g()"
+                            if (isAssignableTo(bound.getType(), placeholder.getType())) {
+                                linked.put(new GenericsTypeName(e.getValue().getName()), bound);
+                            }
                         }
                         break;
                     }
@@ -10197,6 +9733,7 @@ trying: for (ClassNode[] signature : signatures) {
 
             actuals[i] = applyGenericsContext(linked, at);
         }
+        return deferredCommits;
     }
 
     private static void extractGenericsConnectionsForBoundTypes(final GenericsType[] spec, final Map<GenericsTypeName, GenericsType> target) {
@@ -10296,7 +9833,7 @@ trying: for (ClassNode[] signature : signatures) {
         return method instanceof ExtensionMethodNode && ((ExtensionMethodNode) method).getExtensionMethodNode().getDeclaringClass().equals(DGM_CLASSNODE);
     }
 
-    private static Map<GenericsTypeName, GenericsType> extractPlaceHoldersVisibleToDeclaration(final ClassNode receiver, final MethodNode method, final Expression argument) {
+    static Map<GenericsTypeName, GenericsType> extractPlaceHoldersVisibleToDeclaration(final ClassNode receiver, final MethodNode method, final Expression argument) {
         if (method.isStatic() || (method.isConstructor() && !asBoolean(receiver.getGenericsTypes()))) {
             return new HashMap<>();
         }
@@ -10320,11 +9857,16 @@ trying: for (ClassNode[] signature : signatures) {
      * Validates a chosen method against its generic constraints and reports failures.
      */
     protected boolean typeCheckMethodsWithGenericsOrFail(final ClassNode receiver, final ClassNode[] arguments, final MethodNode candidateMethod, final Expression location) {
+        List<Expression> argExpressions = location instanceof MethodCall mc
+                ? InvocationWriter.makeArgumentList(mc.getArguments()).getExpressions() : null;
+        return typeCheckMethodsWithGenericsOrFail(receiver, arguments, candidateMethod, location, argExpressions);
+    }
+
+    boolean typeCheckMethodsWithGenericsOrFail(final ClassNode receiver, final ClassNode[] arguments, final MethodNode candidateMethod,
+            final Expression location, final List<Expression> argExpressions) {
         GenericsType[] explicitTypeArgs = resolveExplicitTypeArguments(
                 location instanceof MethodCallExpression mce ? mce.getGenericsTypes()
                 : location instanceof ConstructorCallExpression cce ? cce.getGenericsTypes() : null);
-        List<Expression> argExpressions = location instanceof MethodCall mc
-                ? InvocationWriter.makeArgumentList(mc.getArguments()).getExpressions() : null;
         if (!typeCheckMethodsWithGenerics(receiver, arguments, candidateMethod, explicitTypeArgs, argExpressions)) {
             ClassNode r = receiver;
             ClassNode[] at = arguments;
@@ -10365,7 +9907,7 @@ trying: for (ClassNode[] signature : signatures) {
      * {@code this.<U>m()} where {@code U extends Number & Comparable<U>}) from the enclosing
      * generic scope, since call-site placeholder nodes only keep their erased redirect.
      */
-    private GenericsType[] resolveExplicitTypeArguments(final GenericsType[] explicitTypeArgs) {
+    GenericsType[] resolveExplicitTypeArguments(final GenericsType[] explicitTypeArgs) {
         if (explicitTypeArgs == null || explicitTypeArgs.length == 0) return explicitTypeArgs;
         Map<GenericsTypeName, GenericsType> enclosing = null;
         GenericsType[] resolved = null;
@@ -10402,7 +9944,7 @@ trying: for (ClassNode[] signature : signatures) {
             ClassNode argumentType = wrapTypeIfNecessary(argumentTypes[i + offset]);
             if (initializer == null || GenericsUtils.hasUnresolvedGenerics(parameterType)
                     || !argumentType.equals(wrapTypeIfNecessary(getType(initializer)))) continue;
-            if (hasIncompatibleGenerics(parameterType, argumentType) && isTypedByTarget(parameterType, argumentType, initializer)) {
+            if (hasIncompatibleGenerics(parameterType, argumentType) && TargetTypeResolver.isApplicable(this, parameterType, argumentType, initializer)) {
                 return ". Declare variable " + variable.getName() + " as " + prettyPrintType(parameterType) + " to pass it";
             }
         }

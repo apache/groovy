@@ -558,7 +558,7 @@ class STCAssignmentTest extends StaticTypeCheckingTestCase {
         shouldFailWithMessages '''
             List<Integer> foo = true ? new LinkedList<String>() : new LinkedList<Integer>()
         ''',
-        'Incompatible generic argument types. Cannot assign java.util.LinkedList<? extends java.io.Serializable & java.lang.Comparable','> to: java.util.List<java.lang.Integer>'
+        'Incompatible generic argument types. Cannot assign java.util.LinkedList<java.lang.String> to: java.util.List<java.lang.Integer>'
     }
 
     @Test

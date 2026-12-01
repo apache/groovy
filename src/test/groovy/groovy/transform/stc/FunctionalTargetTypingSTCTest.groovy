@@ -136,30 +136,17 @@ class FunctionalTargetTypingSTCTest extends StaticTypeCheckingTestCase {
      * is run, or leaves a value of the wrong type in a list.
      */
     private static final Map<String, List<String>> ILLEGAL_ACCEPTED = [
-        // The bound of a type parameter is checked for a method reference or pointer that
-        // is passed to a generic call with a target. Elsewhere a type argument that the
-        // target gives is not checked against the bound: a direct call, ...
-        'call assign'              : ['result'],
-        // ... a functor that is assigned or passed to a functional interface itself, ...
+        // The bound of a type parameter is checked for a direct generic call and for a
+        // method reference, pointer, lambda or closure passed to a generic call with a target.
+        // Elsewhere a type argument that the target gives is not checked against the bound:
         'reference assign'         : ['result', 'bareResult', 'selfBound'],
         'reference argument'       : ['result', 'bareResult', 'selfBound'],
         'pointer assign'           : ['parameter', 'result', 'bareResult', 'parameterAndResult', 'selfBound'],
         'pointer argument'         : ['parameter', 'result', 'bareResult', 'parameterAndResult', 'selfBound'],
-        'lambda assign'            : ['result', 'bareResult'],
-        'lambda argument'          : ['result', 'bareResult'],
-        'closure assign'           : ['result', 'bareResult'],
-        'closure argument'         : ['result', 'bareResult'],
-        // ... and the direct call in the body of a lambda or closure
-        'lambda wrapped'           : ['result'],
-        'lambda nested'            : ['result'],
-        'lambda wrappedReturn'     : ['result'],
-        'closure wrapped'          : ['result'],
-        // GROOVY-12778: a bound that names the type parameter is not checked
-        'reference wrapped'        : ['selfBound'],
-        'reference nested'         : ['selfBound'],
-        'reference wrappedReturn'  : ['selfBound'],
-        // GROOVY-12777: a generic call that is itself an argument
-        'reference wrappedArgument': ['parameter', 'selfBound']
+        'lambda assign'            : ['bareResult'],
+        'lambda argument'          : ['bareResult'],
+        'closure assign'           : ['bareResult'],
+        'closure argument'         : ['bareResult']
     ]
 
     /**
@@ -177,13 +164,8 @@ class FunctionalTargetTypingSTCTest extends StaticTypeCheckingTestCase {
     private static final Map<String, List<String>> LEGAL_REJECTED = [
         // a lambda or closure parameter without a type does not take its type from the
         // target through a generic call, so it is an Object in the body
-        'lambda wrapped'           : ['bareResult'],
-        'lambda nested'            : ['parameter', 'bareResult', 'parameterAndResult', 'selfBound', 'receiver'],
-        'lambda wrappedArgument'   : ['parameter', 'result', 'bareResult', 'parameterAndResult', 'selfBound', 'receiver'],
-        'lambda wrappedReturn'     : ['bareResult'],
-        'closure wrapped'          : ['bareResult'],
-        // a generic call that is itself an argument, as for GROOVY-12777
-        'reference wrappedArgument': ['result', 'parameterAndResult']
+        'lambda nested'            : ['parameter', 'parameterAndResult', 'selfBound', 'receiver'],
+        'lambda wrappedArgument'   : ['parameter', 'parameterAndResult', 'selfBound', 'receiver']
     ]
 
     /**

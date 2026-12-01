@@ -2607,6 +2607,40 @@ Under `@TypeChecked` and `@CompileStatic`:
 generics checking (a selected overload that fails generics checking remains a
 compile error rather than falling back to a broader overload such as `f(Object)`).
 
+### Groovy 7 — diamond constructor arguments are checked against target type arguments (GROOVY-12765)
+
+Under `@TypeChecked` and `@CompileStatic`, when a target type supplies a diamond
+constructor's type arguments (as in an assignment, return, closure/lambda
+return, conditional, or method argument), the constructor parameters are now
+checked against those arguments. For `class Holder<T> { Holder(List<T> items) }`,
+`Holder<Number> h = new Holder<>(integers)` and
+`Holder<Number> h = new Holder<>(wildcard)` (for `List<Integer>` or
+`List<? extends Integer>`) compiled and let a `Double` be added to a
+`List<Integer>`. They are now compile errors, as in Java.
+
+### Groovy 7 — open generic calls and method references are checked against their target and bounds (GROOVY-12776, GROOVY-12777, GROOVY-12778, GROOVY-12779, GROOVY-12780)
+
+Under `@TypeChecked` and `@CompileStatic`:
+
+- A generic call whose arguments leave a type parameter open (such as
+  `toFunction(StringBuilder::new)`, `toConsumer(C::takeNumber)`,
+  `toBinaryOperator(C::max)` for `<T extends Comparable<T>>`, or
+  `toFunction(List::size)`) no longer takes an incompatible target type
+  unchecked (or defaults silently to `Object` when that violates a bound) in
+  an assignment, return, argument, closure/lambda return, or conditional
+  expression: `Function<Object, Object> f = toFunction(StringBuilder::new)`
+  and `BinaryOperator<Object> max = toBinaryOperator(C::max)` are now compile
+  errors, while valid calls such as
+  `Function<String, StringBuilder> f = toFunction(StringBuilder::new)` and
+  `BinaryOperator<String> max = toBinaryOperator(C::max)` compile.
+- Overloaded extension and instance method references passed to such calls
+  (such as `BiFunction<List<String>, String, String> join = toBiFunction(List::join)`)
+  and method references returning a receiver type parameter for a bounded
+  target type parameter (such as
+  `Comparator<Map.Entry<String, Integer>> byKey = Comparator.comparing(Map.Entry::getKey)`)
+  now compile under both `@TypeChecked` and `@CompileStatic`, while raw,
+  unbounded, or non-comparable targets remain compile errors.
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

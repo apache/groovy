@@ -6503,6 +6503,25 @@ final class GenericsJavaCompatibilityTest {
         assertPositive(className, javaSrc, 'ok')
     }
 
+    // GROOVY-12765
+    @Test
+    void testNegativeDiamondConstructorCheckedAgainstTarget() {
+        final String className = 'gls.generics.test.DiamondAgainstTarget'
+        final String javaSrc = '''
+            package gls.generics.test;
+            import java.util.List;
+            public class DiamondAgainstTarget {
+                static class Holder<T> {
+                    Holder(List<T> items) {}
+                }
+                public static void test(List<Integer> integers) {
+                    Holder<Number> h = new Holder<>(integers);
+                }
+            }
+        '''
+        assertNegativeCompile(className, javaSrc, 'cannot infer type arguments', 'Holder#<init>')
+    }
+
     // GROOVY-12766
     @Test
     void testNegativeExplicitAndWidenedTypeArguments() {
@@ -6618,6 +6637,23 @@ final class GenericsJavaCompatibilityTest {
             }
         '''
         assertNegativeCompile(className2, javaSrc2, 'incompatible types', 'Cannot assign')
+    }
+
+    // GROOVY-12776
+    @Test
+    void testNegativeConstructorReferenceForGenericCall() {
+        final String className = 'gls.generics.test.CtorRefGenericCall'
+        final String javaSrc = '''
+            package gls.generics.test;
+            import java.util.function.Function;
+            public class CtorRefGenericCall {
+                public static <T, R> Function<T, R> toFunction(Function<T, R> fn) { return fn; }
+                public static Function<Object, Object> test() {
+                    return toFunction(StringBuilder::new);
+                }
+            }
+        '''
+        assertNegativeCompile(className, javaSrc, 'incompatible types', 'Cannot assign')
     }
 
     // =========================================================================

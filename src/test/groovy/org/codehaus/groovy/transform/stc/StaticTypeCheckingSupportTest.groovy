@@ -18,6 +18,7 @@
  */
 package org.codehaus.groovy.transform.stc
 
+import org.codehaus.groovy.ast.ClassCodeVisitorSupport
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.ConstructorNode
@@ -25,9 +26,18 @@ import org.codehaus.groovy.ast.GenericsType
 import org.codehaus.groovy.ast.GenericsType.GenericsTypeName
 import org.codehaus.groovy.ast.MethodNode
 import org.codehaus.groovy.ast.Parameter
+import org.codehaus.groovy.ast.expr.ConstructorCallExpression
 import org.codehaus.groovy.ast.expr.Expression
+import org.codehaus.groovy.ast.expr.MethodPointerExpression
+import org.codehaus.groovy.ast.expr.MethodReferenceExpression
 import org.codehaus.groovy.ast.expr.TupleExpression
 import org.codehaus.groovy.ast.expr.VariableExpression
+import org.codehaus.groovy.ast.tools.GenericsUtils
+import org.codehaus.groovy.control.CompilationUnit
+import org.codehaus.groovy.control.CompilerConfiguration
+import org.codehaus.groovy.control.MultipleCompilationErrorsException
+import org.codehaus.groovy.control.Phases
+import org.codehaus.groovy.control.SourceUnit
 import org.junit.jupiter.api.Test
 
 import java.lang.reflect.Modifier
@@ -399,6 +409,117 @@ final class StaticTypeCheckingSupportTest {
         assert !isSubtypeWithoutConversion(GSTRING_TYPE, STRING_TYPE)
         assert !isSubtypeWithoutConversion(Integer_TYPE, Long_TYPE)
         assert isSubtypeWithoutConversion(make(ArrayList), LIST_TYPE)
+    }
+
+    @Test
+    void testPureTargetTypingNeverMutatesAstOnFailureOrHintPath() {
+        String source = '''
+            import java.util.function.Function
+
+            @groovy.transform.TypeChecked
+            class Probe {
+                static class Pair<A, B> {
+                    A a; B b
+                    Pair(A a, B b) { this.a = a; this.b = b }
+                }
+                static <T, R> Function<T, R> wrap(Function<T, R> f) { f }
+                static <A, B> Pair<A, B> pair(A a, B b) { new Pair<A, B>(a, b) }
+                static StringBuilder makeSb(CharSequence cs) { new StringBuilder(cs) }
+                static void takeFn(Function<String, StringBuilder> f) {}
+
+                void failingOuterCallWithNestedMethodRef() {
+                    Pair<Function<String, StringBuilder>, Integer> bad = pair(wrap(StringBuilder::new), 'not-an-int')
+                }
+
+                void declaredTypeHintPathWithMethodRef() {
+                    def f = wrap(Probe::makeSb)
+                    takeFn(f)
+                }
+
+                void failingOuterCallWithNestedDiamond() {
+                    Pair<List<String>, Integer> bad = pair(new ArrayList<>(), 'not-an-int')
+                }
+            }
+        '''
+        CompilationUnit cu = new CompilationUnit(new CompilerConfiguration())
+        cu.addSource('Probe.groovy', source)
+        String errorMessage = null
+        try {
+            cu.compile(Phases.INSTRUCTION_SELECTION)
+            assert false : 'Expected static type checking errors'
+        } catch (MultipleCompilationErrorsException e) {
+            errorMessage = e.message
+        }
+
+        // The diagnostic hint must still fire for the def-initialized variable
+        assert errorMessage.contains('Declare variable f as java.util.function.Function<java.lang.String, java.lang.StringBuilder> to pass it')
+
+        ClassNode probe = cu.AST.classes.find { it.name == 'Probe' }
+        assert probe != null
+
+        def findRefs = { MethodNode mn ->
+            List<MethodReferenceExpression> refs = []
+            mn.code.visit(new ClassCodeVisitorSupport() {
+                @Override protected SourceUnit getSourceUnit() { null }
+                @Override void visitMethodPointerExpression(MethodPointerExpression expr) {
+                    if (expr instanceof MethodReferenceExpression mre) refs << mre
+                    super.visitMethodPointerExpression(expr)
+                }
+            })
+            refs
+        }
+
+        // 1. Failing outer call must NOT commit retargeted PARAMETER_TYPE / CLOSURE_ARGUMENTS onto nested StringBuilder::new
+        List<MethodReferenceExpression> outerRefs = findRefs(probe.getDeclaredMethods('failingOuterCallWithNestedMethodRef')[0])
+        assert outerRefs.size() == 1
+        ClassNode outerParamType = outerRefs[0].getNodeMetaData(StaticTypesMarker.PARAMETER_TYPE)
+        assert outerParamType == null || !GenericsUtils.parameterizeSAM(outerParamType).v1[0].equals(STRING_TYPE)
+
+        // 2. declaredTypeHint on failure path must NOT commit retargeted metadata onto initializer's StringBuilder::new
+        List<MethodReferenceExpression> hintRefs = findRefs(probe.getDeclaredMethods('declaredTypeHintPathWithMethodRef')[0])
+        assert hintRefs.size() == 1
+        ClassNode hintParamType = hintRefs[0].getNodeMetaData(StaticTypesMarker.PARAMETER_TYPE)
+        assert hintParamType == null || !GenericsUtils.parameterizeSAM(hintParamType).v1[0].equals(STRING_TYPE)
+
+        // 3. Failing outer call with nested diamond must NOT mutate the nested ArrayList<> to ArrayList<String>
+        List<ConstructorCallExpression> ctors = []
+        probe.getDeclaredMethods('failingOuterCallWithNestedDiamond')[0].code.visit(new ClassCodeVisitorSupport() {
+            @Override protected SourceUnit getSourceUnit() { null }
+            @Override void visitConstructorCallExpression(ConstructorCallExpression call) {
+                ctors << call
+                super.visitConstructorCallExpression(call)
+            }
+        })
+        assert ctors.size() == 1
+        assert ctors[0].getNodeMetaData(StaticTypeCheckingVisitor.TARGET_TYPED) == null
+        GenericsType[] gts = ctors[0].type.genericsTypes
+        assert gts == null || gts.length == 0 || StaticTypeCheckingSupport.containsInferencePlaceholder(ctors[0].type)
+    }
+
+    @Test
+    void testTargetTypeResolverUnwrapPlaceholderBound() {
+        // TargetTypeResolver.unwrapPlaceholderBound handles self-redirect and cyclic placeholders safely
+        ClassNode selfPh = makeWithoutCaching('Z')
+        selfPh.genericsPlaceHolder = true
+        selfPh.usingGenerics = true
+        GenericsType selfGt = new GenericsType(selfPh, null, null)
+        selfGt.placeholder = true
+        selfPh.genericsTypes = [selfGt] as GenericsType[]
+        assert TargetTypeResolver.unwrapPlaceholderBound(selfPh) == OBJECT_TYPE
+
+        ClassNode cycA = makeWithoutCaching('A')
+        ClassNode cycB = makeWithoutCaching('B')
+        cycA.genericsPlaceHolder = true
+        cycA.usingGenerics = true
+        cycB.genericsPlaceHolder = true
+        cycB.usingGenerics = true
+        GenericsType cycAGt = new GenericsType(cycA, [cycB] as ClassNode[], null)
+        cycAGt.placeholder = true
+        cycA.genericsTypes = [cycAGt] as GenericsType[]
+        GenericsType cycBGt = new GenericsType(cycB, [cycA] as ClassNode[], null)
+        cycBGt.placeholder = true
+        cycB.genericsTypes = [cycBGt] as GenericsType[]
+        assert TargetTypeResolver.unwrapPlaceholderBound(cycA) == OBJECT_TYPE
     }
 
     private static MethodNode method(ClassNode owner, String name, ClassNode returnType, Parameter... params) {

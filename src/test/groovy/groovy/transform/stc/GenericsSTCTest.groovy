@@ -662,9 +662,23 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
 
         shouldFailWithMessages '''
             import static java.util.stream.Collectors.toList
-            List<CharSequence> list = ['x'].stream().collect(toList())
+            List<Integer> list = ['x'].stream().collect(toList())
         ''',
-            'Incompatible generic argument types. Cannot assign java.util.List<java.lang.String> to: java.util.List<java.lang.CharSequence>'
+            'Incompatible generic argument types. Cannot assign java.util.List<java.lang.String> to: java.util.List<java.lang.Integer>'
+
+        shouldFailWithMessages '''
+            import static java.util.stream.Collectors.toList
+            List<CharSequence> src = ['x']
+            List<String> list = src.stream().collect(toList())
+        ''',
+            'Incompatible generic argument types. Cannot assign java.util.List<java.lang.CharSequence> to: java.util.List<java.lang.String>'
+
+        assertScript '''
+            import static java.util.stream.Collectors.toList
+            List<CharSequence> list = ['x'].stream().collect(toList())
+            list.add(new StringBuilder('y'))
+            assert list*.toString() == ['x', 'y']
+        '''
 
         assertScript '''
             import static java.util.stream.Collectors.toList
@@ -737,7 +751,6 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
     }
 
     // GROOVY-10120
-    @NotYetImplemented
     @Test
     void testReturnTypeInferenceWithMethodGenerics18b() {
         shouldFailWithMessages '''
@@ -1342,7 +1355,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
                 cd.p.f.toLowerCase()
             }
         ''',
-            'Incompatible generic argument types. Cannot assign C<?> to: C<D>'
+            'Incompatible generic argument types. Cannot assign C<java.lang.Object> to: C<D>'
     }
 
     // GROOVY-9963
@@ -1465,7 +1478,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             C.m(true ? new A<>(new B()) : new A<>(new Object()))
         ''',
             'Cannot assign A<java.lang.Object> to: A<B>',
-            'Cannot assign A<?> to: A<B>',
+            'Cannot assign A<java.lang.Object> to: A<B>',
             'Cannot call C#m(A<B>) with arguments [A<java.lang.Object>]',
             'Cannot call C#m(A<B>) with arguments [A<?>]'
     }
@@ -6272,7 +6285,6 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
                 'int i = 1; List<Long> list = Collections.singletonList(i)',
                 'List<Long> list = [1].collect { it + 1 }',
                 'List<Long> list = [1, 2]*.intValue()',
-                'Closure<List<Long>> c = { -> Collections.singletonList(1) }; List<Long> list = c.call()',
                 'List<Long> list = same(Collections.singletonList(1))'
         ]) {
             shouldFailWithMessages """
@@ -6281,6 +6293,11 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             """,
                 'Incompatible generic argument types. Cannot assign java.util.List<java.lang.Integer> to: java.util.List<java.lang.Long>'
         }
+
+        shouldFailWithMessages '''
+            Closure<List<Long>> c = { -> Collections.singletonList(1) }
+        ''',
+            'Cannot return value of type java.util.List<java.lang.Integer> for closure expecting java.util.List<java.lang.Long>'
 
         shouldFailWithMessages '''
             List<Double> doubles() { Collections.singletonList(1) }
@@ -6308,8 +6325,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
 
         for (code in [
                 'takes(Collections.singletonList("a$x"))',
-                'takes([1].collect { "a$it" })',
-                'Closure<List<String>> c = { -> Collections.singletonList("a$x") }; takes(c.call())'
+                'takes([1].collect { "a$it" })'
         ]) {
             shouldFailWithMessages """
                 void takes(List<String> list) { }
@@ -6318,6 +6334,12 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             """,
                 'You are trying to use a GString in place of a String'
         }
+
+        shouldFailWithMessages '''
+            int x = 1
+            Closure<List<String>> c = { -> Collections.singletonList("a$x") }
+        ''',
+            'Cannot return value of type java.util.List<groovy.lang.GString> for closure expecting java.util.List<java.lang.String>'
 
         shouldFailWithMessages '''
             int x = 1
@@ -6845,8 +6867,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12776: compiles with 5.1.3 and 6.0.0, and fails at run time
-    @NotYetImplemented
+    // GROOVY-12776
     @Test
     void testConstructorReferenceIsCheckedAgainstParametersOfGenericCall() {
         shouldFailWithMessages '''
@@ -6857,8 +6878,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12777: compiles with 5.1.3 and 6.0.0, and fails at run time
-    @NotYetImplemented
+    // GROOVY-12777
     @Test
     void testMethodReferenceIsCheckedAgainstBoundsForGenericCallAsArgument() {
         shouldFailWithMessages '''
@@ -6873,8 +6893,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot call'
     }
 
-    // GROOVY-12778: compiles with 5.1.3 and 6.0.0, and fails at run time
-    @NotYetImplemented
+    // GROOVY-12778
     @Test
     void testMethodReferenceIsCheckedAgainstBoundNamingItsTypeParameter() {
         shouldFailWithMessages '''
@@ -6888,8 +6907,7 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot assign'
     }
 
-    // GROOVY-12779: rejected by 5.1.3 and 6.0.0; the direct assignment compiles
-    @NotYetImplemented
+    // GROOVY-12779
     @Test
     void testExtensionMethodReferenceWithParametersForGenericCall() {
         assertScript '''
@@ -6898,10 +6916,25 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             BiFunction<List<String>, String, String> join = toBiFunction(List::join)
             assert join.apply(['a', 'b'], '-') == 'a-b'
         '''
+
+        def err = assertThrows(MultipleCompilationErrorsException) {
+            shell.evaluate '''
+                import java.util.function.BiFunction
+                def <T, U, R> BiFunction<T, U, R> toBiFunction(BiFunction<T, U, R> fn) { fn }
+                BiFunction<List<String>, Integer, String> badParam = toBiFunction(List::join)
+            '''
+        }
+        assert err.message.contains('Incompatible generic argument types')
+
+        shouldFailWithMessages '''
+            import java.util.function.BiFunction
+            def <T, U, R> BiFunction<T, U, R> toBiFunction(BiFunction<T, U, R> fn) { fn }
+            BiFunction<List<String>, String, Integer> badReturn = toBiFunction(List::join)
+        ''',
+            'Incompatible generic argument types'
     }
 
-    // GROOVY-12780: rejected by 5.1.3 and 6.0.0; javac accepts
-    @NotYetImplemented
+    // GROOVY-12780
     @Test
     void testMethodReferenceReturningTypeParameterOfReceiverForBoundedTypeParameter() {
         assertScript '''
@@ -7083,7 +7116,6 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
     }
 
     // GROOVY-12765
-    @NotYetImplemented
     @Test
     void testDiamondTypeArgumentsAreCheckedAgainstTarget() {
         shouldFailWithMessages '''
@@ -7163,6 +7195,112 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
         ''',
             '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.StringBuilder>, java.lang.String]',
             '#add(java.util.List<T>, T) with arguments [java.util.List<java.lang.CharSequence>, int]'
+    }
+
+    // GROOVY-12765
+    @Test
+    void testDiamondTargetCheckingEdgeCases() {
+        // valid target types (exact, covariant wildcard, contravariant wildcard, nested diamond in call)
+        assertScript '''
+            class Holder<T> {
+                List<T> items
+                Holder(List<T> items) { this.items = items }
+            }
+            class Box<T> {
+                T value
+                Box() {}
+                Box(T value) { this.value = value }
+            }
+            class Pair<A, B> {
+                A first
+                B second
+                String tag
+                Pair(String tag) { this.tag = tag }
+                Pair(A first, B second) { this.first = first; this.second = second }
+            }
+            def <X> Box<X> id(Box<X> b) { b }
+            def <X> List<X> wrap(X x) { [x] }
+            def <X, Y> Pair<X, Y> idPair(Pair<X, Y> p) { p }
+            void test(List<Number> numbers, List<Integer> integers) {
+                Holder<Number> exact = new Holder<>(numbers)
+                Holder<? extends Number> cov = new Holder<>(integers)
+                Holder<? super Number> contra = new Holder<>(numbers)
+                Pair<String, ? super Number> mixed = new Pair<>('a', 1)
+                Box<String> nested = id(new Box<>())
+                Pair<String, Number> tagged = idPair(new Pair<>('ok'))
+                List<List<String>> wrappedDiamond = wrap(new ArrayList<>())
+                assert exact.items == numbers && cov.items == integers && contra.items == numbers && mixed.first == 'a' && nested.value == null && tagged.tag == 'ok' && wrappedDiamond.size() == 1
+            }
+            test([1, 2.5d], [1, 2])
+        '''
+
+        // diamond passed as argument to method expecting Holder<Number>
+        shouldFailWithMessages '''
+            class Holder<T> {
+                List<T> items
+                Holder(List<T> items) { this.items = items }
+            }
+            void takes(Holder<Number> h) {}
+            void test(List<Integer> integers) {
+                takes(new Holder<>(integers))
+            }
+        ''',
+            'java.util.List<java.lang.Integer>'
+
+        // diamond wrapped in generic calls (invariant, wildcard-rejecting, unrelated, fixed-supertype subclass, and non-empty enclosing-placeholder targets)
+        shouldFailWithMessages '''
+            class Holder<T> {
+                List<T> items
+                Holder(List<T> items) { this.items = items }
+            }
+            class StrList<X> extends ArrayList<String> {}
+            class ListPair<A, B> {
+                ListPair(List<B> items) {}
+            }
+            def <X> X id(X x) { x }
+            def <X> List<X> wrap(X x) { [x] }
+            def <X, Y> ListPair<X, Y> idPair(ListPair<X, Y> p) { p }
+            void test(List<Integer> integers) {
+                Holder<Number> h = id(new Holder<>(integers))
+                Holder<? super Number> h2 = id(new Holder<>(integers))
+                Map<String, Integer> m = id(new ArrayList<>())
+                List<Set<String>> badWrapped = wrap(new ArrayList<>())
+                List<Integer> badSub = id(new StrList<>())
+                ListPair<String, Number> badPair = idPair(new ListPair<>(integers))
+            }
+        ''',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Cannot assign value of type java.util.ArrayList',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Cannot call ListPair#<init>(java.util.List<Y>)',
+            'Incompatible generic argument types'
+
+        // diamond with supertype target
+        shouldFailWithMessages '''
+            class Base<A> {
+                Base(List<A> items) {}
+            }
+            class Sub<B> extends Base<B> {
+                Sub(List<B> items) { super(items) }
+            }
+            void test(List<Integer> integers) {
+                Base<Number> b = new Sub<>(integers)
+            }
+        ''',
+            'java.util.List<java.lang.Integer>'
+
+        // diamond with wildcard target whose concrete bound rejects argument
+        shouldFailWithMessages '''
+            class Holder<T> {
+                Holder(List<T> items) {}
+            }
+            void test(List<Integer> integers) {
+                Holder<? super Number> h = new Holder<>(integers)
+            }
+        ''',
+            'java.util.List<java.lang.Integer>'
     }
 
     // GROOVY-12766
@@ -7450,11 +7588,39 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
         ''',
             'Cannot assign'
 
-        // unrelated nested generic call
+        // enclosing unbounded U does not satisfy <T extends Number>
         shouldFailWithMessages '''
-            static <T> List<T> wrap(T x) { [x] }
-            List<Set<String>> unrelated = wrap(Collections.singletonList('a'))
+            static <T extends Number> List<T> numbers() { Collections.emptyList() }
+            def <U> List<U> bad() {
+                List<U> list = numbers()
+                list
+            }
         ''',
+            'Cannot assign'
+
+        // non-static generic method on parameterized receiver with mismatched receiver type arg
+        shouldFailWithMessages '''
+            class Box<X> {
+                <Y> Map<X, Y> makeMap() { Collections.emptyMap() }
+            }
+            void test(Box<String> box) {
+                Map<Integer, Integer> m = box.makeMap()
+            }
+        ''',
+            'Cannot assign'
+
+        // wildcard target incompatible with method upper bound, unrelated nested generic call, and multi-statement closure
+        shouldFailWithMessages '''
+            import java.util.function.Supplier
+            static <T extends Number> List<T> numbers() { Collections.emptyList() }
+            static <T> Supplier<T> toSupplier(Supplier<T> s) { s }
+            static <T> List<T> wrap(T x) { [x] }
+            List<? extends String> bad = numbers()
+            List<Set<String>> unrelated = wrap(Collections.singletonList('a'))
+            Supplier<List<String>> multi = toSupplier { def x = 1; Collections.emptyList() }
+        ''',
+            'Cannot assign',
+            'Cannot assign',
             'Cannot assign'
     }
 
@@ -7499,6 +7665,111 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot call'
     }
 
+    // GROOVY-12776, GROOVY-12777
+    @Test
+    void testOpenGenericCallContexts() {
+        // valid constructor/method references in assignment, argument, return, lambda/closure return, ternary, and void SAM
+        assertScript '''
+            import java.util.function.*
+            class C {
+                static <T extends Number> void takeNumber(T t) {}
+            }
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+            def <T> Consumer<T> toConsumer(Consumer<T> c) { c }
+            String useFn(Function<String, StringBuilder> fn) { fn.apply('hi').toString() }
+            void useConsumer(Consumer<Integer> c) { c.accept(1) }
+            Function<CharSequence, StringBuilder> makeFn() { toFunction(StringBuilder::new) }
+
+            Function<String, StringBuilder> f1 = toFunction(StringBuilder::new)
+            Function<Integer, StringBuilder> f2 = toFunction(StringBuilder::new)
+            Supplier<Function<String, StringBuilder>> s1 = () -> toFunction(StringBuilder::new)
+            Supplier<Function<String, StringBuilder>> s2 = { toFunction(StringBuilder::new) }
+            boolean flag = true
+            Function<String, StringBuilder> f3 = flag ? toFunction(StringBuilder::new) : { String x -> new StringBuilder(x) }
+            Consumer<String> c1 = toConsumer(StringBuilder::new)
+            Map<String, Integer> m = Collections.singletonMap('k', null)
+
+            assert f1.apply('a').toString() == 'a'
+            assert f2.apply(16).capacity() == 16
+            assert useFn(toFunction(StringBuilder::new)) == 'hi'
+            assert makeFn().apply('ok').toString() == 'ok'
+            assert s1.get().apply('lam').toString() == 'lam'
+            assert s2.get().apply('clo').toString() == 'clo'
+            assert f3.apply('ter').toString() == 'ter'
+            c1.accept('ignored')
+            useConsumer(toConsumer(C::takeNumber))
+            assert m == [k: null]
+        '''
+
+        // open generic call in argument position, method return, lambda return, closure return, nested call, and ternary
+        shouldFailWithMessages '''
+            import java.util.function.*
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+            void use(Function<Object, Object> fn) {}
+            Function<Object, Object> ret() { toFunction(StringBuilder::new) }
+            void test(boolean flag) {
+                use(toFunction(StringBuilder::new))
+                Supplier<Function<Object, Object>> s1 = () -> toFunction(StringBuilder::new)
+                Supplier<Function<Object, Object>> s2 = { toFunction(StringBuilder::new) }
+                List<Function<Object, Object>> nested = Collections.singletonList(toFunction(StringBuilder::new))
+                Function<Object, Object> ter = flag ? toFunction(StringBuilder::new) : Function.identity()
+                Map<Integer, String> badMap = Collections.singletonMap('k', null)
+            }
+        ''',
+            'Cannot assign',
+            'Cannot call',
+            'Cannot return',
+            'Cannot return',
+            'Cannot assign',
+            'Cannot assign',
+            'Cannot assign'
+    }
+
+    // GROOVY-12766, GROOVY-12776
+    @Test
+    void testOpenOuterTypeParameterAndPolyLiteralEdgeCases() {
+        // bounded outer type variable inner class construction and bounded/F-bounded open outer type parameters
+        assertScript '''
+            class Outer<T> {
+                class Inner {
+                    T value
+                    Inner(T value) { this.value = value }
+                }
+            }
+            class Box<A, R> {
+                A first
+                R second
+                Box(A first, R second) { this.first = first; this.second = second }
+            }
+            def <O extends Outer<String>> String makeInner(O o) { new Outer.Inner(o, 'ok').value }
+            def <A, K> Box<A, List<K>> makeBox(A a) { new Box<A, List<K>>(a, Collections.<K>emptyList()) }
+            def <R, A extends Comparable<A>> R unwrapComp(Box<A, R> b) { b.second }
+            def <R, A extends Number> R unwrapNum(Box<A, R> b) { b.second }
+
+            assert makeInner(new Outer<String>()) == 'ok'
+            List<String> l1 = unwrapComp(makeBox('tag'))
+            List<String> l2 = unwrapNum(makeBox(1))
+            assert l1.isEmpty() && l2.isEmpty()
+        '''
+
+        // invalid poly-literal widening to bounded rigid type variable,
+        // bare bounded placeholder failure, and out-of-bound open outer type parameter argument
+        shouldFailWithMessages '''
+            class Box<A, R> {}
+            def <T> List<T> combine(List<T> xs, T extra) { xs }
+            def <U extends Number> List<U> badWiden(U u) { combine([1], u) }
+            def <R, A extends List<Number>> List<R> bareOpen(A a) { Collections.emptyList() }
+            def <R, A extends Number> R unwrapNum(Box<A, R> b) { null }
+            def <A, K> Box<A, List<K>> makeBox(A a) { new Box<>() }
+
+            List<String> s = bareOpen(['x'])
+            List<String> m = unwrapNum(makeBox('not-a-number'))
+        ''',
+            'Cannot call',
+            'Cannot call',
+            'Cannot call'
+    }
+
     // GROOVY-12766
     @Test
     void testMethodExplicitTypeArgumentCountMismatch() {
@@ -7523,6 +7794,204 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Incorrect number of method type arguments; required 1',
             'Incorrect number of method type arguments; required 2',
             'Incorrect number of method type arguments; required 2'
+    }
+
+    // GROOVY-12776, GROOVY-12777
+    @Test
+    void testTargetTypingConditionalAndClosureReturnSoundness() {
+        assertScript '''
+            import java.util.function.*
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+            void test(boolean flag) {
+                Function<String, StringBuilder> f1 = flag ? toFunction(StringBuilder::new) : null
+                Function<String, StringBuilder> f2 = flag ? null : toFunction(StringBuilder::new)
+                List<Number> l1 = flag ? Collections.emptyList() : [1]
+                Map<String, Number> m1 = flag ? Collections.emptyMap() : [a: 1]
+                Iterable rawIt = { ['a', 'b'].iterator() }
+                assert f1.apply('hi').toString() == 'hi'
+                assert f2 == null
+                assert l1.isEmpty() && m1.isEmpty()
+                assert rawIt.iterator().next() == 'a'
+            }
+            test(true)
+        '''
+
+        shouldFailWithMessages '''
+            import java.util.function.*
+            class C {
+                static <T extends Number> void takeNumber(T t) {}
+            }
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+            def <T> Consumer<T> toConsumer(Consumer<T> c) { c }
+            void test(boolean flag) {
+                Function<Object, Object> f1 = flag ? toFunction(StringBuilder::new) : null
+                Function<Object, Object> f2 = flag ? null : toFunction(StringBuilder::new)
+                Consumer<String> c1 = flag ? toConsumer(C::takeNumber) : { String s -> }
+                Function<Object, Object> f3 = toFunction(StringBuilder::new) ?: Function.identity()
+                List<Integer> ints = [1]
+                Supplier<List<Number>> s1 = { ints }
+                Supplier<List<Number>> s2 = () -> ints
+                Closure<List<Number>> cl = { -> ints }
+                Iterable<Object> badIt = { ['a', 'b'].iterator() }
+                List<?> wild = flag ? [] : null
+                wild.add(1)
+            }
+        ''',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Cannot return value of type java.util.ArrayList<java.lang.Integer> for closure expecting java.util.List<java.lang.Number>',
+            'Cannot return value of type java.util.ArrayList<java.lang.Integer> for lambda expecting java.util.List<java.lang.Number>',
+            'Cannot return value of type java.util.ArrayList<java.lang.Integer> for closure expecting java.util.List<java.lang.Number>',
+            'Cannot return value of type java.util.Iterator<java.lang.String> for closure expecting java.util.Iterator<java.lang.Object>',
+            'Cannot call java.util.ArrayList#add(capture-of ?) with arguments [int]'
+    }
+
+    // GROOVY-12778
+    @Test
+    void testSelfBoundedMethodReferenceInferenceVariants() {
+        for (ann in ['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic']) {
+            assertScript """
+                import java.util.function.*
+                $ann
+                class C {
+                    static <T extends Comparable<? super T>> T max(T a, T b) { a.compareTo(b) >= 0 ? a : b }
+                    static <T extends Comparable<? super T>> T same(T t) { t }
+                    static <T> BinaryOperator<T> toBinaryOperator(BinaryOperator<T> b) { b }
+                    static <A, R> Function<A, R> toFunction(Function<A, R> f) { f }
+                    static <A, R> R apply(A a, Function<A, R> f) { f.apply(a) }
+                    static <U extends Comparable<U>> BinaryOperator<U> lift() { toBinaryOperator(C::max) }
+                    static void run() {
+                        BinaryOperator<String> op = toBinaryOperator(C::max)
+                        Function<String, String> f = toFunction(C::same)
+                        BinaryOperator<Integer> lifted = C.<Integer>lift()
+                        assert op.apply('a', 'b') == 'b'
+                        assert f.apply('ok') == 'ok'
+                        assert apply('hi', C::same) == 'hi'
+                        assert lifted.apply(1, 2) == 2
+                    }
+                }
+                C.run()
+            """
+        }
+
+        shouldFailWithMessages '''
+            import java.util.function.*
+            class C {
+                static <T extends Comparable<? super T>> T max(T a, T b) { a.compareTo(b) >= 0 ? a : b }
+                static <T extends Comparable<? super T>> T same(T t) { t }
+            }
+            def <T> BinaryOperator<T> toBinaryOperator(BinaryOperator<T> b) { b }
+            def <A, R> Function<A, R> toFunction(Function<A, R> f) { f }
+            def op1 = toBinaryOperator(C::max)
+            BinaryOperator<Object> op2 = toBinaryOperator(C::max)
+            Function<Object, Object> f1 = toFunction(C::same)
+            def f2 = toFunction(C::same)
+        ''',
+            'Cannot assign',
+            'Cannot assign',
+            'Cannot assign',
+            'Cannot assign'
+    }
+
+    // GROOVY-12780
+    @Test
+    void testComparatorComparingWithGenericReceiverMethodReference() {
+        for (ann in ['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic']) {
+            assertScript """
+                $ann
+                class Box<T> {
+                    T value
+                    Box(T value) { this.value = value }
+                    T getValue() { value }
+                }
+                $ann
+                class Runner {
+                    static void run() {
+                        def entries = new ArrayList<Map.Entry<String, Integer>>([b: 2, a: 1].entrySet())
+                        Comparator<Map.Entry<String, Integer>> byKey = Comparator.comparing(Map.Entry::getKey)
+                        Comparator<Map.Entry<String, Integer>> byVal = Comparator.comparing(Map.Entry::getValue)
+                        Comparator<Map.Entry<? extends String, Integer>> byWildKey = Comparator.comparing(Map.Entry::getKey)
+                        Comparator<Map.Entry<String, Integer>> byKeyCI = Comparator.comparing(Map.Entry::getKey, String.CASE_INSENSITIVE_ORDER)
+                        Comparator<Map.Entry<String, Integer>> byKeyRev = Comparator.comparing(Map.Entry::getKey, Comparator.reverseOrder())
+                        Comparator<Optional<String>> byOpt = Comparator.comparing(Optional::get)
+                        Comparator<Box<String>> byBox = Comparator.comparing(Box::getValue)
+
+                        assert entries.sort(false, byKey)*.key == ['a', 'b']
+                        assert entries.stream().sorted(Comparator.comparing(Map.Entry::getKey)).toList()*.key == ['a', 'b']
+                        assert entries.sort(false, byVal)*.value == [1, 2]
+                        assert byWildKey.compare(Map.entry('a', 1), Map.entry('b', 2)) < 0
+                        assert byKeyCI.compare(Map.entry('a', 1), Map.entry('A', 2)) == 0
+                        assert entries.sort(false, byKeyRev)*.key == ['b', 'a']
+                        assert byOpt.compare(Optional.of('a'), Optional.of('b')) < 0
+                        assert byBox.compare(new Box<String>('a'), new Box<String>('b')) < 0
+                    }
+                }
+                Runner.run()
+            """
+        }
+
+        shouldFailWithMessages '''
+            import java.util.function.Function
+            void test() {
+                Comparator<Map.Entry<Object, Integer>> bad1 = Comparator.comparing(Map.Entry::getKey)
+                Comparator<Map.Entry> bad2 = Comparator.comparing(Map.Entry::getKey)
+                Comparator<Map.Entry<?, Integer>> bad3 = Comparator.comparing(Map.Entry::getKey)
+                Comparator<?> bad4 = Comparator.comparing(Map.Entry::getKey)
+                def bad5 = Comparator.comparing(Map.Entry::getKey)
+                Function<Map.Entry, Comparable> bad6 = Map.Entry::getKey
+                Comparator<Optional<Object>> bad7 = Comparator.comparing(Optional::get)
+                Comparator<Map.Entry<String, Integer>> bad8 = Comparator.comparing(Map.Entry::getKey, Comparator.<Integer>naturalOrder())
+                Comparator<Map.Entry<Object, Integer>> bad9 = Comparator.comparing(Map.Entry::getKey, Comparator.reverseOrder())
+            }
+        ''',
+            'Cannot assign',
+            'Cannot assign',
+            'Cannot assign',
+            'Cannot assign',
+            'Cannot assign',
+            'Invalid return type',
+            'Cannot assign',
+            'Cannot assign',
+            'Cannot assign'
+    }
+
+    // GROOVY-12765, GROOVY-12766, GROOVY-12776
+    @Test
+    void testGenericsCornerCasesForTargetTypingAndLiterals() {
+        assertScript '''
+            import java.util.function.Function
+            def <T, U extends T> List<T> wrap(U u) { [u] }
+            def <T> List<T> join(List<T> a, List<T> b) { a }
+            def <T> void acceptPair(T a, T b) {}
+
+            assert wrap('ok') == ['ok']
+            List<List<String>> ll = [[]]
+            List<Map<String, Integer>> lm = [[:]]
+            assert join([[]], [['a']]) == [[]]
+            assert join([[:]], [[a: 1]]) == [[:]]
+            Function<String, Integer> fn = { String s -> s.length() }
+            acceptPair(fn, { String s -> 1 })
+            assert ll == [[]] && lm == [[:]]
+        '''
+
+        shouldFailWithMessages '''
+            import java.util.function.Function
+            class IntBox<T> extends ArrayList<Integer> {}
+            def <T> T id(T x) { x }
+            def <T> List<T> badWrap() { ['x'] }
+            def <T, R> Function<T, R> toFunction(Function<T, R> fn) { fn }
+            void test() {
+                Set<String> s1 = id(new ArrayList<>())
+                List<String> s2 = id(new IntBox<>())
+                Function<String, Integer> f = toFunction({ String s -> throw new RuntimeException() })
+            }
+        ''',
+            'Incompatible generic argument types',
+            'Cannot assign',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types'
     }
 
     // GROOVY-12757
@@ -8697,6 +9166,46 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             def container = GenericsUtils.makeClassSafe0(ClassHelper.make(raw), xGt)
             assert StaticTypeCheckingVisitor.inferLoopElementType(container).is(xPlaceholder)
         }
+
+        // Unified resolveAgainstTargetType & inferDiamondType0 propagation in return, closure/lambda, ternary
+        shouldFailWithMessages '''
+            void test(boolean c, List<String> a, List<Integer> b) {
+                List<String> x = c ? a : b
+            }
+        ''',
+            'Incompatible generic argument types. Cannot assign java.util.List<java.lang.Integer> to: java.util.List<java.lang.String>'
+
+        shouldFailWithMessages '''
+            List<String> m(List<Integer> ints) {
+                return new ArrayList<>(ints)
+            }
+        ''',
+            'Incompatible generic argument types. Cannot assign java.util.ArrayList<java.lang.Integer> to: java.util.List<java.lang.String>'
+
+        shouldFailWithMessages '''
+            class Holder<T> { Holder(List<T> items) {} }
+            Holder<Number> m(List<Integer> ints) {
+                return new Holder<>(ints)
+            }
+        ''',
+            'Cannot call Holder#<init>(java.util.List<java.lang.Number>) with arguments [java.util.List<java.lang.Integer>]'
+
+        shouldFailWithMessages '''
+            import java.util.function.Supplier
+            class Holder<T> { Holder(List<T> items) {} }
+            Supplier<Holder<Number>> m(List<Integer> ints) {
+                return () -> new Holder<>(ints)
+            }
+        ''',
+            'Cannot call Holder#<init>(java.util.List<java.lang.Number>) with arguments [java.util.List<java.lang.Integer>]'
+
+        shouldFailWithMessages '''
+            class Holder<T> { Holder(List<T> items) {} }
+            Holder<Number> m(boolean c, List<Integer> ints) {
+                c ? new Holder<>(ints) : new Holder<Number>([])
+            }
+        ''',
+            'Cannot call Holder#<init>(java.util.List<java.lang.Number>) with arguments [java.util.List<java.lang.Integer>]'
     }
 
     @Test
@@ -8751,6 +9260,263 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
                 }
             }
         ''', 'Incompatible generic argument types. Cannot assign java.lang.Integer to: T'
+    }
+
+    @Test
+    void testTargetTypingPurenessAndAicDiamonds() {
+        // AIC diamond with overloaded super constructors, varargs super constructor,
+        // instance-method synthetic outer receiver, and captured local variable
+        assertScript '''
+            class AicBox<T> {
+                final String kind
+                final T value
+                AicBox(String tag) { this.kind = "tag:$tag"; this.value = null }
+                AicBox(T value) { this.kind = 'val'; this.value = value }
+            }
+            class VarBox<T> {
+                final List<T> items
+                VarBox(String ignored) { this.items = Collections.emptyList() }
+                VarBox(T... items) { this.items = Arrays.asList(items) }
+            }
+            class Outer<T> {
+                final T value
+                Outer(T value) { this.value = value }
+            }
+            class Inner<T> {
+                final T value
+                Inner() { this.value = null }
+                Inner(T value) { this.value = value }
+            }
+            class Runner {
+                String prefix = 'p'
+                void verify() {
+                    int captured = 7
+                    AicBox<Integer> byVal = new AicBox<>(42) {
+                        int read() { value + captured }
+                    }
+                    AicBox<Integer> byTag = new AicBox<>('init') {
+                        String describe() { "$prefix:$kind" }
+                    }
+                    VarBox<Integer> varBox = new VarBox<>(1, 2, 3) {
+                        int total() { items.sum() as int }
+                    }
+                    Outer<Inner<String>> nestedDiamond = new Outer<>(new Inner<>())
+                    assert byVal.value == 42 && byVal.kind == 'val'
+                    assert byTag.value == null && byTag.kind == 'tag:init'
+                    assert varBox.items == [1, 2, 3]
+                    assert nestedDiamond.value instanceof Inner && nestedDiamond.value.value == null
+                }
+            }
+            new Runner().verify()
+        '''
+
+        // Invalid AIC diamond must be rejected just like a normal diamond (no unsound silent cast)
+        shouldFailWithMessages '''
+            class Holder<T> {
+                List<T> items
+                Holder(List<T> items) { this.items = items }
+            }
+            class Runner {
+                void bad(List<Integer> ints) {
+                    int captured = 1
+                    Holder<Number> h = new Holder<>(ints) {
+                        int sizePlus() { items.size() + captured }
+                    }
+                }
+            }
+        ''',
+            'Cannot call Holder#<init>(java.util.List<java.lang.Number>) with arguments [java.util.List<java.lang.Integer>]'
+
+        // Closure passed to non-SAM target-typed parameter must be rejected,
+        // and invalid nested diamond inside diamond must be rejected
+        shouldFailWithMessages '''
+            class Outer<T> { Outer(T value) {} }
+            class Inner<T> { Inner(T value) {} }
+            void bad() {
+                List<String> xs = Collections.singletonList({ 1 })
+                Outer<Inner<String>> nestedBad = new Outer<>(new Inner<>(1))
+            }
+        ''',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types. Cannot assign Outer<Inner<java.lang.Integer>> to: Outer<Inner<java.lang.String>>'
+    }
+
+    @Test
+    void testTargetTypingDiamondAndOpenBoundEdgeCases() {
+        // Additional TargetTypeResolver / FunctorSignatureResolver / AIC refinement edge cases
+        assertScript '''
+            import java.util.function.BinaryOperator
+            import java.util.function.Consumer
+            import java.util.function.Function
+            import java.util.function.Supplier
+
+            class Box<T> {
+                final T value
+                Box() { this.value = null }
+                Box(T value) { this.value = value }
+            }
+            class VarHolder<T> {
+                final List<T> items
+                VarHolder(T... items) { this.items = Arrays.asList(items) }
+            }
+            class NumBox<T extends Number> {
+                final T value
+                NumBox() { this.value = null }
+                NumBox(T value) { this.value = value }
+            }
+            class Pair<A, B> {
+                final A first
+                final B second
+                Pair(A a, B b) { this.first = a; this.second = b }
+            }
+            class ListBox<T extends List<String>> {
+                final T value
+                ListBox(T value) { this.value = value }
+            }
+            class Outer<E> {
+                def <T> List<T> fromOuter(E e) { Collections.emptyList() }
+                def <U> List<U> withOuterAndExplicit(E e, U u) { Collections.singletonList(u) }
+                def List<String> callOwnExplicit(E e) { this.<String>withOuterAndExplicit(e, 'self') }
+            }
+            class Helpers {
+                static <A, B> Pair<A, B> pair(A a, B b) { new Pair<A, B>(a, b) }
+                static <T, U> List<T> makeList() { Collections.emptyList() }
+                static <T> T[] emptyArr() { null }
+                static <T> List<T>[] emptyListArr() { null }
+                static <T> T runSup(Supplier<T> s) { s.get() }
+                static <T> Supplier<T> toSupplier(Supplier<T> s) { s }
+                static <T, R> R applyFn(Function<T, R> f, T x) { f.apply(x) }
+                static <T, U extends T> List<T> depOpen(List<U> xs) { new ArrayList<T>(xs) }
+                static <T, U> List<T> bareOpen(U x) { Collections.emptyList() }
+                static <T, U extends List<String>> List<T> boundedListOpen(U x) { Collections.emptyList() }
+                static <T, V extends List<String>, U extends V> List<T> chainedListOpen(U x) { Collections.emptyList() }
+                static <T, U extends Collection<String> & List<String>> List<T> multiBoundListOpen(U x) { Collections.emptyList() }
+                static <T, U extends List<T>> List<T> depListOpen(U x) { x }
+                static <T, U extends Comparable<U>> List<T> openBoundedWildcard(List<? extends U> xs) { Collections.emptyList() }
+                static <T, U, V> List<T> openMethodRef(java.util.function.BiFunction<V, T, U> fn) { Collections.emptyList() }
+                static <T> Iterable<T> withConcreteConsumer(Consumer<Object> body) { body.accept('ok'); Collections.emptyList() }
+                static <T> T combine(Collection<T> xs, BinaryOperator<T> op) { xs.iterator().next() }
+                static String joinTwo(Object a, Object b) { "$a$b" }
+                static int addInts(int a, int b) { a + b }
+            }
+
+            Box<List<String>> listDiamond = new Box<>([])
+            Box<Map<String, Integer>> mapDiamond = new Box<>([:])
+            Box<List<String>> nestedCallDiamond = new Box<>(Collections.emptyList())
+            ListBox<?> boundedWildcardPolyDiamond = new ListBox<>([])
+            VarHolder<List<String>> varDiamond = new VarHolder<>(['a'], ['b'])
+            @groovy.transform.ASTTest(phase=INSTRUCTION_SELECTION, value={
+                def innerType = node.rightExpression.arguments[0].getNodeMetaData(INFERRED_TYPE)
+                assert innerType.toString(false) == 'Box<java.lang.String>'
+            })
+            Box<Box<String>> nestedDiamond = new Box<>(new Box<>())
+            Pair<Box<String>, Integer> diamondInGenericCall = Helpers.pair(new Box<>(), 1)
+            @groovy.transform.ASTTest(phase=INSTRUCTION_SELECTION, value={
+                def innerBox = node.rightExpression.arguments[0].arguments[0].getNodeMetaData(INFERRED_TYPE)
+                assert innerBox.toString(false) == 'Box<java.lang.String>'
+            })
+            Pair<Box<Box<String>>, Integer> nestedDiamondInGenericCall = Helpers.pair(new Box<>(new Box<>()), 2)
+            Pair<Box<List<String>>, Integer> nestedCallInGenericDiamond = Helpers.pair(new Box<>(Collections.emptyList()), 3)
+            Pair<NumBox<?>, Integer> wildcardBoundedDiamondInCall = Helpers.pair(new NumBox<>(), 4)
+            Supplier<List<String>> openClosureSup = Helpers.toSupplier { Collections.emptyList() }
+            NumBox<?> unboundedBoundedDiamond = new NumBox<>()
+            NumBox<?> unboundedBoundedDiamondWithArg = new NumBox<>(1)
+            List<String> extraUnusedTp = Helpers.makeList()
+            String[] targetTypedArr = Helpers.emptyArr()
+            List<String>[] targetTypedListArr = Helpers.emptyListArr()
+            List<String[]> targetTypedArrInCall = Collections.singletonList(Helpers.emptyArr())
+            Object emptyClosureOpenSam = Helpers.runSup { -> }
+            List<Number> depOpenRes = Helpers.depOpen([1, 2])
+            List<String> bareOpenRes = Helpers.bareOpen(123)
+            List<String> bareOpenUnboundRes = Helpers.bareOpen([])
+            List<String> bareOpenCallRes = Helpers.bareOpen(Collections.emptyList())
+            List<String> boundedListOpenRes = Helpers.boundedListOpen(Collections.emptyList())
+            List<String> chainedListOpenRes = Helpers.chainedListOpen(Collections.emptyList())
+            List<String> multiBoundListOpenRes = Helpers.multiBoundListOpen(Collections.emptyList())
+            List<String> depListOpenRes = Helpers.depListOpen(Collections.emptyList())
+            List<String> openWildRes = Helpers.openBoundedWildcard(['a'])
+            List<String> openWildUnboundRes = Helpers.openBoundedWildcard([])
+            List<String> openRefRes = Helpers.openMethodRef(Helpers::joinTwo)
+            def concreteSamOpenRes = Helpers.withConcreteConsumer { Object x -> x.toString() }
+            assert Helpers.combine([1, 2, 3], Helpers.&addInts) == 1
+            Outer rawOuter = new Outer()
+            List<String> rawOuterRes = rawOuter.fromOuter('any')
+            Outer<Integer> typedOuter = new Outer<>()
+            List<String> explicitWithOuter = typedOuter.<String>withOuterAndExplicit(1, 'ok')
+            List<String> selfExplicitWithOuter = typedOuter.callOwnExplicit(1)
+            Pair<CharSequence, Integer> nestedMethodRef = Helpers.pair(Helpers.applyFn(StringBuilder::new, 'ok'), 2)
+
+            // AIC constructor refinement guards: null, Object, LUB ternary, and cast-null overload disambiguation
+            Object objArg = 'x'
+            boolean flag = true
+            Box<Object> aicNull = new Box<>(null) {}
+            Box<Object> aicObj = new Box<>(objArg) {}
+            Box<Object> aicLub = new Box<>(flag ? 'a' : 1) {}
+            class OverloadedSuper {
+                final String picked
+                OverloadedSuper(String s, int n) { this.picked = 'String:' + s + ':' + n }
+                OverloadedSuper(CharSequence cs, int n) { this.picked = 'CharSequence:' + cs + ':' + n }
+            }
+            OverloadedSuper aicCastNull = new OverloadedSuper((String) null, 7) {}
+
+            assert listDiamond.value == [] && mapDiamond.value == [:] && nestedCallDiamond.value == []
+            assert boundedWildcardPolyDiamond.value == []
+            assert varDiamond.items == [['a'], ['b']] && nestedDiamond.value instanceof Box
+            assert diamondInGenericCall.first instanceof Box && diamondInGenericCall.second == 1
+            assert nestedDiamondInGenericCall.first instanceof Box && nestedDiamondInGenericCall.second == 2
+            assert nestedCallInGenericDiamond.first.value == [] && nestedCallInGenericDiamond.second == 3
+            assert wildcardBoundedDiamondInCall.first.value == null && wildcardBoundedDiamondInCall.second == 4
+            assert openClosureSup.get() == []
+            assert unboundedBoundedDiamond.value == null && unboundedBoundedDiamondWithArg.value == 1
+            assert extraUnusedTp == [] && targetTypedArr == null && targetTypedListArr == null && targetTypedArrInCall == [null]
+            assert emptyClosureOpenSam == null && depOpenRes == [1, 2] && bareOpenRes == [] && bareOpenUnboundRes == [] && bareOpenCallRes == []
+            assert boundedListOpenRes == [] && chainedListOpenRes == [] && multiBoundListOpenRes == [] && depListOpenRes == []
+            assert openWildRes == [] && openWildUnboundRes == [] && openRefRes == [] && concreteSamOpenRes == []
+            assert rawOuterRes == [] && explicitWithOuter == ['ok'] && selfExplicitWithOuter == ['self']
+            assert nestedMethodRef.first.toString() == 'ok' && nestedMethodRef.second == 2
+            assert aicNull.value == null && aicObj.value == 'x' && aicLub.value == 'a'
+            assert aicCastNull.picked == 'String:null:7'
+        '''
+
+        // Invalid nested diamond inside generic call, incompatible parameterized diamond targets,
+        // and open type-parameter upper-bound violations must fail cleanly
+        shouldFailWithMessages '''
+            class Box<T> {
+                Box() {}
+                Box(T v) {}
+            }
+            class Pair<A, B> { Pair(A a, B b) {} }
+            class BadDiamonds<E extends List<String>> {
+                static <A, B> Pair<A, B> pair(A a, B b) { new Pair<A, B>(a, b) }
+                static <T, U extends Number> List<T> boundedNumOpen(U x) { Collections.emptyList() }
+                static <T, U extends Collection<Integer> & List<String>> List<T> conflictingBoundsOpen(U x) { Collections.emptyList() }
+                static <T, V extends List<String>, U extends V> List<T> chainedListOpen(U x) { Collections.emptyList() }
+                def <T, U extends E> List<T> rigidBoundOpen(U x) { Collections.emptyList() }
+                def <T, V extends E, U extends V> List<T> chainedRigidOpen(U x) { Collections.emptyList() }
+                void bad() {
+                    Pair<Set<String>, Integer> p1 = pair(new ArrayList<>(), 1)
+                    Pair<Box<String>, Integer> p2 = pair(new Box<>() {}, 1)
+                    Pair<Box<String>, Integer> p3 = pair(new Box<>(1), 1)
+                    Set<String> s1 = new ArrayList<>()
+                    Set<String> s2 = new ArrayList<>(Collections.emptyList())
+                    List<String> o1 = boundedNumOpen(Collections.emptyList())
+                    List<String> o2 = conflictingBoundsOpen(Collections.emptyList())
+                    List<String> o3 = rigidBoundOpen(Collections.emptyList())
+                    List<String> o4 = chainedListOpen(new ArrayList<Integer>())
+                    List<String> o5 = chainedRigidOpen(new ArrayList<String>())
+                }
+            }
+        ''',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Cannot assign value of type java.util.ArrayList<java.lang.Object> to variable of type java.util.Set<java.lang.String>',
+            'Cannot assign value of type java.util.ArrayList',
+            'Cannot call',
+            'Cannot call',
+            'Cannot call',
+            'Cannot call',
+            'Cannot call'
     }
 
     //--------------------------------------------------------------------------
