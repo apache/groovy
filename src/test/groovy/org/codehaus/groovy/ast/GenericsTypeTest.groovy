@@ -276,6 +276,111 @@ public class GenericsTypeTest extends GenericsTestCase {
         assert GenericsType.reachesTypeVariable(cycA, cycB)
     }
 
+    @Test
+    void testInferencePlaceholderBoundContainmentSoundness() {
+        ClassNode infNum = ClassHelper.makeWithoutCaching('#T')
+        infNum.genericsPlaceHolder = true
+        infNum.usingGenerics = true
+        infNum.setRedirect(ClassHelper.Number_TYPE)
+        GenericsType infNumGt = new GenericsType(infNum, [ClassHelper.Number_TYPE] as ClassNode[], null)
+        infNumGt.placeholder = true
+        infNum.genericsTypes = [infNumGt] as GenericsType[]
+
+        ClassNode listInfNum = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, infNumGt)
+        ClassNode listExtInfNum = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, GenericsUtils.buildWildcardType(infNum))
+        GenericsType superInfNum = new GenericsType(ClassHelper.makeWithoutCaching('?'), null, infNum)
+        superInfNum.wildcard = true
+        ClassNode listSuperInfNum = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, superInfNum)
+
+        // List<? extends String> cannot hold #T extends Number (String is final and not a Number)
+        GenericsType targetExtString = extractTypesFromCode('List<? extends String> type').type.asGenericsType()
+        GenericsType targetExtNumber = extractTypesFromCode('List<? extends Number> type').type.asGenericsType()
+        GenericsType targetExtInteger = extractTypesFromCode('List<? extends Integer> type').type.asGenericsType()
+        GenericsType targetExtCharSeq = extractTypesFromCode('List<? extends CharSequence> type').type.asGenericsType()
+        GenericsType targetExtObject = extractTypesFromCode('List<? extends Object> type').type.asGenericsType()
+        GenericsType targetSuperString = extractTypesFromCode('List<? super String> type').type.asGenericsType()
+        GenericsType targetSuperInteger = extractTypesFromCode('List<? super Integer> type').type.asGenericsType()
+
+        assert !targetExtString.isCompatibleWith(listExtInfNum)
+        assert targetExtNumber.isCompatibleWith(listExtInfNum)
+        assert targetExtInteger.isCompatibleWith(listExtInfNum)
+        assert targetExtCharSeq.isCompatibleWith(listExtInfNum) // non-final Number + interface CharSequence may share subtype
+        assert targetExtObject.isCompatibleWith(listExtInfNum)
+        assert !targetSuperString.isCompatibleWith(listSuperInfNum) // String is not a Number
+        assert targetSuperInteger.isCompatibleWith(listSuperInfNum) // Integer <: Number
+        assert targetExtNumber.isCompatibleWith(listInfNum)
+
+        // Target is ? extends #T (inference placeholder upper bound) vs concrete and rigid sources
+        ClassNode listExtNumTarget = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, GenericsUtils.buildWildcardType(infNum))
+        GenericsType targetExtInfNum = GenericsUtils.buildWildcardType(listExtNumTarget)
+        ClassNode listExtInt = extractTypesFromCode('List<? extends Integer> type').type
+        ClassNode listExtStr = extractTypesFromCode('List<? extends String> type').type
+        assert targetExtInfNum.isCompatibleWith(listExtInt)
+        assert !targetExtInfNum.isCompatibleWith(listExtStr)
+
+        // Rigid type variables vs inference placeholder (#T extends Number)
+        ClassNode rigidInt = ClassHelper.makeWithoutCaching('R')
+        rigidInt.genericsPlaceHolder = true
+        rigidInt.usingGenerics = true
+        rigidInt.setRedirect(ClassHelper.Integer_TYPE)
+        GenericsType rigidIntGt = new GenericsType(rigidInt, [ClassHelper.Integer_TYPE] as ClassNode[], null)
+        rigidIntGt.placeholder = true
+        rigidInt.genericsTypes = [rigidIntGt] as GenericsType[]
+
+        ClassNode rigidStr = ClassHelper.makeWithoutCaching('S')
+        rigidStr.genericsPlaceHolder = true
+        rigidStr.usingGenerics = true
+        rigidStr.setRedirect(ClassHelper.STRING_TYPE)
+        GenericsType rigidStrGt = new GenericsType(rigidStr, [ClassHelper.STRING_TYPE] as ClassNode[], null)
+        rigidStrGt.placeholder = true
+        rigidStr.genericsTypes = [rigidStrGt] as GenericsType[]
+
+        ClassNode listExtRigidInt = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, GenericsUtils.buildWildcardType(rigidInt))
+        ClassNode listExtRigidStr = GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, GenericsUtils.buildWildcardType(rigidStr))
+        assert targetExtInfNum.isCompatibleWith(listExtRigidInt) // R extends Integer <: #T extends Number
+        assert !targetExtInfNum.isCompatibleWith(listExtRigidStr) // S extends String not <: #T extends Number
+
+        // ? super R target vs ? super #T source (#T <: R requires R satisfies #T's bounds)
+        GenericsType superRigidInt = new GenericsType(ClassHelper.makeWithoutCaching('?'), null, rigidInt)
+        superRigidInt.wildcard = true
+        GenericsType targetSuperRigidInt = GenericsUtils.buildWildcardType(GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, superRigidInt))
+        GenericsType superRigidStr = new GenericsType(ClassHelper.makeWithoutCaching('?'), null, rigidStr)
+        superRigidStr.wildcard = true
+        GenericsType targetSuperRigidStr = GenericsUtils.buildWildcardType(GenericsUtils.makeClassSafe0(ClassHelper.LIST_TYPE, superRigidStr))
+        assert targetSuperRigidInt.isCompatibleWith(listSuperInfNum) // R extends Integer <: #T extends Number
+        assert !targetSuperRigidStr.isCompatibleWith(listSuperInfNum) // S extends String not <: #T extends Number
+
+        // Multi-bound declaration starting with another non-Object placeholder (U extends R & Runnable)
+        ClassNode owner = new ClassNode('OwnerInter', 1, ClassHelper.OBJECT_TYPE)
+        ClassNode runnableType = ClassHelper.make(Runnable)
+        ClassNode uNode = ClassHelper.makeWithoutCaching('U')
+        uNode.genericsPlaceHolder = true
+        uNode.usingGenerics = true
+        uNode.setRedirect(ClassHelper.Integer_TYPE)
+        GenericsType uDecl = new GenericsType(uNode, [rigidInt, runnableType] as ClassNode[], null)
+        uDecl.placeholder = true
+        uDecl.genericDeclaration = owner
+        owner.genericsTypes = [rigidIntGt, uDecl] as GenericsType[]
+        GenericsType uSingleRef = new GenericsType(uNode, [rigidInt] as ClassNode[], null)
+        uSingleRef.placeholder = true
+        uSingleRef.genericDeclaration = owner
+        assert GenericsType.upperBoundsOf(uSingleRef).toList() == [rigidInt, runnableType]
+
+        // ? extends #T source vs ? extends R target (inference placeholder satisfiability against rigid R)
+        GenericsType targetExtRigidInt = GenericsUtils.buildWildcardType(listExtRigidInt)
+        GenericsType targetExtRigidStr = GenericsUtils.buildWildcardType(listExtRigidStr)
+        assert targetExtRigidInt.isCompatibleWith(listExtInfNum)
+        assert !targetExtRigidStr.isCompatibleWith(listExtInfNum)
+
+        // Self-redirecting placeholder GenericsType with no declaration falls back to [Object]
+        ClassNode selfPh = ClassHelper.makeWithoutCaching('Q')
+        selfPh.genericsPlaceHolder = true
+        selfPh.usingGenerics = true
+        GenericsType selfPhGt = new GenericsType(selfPh, null, null)
+        selfPhGt.placeholder = true
+        assert GenericsType.upperBoundsOf(selfPhGt).toList() == [ClassHelper.OBJECT_TYPE]
+    }
+
     // ------------------ Support methods -------------------------
 
     protected static class StringList extends LinkedList<String> {}

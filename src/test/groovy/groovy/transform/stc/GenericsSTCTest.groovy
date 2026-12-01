@@ -9082,6 +9082,260 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
     }
 
     @Test
+    void testPecsSoundnessAndRuntimeHazardPrevention() {
+        // Producer (? extends) cannot be passed as Consumer (? super T):
+        // passing List<Double> as List<? extends Number> into Collections.copy/fill/addAll
+        // would insert Integer values into a List<Double> and fail with ClassCastException on read.
+        shouldFailWithMessages '''
+            void test(List<? extends Number> producer, List<Integer> src) {
+                Collections.copy(producer, src)
+            }
+        ''',
+            'Cannot call <T> java.util.Collections#copy(java.util.List<? super T>, java.util.List<? extends T>)'
+
+        shouldFailWithMessages '''
+            void test(List<? extends Number> producer) {
+                Collections.fill(producer, 1)
+            }
+        ''',
+            'Cannot call <T> java.util.Collections#fill(java.util.List<? super T>, T)'
+
+        shouldFailWithMessages '''
+            void test(Collection<? extends Number> producer) {
+                Collections.addAll(producer, 1, 2)
+            }
+        ''',
+            'Cannot call <T> java.util.Collections#addAll(java.util.Collection<? super T>, T[])'
+
+        shouldFailWithMessages '''
+            def <T> List<? super T> bad(List<? extends Number> producer) { producer }
+        ''',
+            'Incompatible generic argument types. Cannot assign java.util.List<? extends java.lang.Number> to: java.util.List<? super T>'
+
+        shouldFailWithMessages '''
+            def <T> List<? super T> bad(List<?> unknown) { unknown }
+        ''',
+            'Incompatible generic argument types. Cannot assign java.util.List<?> to: java.util.List<? super T>'
+
+        // Unbounded wildcard List<?> / Set<?> must not be erased to Object for writes:
+        // passing List<String> as List<?> and writing an Integer corrupts heap safety.
+        for (write in ['u[0] = 1', 'u << 1', 'u.push(1)']) {
+            shouldFailWithMessages """
+                void test(List<?> u) {
+                    $write
+                }
+            """,
+                'Cannot'
+        }
+        shouldFailWithMessages '''
+            void test(Set<?> s) {
+                s << 1
+            }
+        ''',
+            'Cannot'
+        shouldFailWithMessages '''
+            def <T> void put(List<T> dst, T value) { dst.add(value) }
+            void test(List<?> u) {
+                put(u, 1)
+            }
+        ''',
+            'Cannot call <T> '
+
+        // Two distinct wildcards represent distinct captures (JLS 5.1.10) and must not unify
+        // for invariant parameters; unifying List<? super Integer> with another List<? super Integer>
+        // could copy an Object from List<Object> into List<Number>.
+        for (paramType in ['List<?>', 'List<? extends Number>', 'List<? super Integer>']) {
+            shouldFailWithMessages """
+                def <T> void same(List<T> a, List<T> b) { a.add(b.get(0)) }
+                void test($paramType a, $paramType b) {
+                    same(a, b)
+                }
+            """,
+                'Cannot call <T> '
+        }
+        shouldFailWithMessages '''
+            def <T> void put(List<T> dst, T value) { dst.add(value) }
+            void test(List<? super Integer> dst, Number n) {
+                put(dst, n)
+            }
+        ''',
+            'Cannot call <T> '
+
+        // Direct field, property, attribute (.@), setter, .with, and bounded type-var receiver writes on wildcard receivers
+        for (code in [
+            'void f(Box<? extends Number> b) { b.value = 1 }',
+            'void f(Box<? extends Number> b) { b.@value = 1 }',
+            'void f(Box<? extends Number> b, List<Integer> l) { b.items = l }',
+            'void f(Box<? extends Number> b, List<Integer> l) { b.@items = l }',
+            'void f(Box<? extends Number> b) { b.with { value = 1 } }',
+            'void f(Box<? extends Number> b) { b.with { pub = 1 } }',
+            'def <B extends Box<? extends Number>> void f(B b) { b.pub = 1 }',
+            'void f(Box<? super Integer> b, Number n) { b.value = n }',
+            'void f(Box<? super Integer> b, Number n) { b.@value = n }',
+            'void f(Box<? super Integer> b, List<Number> l) { b.items = l }',
+            'void f(Box<? super Integer> b, List<Number> l) { b.@items = l }',
+            'void f(Box<?> b) { b.value = 1 }',
+            'void f(Box<?> b) { b.@value = 1 }',
+            'void f(Box<?> b, List<Integer> l) { b.items = l }',
+            'void f(Outer<? extends Number>.Inner i) { i.x = 1 }',
+            'void f(Box<? extends Number> b) { b.pub = 1 }',
+            'void f(Box<? super Integer> b, Number n) { b.pub = n }',
+            'void f(Box<?> b) { b.pub = 1 }',
+        ]) {
+            shouldFailWithMessages """
+                class Box<T> {
+                    T value
+                    public T pub
+                    List<T> items
+                }
+                class Outer<T> {
+                    class Inner {
+                        public T x
+                    }
+                }
+                $code
+            """,
+                'Cannot'
+        }
+
+        // Wildcard containment with type variables (JLS 4.5.1)
+        for (code in [
+            'def <T extends String> List<? super T> bad(List<? super Number> l) { l }',
+            'def <T> List<? super T> bad(List<? super Number> l) { l }',
+            'def <E extends String> List<? super E> bad(List<Number> l) { l }',
+            'def <T> List<? extends T> bad(List<? super Number> l) { l }',
+            'def <T extends Number> List<? extends T> bad(List<? extends Integer> l) { l }',
+            'def <T extends Number, U extends Number> List<? extends U> bad(List<? extends T> l) { l }',
+        ]) {
+            shouldFailWithMessages code, 'Incompatible generic argument types'
+        }
+
+        // Lower-bound nested generics direction: ? super List<Integer> admits supertypes of List<Integer> only
+        for (code in [
+            'List<? super List<Integer>> bad(List<Collection<Number>> x) { x }',
+            'List<? super List<Integer>> bad(List<ArrayList<Integer>> x) { x }',
+            'List<? super List<? extends Number>> bad(List<List<Integer>> x) { x }',
+        ]) {
+            shouldFailWithMessages code, 'Incompatible generic argument types'
+        }
+
+        // F-bounded self-type parameter must reject a class implementing Comparable of an unrelated type
+        shouldFailWithMessages '''
+            class Bad implements Comparable<String> {
+                int compareTo(String o) { 0 }
+            }
+            static <T extends Comparable<? super T>> T maxVal(T a, T b) { a }
+            void test(Bad a, Bad b) {
+                maxVal(a, b)
+            }
+        ''',
+            'Cannot call <T extends java.lang.Comparable<? super T>> '
+
+        // Bounded diamond must not widen ? super Integer past <T extends Number>
+        shouldFailWithMessages '''
+            class NumBox<T extends Number> {
+                T value
+                NumBox(T value) { this.value = value }
+            }
+            void test() {
+                NumBox<? super Integer> b = new NumBox<>('bad')
+            }
+        ''',
+            'Cannot find matching constructor NumBox(java.lang.String)'
+
+        // Positive PECS cases: all valid covariant, contravariant, capture, F-bound, and diamond uses
+        assertScript '''
+            class Box<T> {
+                T value
+                public T pub
+                Box(T value) { this.value = value; this.pub = value }
+            }
+            class NumBox<T extends Number> {
+                T value
+                NumBox(T value) { this.value = value }
+            }
+            class Par implements Comparable<Par> {
+                final int v
+                Par(int v) { this.v = v }
+                int compareTo(Par o) { Integer.compare(v, o.v) }
+            }
+            class Sub extends Par {
+                Sub(int v) { super(v) }
+            }
+            class Pair<K, V> {
+                public K first
+                public V second
+            }
+            class Scope<X> {
+                <T, U extends T> List<? super U> contraScoped(X ignored, List<? super T>... srcs) { srcs[0] }
+            }
+
+            def <T, U extends T> List<? super U> contra(List<? super T> src) { src }
+            def <A, B extends A, C extends B> List<? super C> contraChain(List<? super A> src) { src }
+            def <A, B extends A, C extends B, L extends List<? super C>> L chainBound(L l) { l }
+            def <A, B extends A, C extends B> List<? super C> useChain(List<? super A> src) { this.<A, B, C, List<? super A>>chainBound(src) }
+            def <T, U extends List<T>> List<? super U> nestedLower(List<? super List<T>> src) { src }
+            def <T> List<? super T> contraObj(List<? super Object> src) { src }
+            def <T extends Number> List<? super T> contraBound(List<? super Number> src) { src }
+            def <T, U extends T> List<? extends T> cov(List<? extends U> src) { src }
+            def <T> int readBoth(List<? extends T> a, List<? extends T> b) { a.size() + b.size() }
+            def <T> void writeBoth(List<? super T> a, List<? super T> b, T v) { a.add(v); b.add(v) }
+            def <T> void put(List<T> dst, T v) { dst.add(v) }
+            def void writeConcrete(Pair<?, String> p) { p.second = 'ok' }
+            static <X extends Comparable<? super X>> X maxX(X a, X b) { a.compareTo(b) >= 0 ? a : b }
+
+            List<Number> nums = [1, 2]
+            List<? super Integer> sup = contra(nums)
+            sup.add(3)
+            put(sup, 4)
+            List<? super Integer> chained = this.<Number, Number, Integer>contraChain(nums)
+            List<? super Integer> boundedChain = this.<Number, Number, Integer>useChain(nums)
+            List<List<Integer>> listOfLists = []
+            List<? super ArrayList<Integer>> nestedRes = this.<Integer, ArrayList<Integer>>nestedLower(listOfLists)
+            List<? super Integer> scoped = new Scope<String>().contraScoped(null, nums)
+            List<Object> objs = [new Object()]
+            List<? super Integer> fromObj = contraObj(objs)
+            Pair<Integer, String> pair = new Pair<>()
+            writeConcrete(pair)
+            assert contraBound(nums).size() == 4
+            assert chained.size() == 4 && boundedChain.size() == 4 && nestedRes.isEmpty()
+            assert scoped.size() == 4 && fromObj.size() == 1 && pair.second == 'ok'
+            assert cov([1, 2]).size() == 2
+            assert readBoth([1], [2.5d]) == 2
+
+            List<? super Integer> a = new ArrayList<Number>()
+            List<? super Integer> b = new ArrayList<Object>()
+            writeBoth(a, b, 9)
+            assert a == [9] && b == [9]
+
+            Box<? super Integer> box = new Box<>(1.5d)
+            box.value = 7
+            box.@value = 8
+            box.pub = 9
+            assert box.value == 8 && box.pub == 9
+
+            Box<? extends Number> prodBox = new Box<>(1)
+            prodBox.value = null
+            prodBox.pub = null
+            assert prodBox.value == null && prodBox.pub == null
+
+            List<String> strings = ['a', 'b']
+            List<? super Integer> widenedList = new ArrayList<>(strings)
+            assert widenedList == ['a', 'b']
+
+            NumBox<? super Integer> numBox = new NumBox<>(2.5d)
+            assert numBox.value == 2.5d
+
+            List<? super List<Integer>> nestedSuper1 = new ArrayList<Collection<Integer>>()
+            List<? super List<Integer>> nestedSuper2 = new ArrayList<List<? extends Number>>()
+            assert nestedSuper1.isEmpty() && nestedSuper2.isEmpty()
+
+            assert maxX(1, 5) == 5
+            assert maxX(new Sub(2), new Sub(4)).v == 4
+        '''
+    }
+
+    @Test
     void testRigidBareTypeVariableTargetsAndUnifiedTargetTyping() {
         // Rigid bare type-variable target rejected across assignment, return, closure, ternary, and list literal
         for (code in [
@@ -9206,6 +9460,29 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             }
         ''',
             'Cannot call Holder#<init>(java.util.List<java.lang.Number>) with arguments [java.util.List<java.lang.Integer>]'
+
+        // Direct wildcard literal checks (without Class<?> probe)
+        for (code in [
+            'def <T extends Number> void m() { List<? extends T> l = [1] }',
+            'void m(List<Integer> ints) { List<? extends List<Number>> l = [ints] }',
+            'class Outer<T> { class Inner {}; void m(Outer.Inner raw) { List<? extends Inner> l = [raw] } }',
+            'void m(Collection<Number> c) { List<? super List<Integer>> l = [c] }',
+            'void m(List<Integer> c) { List<? super List<? extends Number>> l = [c] }',
+            'void m() { Map<String, ? extends Number> mp = [a: "bad"] }',
+        ]) {
+            shouldFailWithMessages code, 'Incompatible generic argument types'
+        }
+
+        assertScript '''
+            def <T extends Number> List<? extends T> okVar(T t) { [t] }
+            def List<? super List<Integer>> okSuper(Collection<Integer> ci) { [ci] }
+            List<? extends List<Number>> nestedEmpty = [[]]
+            Map<String, ? super Number> superMap = [a: new Object()]
+            assert okVar(42) == [42]
+            assert nestedEmpty == [[]]
+            assert okSuper([1, 2]).size() == 1
+            assert superMap.size() == 1
+        '''
     }
 
     @Test
@@ -9517,6 +9794,111 @@ class GenericsSTCTest extends StaticTypeCheckingTestCase {
             'Cannot call',
             'Cannot call',
             'Cannot call'
+    }
+
+    @Test
+    void testIntersectionBoundsAndWildcardMemberWrites() {
+        // Intersection bounds (T extends Number & Runnable) preserved across wildcards,
+        // containment, Class<? extends T>, capture conversion, and wildcard member writes
+        assertScript '''
+            import java.util.function.Consumer
+            import java.util.function.Function
+            import java.util.function.Supplier
+
+            class TaskNum extends Number implements Runnable {
+                int intValue() { 1 }
+                long longValue() { 1L }
+                float floatValue() { 1f }
+                double doubleValue() { 1d }
+                void run() {}
+            }
+            class Box<T> {
+                T value
+                T[] arr
+                List<T> items
+                Supplier<? extends T> producer
+                Consumer<? super T> consumer
+                List<Box<? extends T>> nested
+            }
+            class NumBox<T extends Number> {
+                Consumer<? super T> consumer
+            }
+            class Check {
+                static <U extends Runnable> int runAll(List<U> xs) { xs.size() }
+                static <T, R> R applyTo(Function<T, R> f, T x) { f.apply(x) }
+                static <T, U, R> R pipe(T x, Function<T, U> f, Function<U, R> g) { g.apply(f.apply(x)) }
+                static <T extends Number & Runnable> void verifyIntersection(
+                        T item, List<T> listT, List<? extends T> extT, List<? super Runnable> supRun, Class<? extends T> clsT,
+                        Box<? super Runnable> boxSupRun, Box<? super Integer> boxSupInt, Box<? extends Number> boxExtNum,
+                        NumBox<?> numBoxAny, List rawList) {
+                    List<? extends Runnable> r1 = listT
+                    List<? extends Runnable> r2 = extT
+                    List<? super T> r3 = supRun
+                    Class<? extends Runnable> r4 = clsT
+                    assert runAll(extT) == 1
+                    boxSupRun.value = item
+                    boxSupInt.value = 1
+                    boxSupInt.arr = [1] as Integer[]
+                    boxSupInt.items = rawList
+                    boxSupInt.producer = ({ -> 1 } as Supplier<Integer>)
+                    boxExtNum.consumer = ({ Number n -> } as Consumer<Number>)
+                    numBoxAny.consumer = ({ Number n -> } as Consumer<Number>)
+                    CharSequence cs1 = applyTo(StringBuilder::new, 'hi')
+                    CharSequence cs2 = pipe('hi', String::length, Object::toString)
+                    assert r1.size() == 1 && r2.size() == 1 && r3 != null && r4 == TaskNum
+                    assert cs1.toString() == 'hi' && cs2.toString() == '2'
+                }
+            }
+            def tn = new TaskNum()
+            Check.verifyIntersection(tn, [tn], [tn], [], TaskNum,
+                    new Box<Runnable>(), new Box<Number>(), new Box<Integer>(), new NumBox<Integer>(), [])
+        '''
+
+        // Negative intersection-bound and wildcard-member-write soundness checks
+        shouldFailWithMessages '''
+            import java.util.function.Consumer
+            import java.util.function.Supplier
+
+            class Box<T> {
+                T value
+                T[] arr
+                List<T> items
+                Consumer<? super T> consumer
+                List<Box<? extends T>> nested
+            }
+            class NumBox<T extends Number> {
+                Consumer<? super T> consumer
+            }
+            class BadChecks {
+                static <T extends Number & Runnable> void badIntersection(List<? extends T> extT) {
+                    List<? extends CharSequence> bad = extT
+                }
+                static <T extends Object & List<String>> void badSecondaryBound(List<? extends T> extT) {
+                    List<? extends Integer> bad = extT
+                }
+                static void badWildcardWrites(Box<? extends Number> bExt, Box<? super Integer> bSup,
+                        Box<? super String> bSupStr, NumBox<?> nAny, Number num) {
+                    bExt.value = 1
+                    bSup.value = num
+                    bSupStr.value = "${1}"
+                    bSup.arr = [1] as Number[]
+                    bSup.items = [1]
+                    bExt.consumer = ({ Integer i -> } as Consumer<Integer>)
+                    nAny.consumer = ({ Integer i -> } as Consumer<Integer>)
+                    bSup.nested = new ArrayList<Box<Integer>>()
+                }
+            }
+        ''',
+            'Incompatible generic argument types',
+            'Incompatible generic argument types',
+            'Cannot assign value of type int to variable of type capture-of ? extends java.lang.Number',
+            'Cannot assign value of type java.lang.Number to variable of type capture-of ? super java.lang.Integer',
+            'Cannot assign value of type groovy.lang.GString to variable of type capture-of ? super java.lang.String',
+            'Cannot assign value of type java.lang.Number[] to variable of type java.lang.Object[]',
+            'Cannot assign value of type java.util.ArrayList<java.lang.Integer> to variable of type java.util.List<? super java.lang.Integer>',
+            'Cannot assign value of type java.util.function.Consumer<java.lang.Integer> to variable of type java.util.function.Consumer<? super java.lang.Number>',
+            'Cannot assign value of type java.util.function.Consumer<java.lang.Integer> to variable of type java.util.function.Consumer<? super java.lang.Number>',
+            'Cannot assign value of type java.util.ArrayList<Box<java.lang.Integer>> to variable of type java.util.List<Box<?>>'
     }
 
     //--------------------------------------------------------------------------

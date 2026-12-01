@@ -2652,6 +2652,36 @@ interface's parameter types and verifies that every overload selectable at run
 time returns a compatible type, rejecting cases where a narrower overload
 would fail at run time with a cast error.
 
+### Groovy 7 — PECS wildcard containment, capture conversion, and wildcard member writes are enforced (GROOVY-12714)
+
+Under `@TypeChecked` and `@CompileStatic`, wildcard variance and capture
+conversion now follow JLS §4.5.1 and §5.1.10 (Producer-Extends, Consumer-Super):
+
+- A producer wildcard (`? extends ...` or `?`) is no longer accepted where a
+  consumer (`? super T`) is expected, closing runtime `ClassCastException`
+  holes such as `Collections.copy(List<? extends Number>, List<Integer>)`,
+  `Collections.fill(List<? extends Number>, 1)`, and
+  `Collections.addAll(Collection<? extends Number>, 1, 2)`.
+- An unbounded wildcard (`List<?>`, `Set<?>`) is no longer erased to `Object`
+  for mutating calls (`list[0] = 1`, `list << 1`, `list.push(1)`,
+  `<T> void put(List<T>, T)`), and two distinct `?` or `? super T` wildcards
+  no longer unify for invariant parameters (`<T> void same(List<T>, List<T>)`).
+- Writing to a generic field, property, or attribute on a wildcard-parameterized
+  receiver (`Box<? extends Number>.value = 1`, `Box<? super Integer>.value = num`,
+  `Box<?>.value = 1`, `Box<? super Integer>.items = listOfNumbers`) is now
+  checked under capture conversion; valid writes such as
+  `Box<? super Integer>.value = 1` and `Box<? extends Number>.value = null`
+  continue to compile.
+- Wildcard containment involving type variables (`? super T`, `? extends T`),
+  nested lower bounds (`List<? super List<Integer>>`), and F-bounded self-type
+  parameters (`<T extends Comparable<? super T>>`) follow JLS §4.5.1: valid
+  contravariant conversions such as `<T, U extends T> List<? super U> f(List<? super T>)`
+  and widened `? super` diamonds such as `Box<? super Integer> b = new Box<>(1.5d)`
+  compile, while incompatible bounds and unrelated `Comparable` implementations
+  are rejected.
+- `ClassTag.of(...)` rejects unresolved wildcard type arguments instead of
+  erasing them.
+
 ### Groovy 7 — an `instanceof` check narrows a variable only where it guards the code (GROOVY-12562)
 
 Under `@TypeChecked` and `@CompileStatic`, an `instanceof` check used to narrow

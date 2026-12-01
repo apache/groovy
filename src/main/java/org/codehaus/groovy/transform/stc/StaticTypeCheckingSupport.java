@@ -2363,10 +2363,8 @@ out:    for (ClassNode type : todo) {
     }
 
     /**
-     * {@code ? super A <= ?}, {@code ? super A <= ? extends Object}, and
-     * {@code ? super A <= ? super S} when {@code S} and {@code A} are the same
-     * type. A method reference is typed as the target, so {@code Predicate<? super T>}
-     * must be assignable to itself.
+     * JLS 4.5.1: {@code ? super A <= ?}, {@code ? super A <= ? extends Object}, and
+     * {@code ? super A <= ? super S} iff {@code S <: A} (contravariance).
      */
     private static boolean targetAdmitsLowerVariable(final GenericsType target, final ClassNode sourceLower) {
         if (!target.isWildcard()) return false;
@@ -2375,18 +2373,13 @@ out:    for (ClassNode type : todo) {
             ClassNode upper = firstBound(target.getUpperBounds());
             return upper == null || isUnboundedUpper(upper);
         }
-        return sameLowerBound(targetLower, sourceLower);
-    }
-
-    private static boolean sameLowerBound(final ClassNode targetLower, final ClassNode sourceLower) {
-        if (targetLower == null || sourceLower == null) return false;
-        if (targetLower.isGenericsPlaceHolder() || sourceLower.isGenericsPlaceHolder()) {
-            if (!targetLower.isGenericsPlaceHolder() || !sourceLower.isGenericsPlaceHolder()) return false;
-            String targetName = targetLower.getUnresolvedName();
-            String sourceName = sourceLower.getUnresolvedName();
-            return targetName != null && targetName.equals(sourceName);
+        if (sourceLower.isGenericsPlaceHolder()) {
+            return isSubtypeOfRigidTypeVariable(targetLower, sourceLower);
         }
-        return sameTypeArgument(targetLower, sourceLower);
+        if (targetLower.isGenericsPlaceHolder()) {
+            return anyBoundWithin(targetLower, sourceLower);
+        }
+        return boundWithin(targetLower, sourceLower) && !hasIncompatibleGenerics(sourceLower, targetLower);
     }
 
     private static boolean anyBoundWithin(final ClassNode source, final ClassNode targetBound) {
@@ -3102,28 +3095,27 @@ out:    for (ClassNode type : todo) {
 
     private static boolean compatibleConnection(final GenericsType resolved, final GenericsType connection) {
         if (resolved.isWildcard()
-                // TODO: figure out capture of super
                 && resolved.getLowerBound() == null) {
             return false; // GROOVY-8084, GROOVY-9074, GROOVY-10588
         }
-        // JLS 5.1.10: capture of "? super T" has lower bound T. A concrete
-        // witness is compatible only when it is a subtype of T. The upper
-        // bound is Object, which would accept every reference. Wildcard
-        // witnesses stay on the historical path so inference of "? super T"
-        // is unchanged.
-        if (resolved.isWildcard() && resolved.getLowerBound() != null
-                && !connection.isWildcard() && !connection.isPlaceholder()) {
-            ClassNode candidate = connection.getType();
-            ClassNode lowerBound = resolved.getLowerBound();
-            if (candidate == null || lowerBound == null) return false;
-            // A raw witness keeps the historical raw subtype test. A parameterized
-            // witness must be a subtype of T, including its own type arguments.
-            if (isPrimitiveType(candidate)) candidate = getWrapper(candidate);
-            if (isPrimitiveType(lowerBound)) lowerBound = getWrapper(lowerBound);
-            if (candidate.getGenericsTypes() == null || lowerBound.getGenericsTypes() == null) {
-                return implementsInterfaceOrIsSubclassOf(candidate, lowerBound);
+        // JLS 5.1.10: capture of "? super T" has lower bound T. Only a concrete
+        // subtype of T is provably within the capture; another wildcard represents
+        // a distinct capture and cannot unify with it.
+        if (resolved.isWildcard() && resolved.getLowerBound() != null) {
+            if (connection.isWildcard()) return false;
+            if (!connection.isPlaceholder()) {
+                ClassNode candidate = connection.getType();
+                ClassNode lowerBound = resolved.getLowerBound();
+                if (candidate == null || lowerBound == null) return false;
+                // A raw witness keeps the historical raw subtype test. A parameterized
+                // witness must be a subtype of T, including its own type arguments.
+                if (isPrimitiveType(candidate)) candidate = getWrapper(candidate);
+                if (isPrimitiveType(lowerBound)) lowerBound = getWrapper(lowerBound);
+                if (candidate.getGenericsTypes() == null || lowerBound.getGenericsTypes() == null) {
+                    return implementsInterfaceOrIsSubclassOf(candidate, lowerBound);
+                }
+                return GenericsUtils.buildWildcardType(lowerBound).isCompatibleWith(candidate);
             }
-            return GenericsUtils.buildWildcardType(lowerBound).isCompatibleWith(candidate);
         }
         if (resolved.isPlaceholder()
                 &&  resolved.getUpperBounds() != null
@@ -3345,8 +3337,9 @@ out:    for (ClassNode type : todo) {
                         compatible = typeArgumentsKeepBounds(new GenericsType[]{oldValue}, connections, true);
                     }
                     if (compatible) {
-                        if (newValue.isWildcard() && newValue.getLowerBound() == null && newValue.getUpperBounds() == null) {
-                            // GROOVY-9998: apply upper/lower bound for unknown
+                        if (newValue.isWildcard() && newValue.getLowerBound() == null && newValue.getUpperBounds() == null
+                                && !"?".equals(newValue.getType().getUnresolvedName())) {
+                            // GROOVY-9998: apply upper/lower bound for weak-bound "? super T" witness (not genuine "?")
                             entry.setValue(replacementType.asGenericsType());
                         } else {
                             entry.setValue(newValue);

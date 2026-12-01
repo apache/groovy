@@ -644,12 +644,13 @@ public class GenericsType extends ASTNode {
     private boolean checkGenerics(final ClassNode classNode) {
         ClassNode lowerBound = getLowerBound();
         if (lowerBound != null) {
-            return compareGenericsWithBound(classNode, lowerBound);
+            return compareGenericsWithBound(lowerBound, classNode, null, null);
         }
         ClassNode[] upperBounds = getUpperBounds();
         if (upperBounds != null) {
+            GenericsType selfTypeParam = isPlaceholder() ? this : null;
             for (ClassNode upperBound : upperBounds) {
-                if (!compareGenericsWithBound(classNode, upperBound)) {
+                if (!compareGenericsWithBound(classNode, upperBound, selfTypeParam, classNode)) {
                     return false;
                 }
             }
@@ -663,9 +664,14 @@ public class GenericsType extends ASTNode {
      * (JLS 4.5.1). A non-generic {@code general} does not skip the subtype test.
      */
     private static boolean containedByBound(final ClassNode specific, final ClassNode general) {
+        return containedByBound(specific, general, null, null);
+    }
+
+    private static boolean containedByBound(final ClassNode specific, final ClassNode general,
+            final GenericsType selfTypeParam, final ClassNode selfArg) {
         if (specific == null || general == null) return false;
         if (specific.equals(general)) {
-            return compareGenericsWithBound(specific, general);
+            return compareGenericsWithBound(specific, general, selfTypeParam, selfArg);
         }
         if (!implementsInterfaceOrIsSubclassOf(specific, general)) return false;
         if (general.getGenericsTypes() == null) {
@@ -674,7 +680,77 @@ public class GenericsType extends ASTNode {
                 return true;
             }
         }
-        return compareGenericsWithBound(specific, general);
+        return compareGenericsWithBound(specific, general, selfTypeParam, selfArg);
+    }
+
+    private static boolean isSelfTypeParameter(final GenericsType gt, final GenericsType selfTypeParam) {
+        if (selfTypeParam == null || !gt.getName().equals(selfTypeParam.getName())) return false;
+        AnnotatedNode gtDecl = genericDeclarationOf(gt.getType());
+        AnnotatedNode selfDecl = selfTypeParam.getGenericDeclaration();
+        if (selfDecl == null) selfDecl = genericDeclarationOf(selfTypeParam.getType());
+        return gtDecl == null || selfDecl == null || gtDecl == selfDecl;
+    }
+
+    /**
+     * JLS 4.10.2: whether type-variable placeholder {@code typeVar} is a subtype of {@code target}.
+     * Used for wildcard containment involving type variables (e.g. {@code ? super A <= ? super T}
+     * iff {@code T <: A}).
+     */
+    private static boolean placeholderSubtypeOf(final GenericsType typeVar, final ClassNode target) {
+        if (typeVar == null || target == null) return false;
+        ClassNode placeholder = typeVar.getType();
+        if (placeholder == null) return false;
+        if (isInferencePlaceholderName(placeholder.getUnresolvedName())) {
+            return inferencePlaceholderCouldBeSubtypeOf(typeVar, target);
+        }
+        if (target.isGenericsPlaceHolder()) {
+            if (isInferencePlaceholderName(target.getUnresolvedName())) {
+                // T <: #E requires T <: U for every upper bound U of #E
+                for (ClassNode ub : concreteUpperBoundsOf(target)) {
+                    if (!placeholderSubtypeOf(typeVar, ub)) return false;
+                }
+                return true;
+            }
+            return reachesTypeVariable(placeholder, upperBoundsOf(typeVar), target, null);
+        }
+        if (isObjectType(target)) return true;
+        for (ClassNode bound : concreteUpperBoundsOf(typeVar)) {
+            if (containedByBound(bound, target)) return true;
+        }
+        return false;
+    }
+
+    private static boolean inferencePlaceholderCouldBeSubtypeOf(final GenericsType inferenceVar, final ClassNode target) {
+        if (target.isGenericsPlaceHolder()) {
+            if (isInferencePlaceholderName(target.getUnresolvedName())) return true;
+            // #T <: R is satisfiable only when R satisfies every upper bound of #T
+            GenericsType targetGt = target.asGenericsType();
+            for (ClassNode ub : concreteUpperBoundsOf(inferenceVar)) {
+                if (!placeholderSubtypeOf(targetGt, ub)) return false;
+            }
+            return true;
+        }
+        if (isObjectType(target)) return true;
+        List<ClassNode> upperBounds = concreteUpperBoundsOf(inferenceVar);
+        for (ClassNode ub : upperBounds) {
+            if (containedByBound(ub, target)) return true;
+        }
+        // Otherwise #T must be instantiated with a subtype of both target and every upper bound ub
+        for (ClassNode ub : upperBounds) {
+            if (isObjectType(ub) || containedByBound(target, ub)) continue;
+            if (!typesMayShareCommonSubtype(ub, target)) return false;
+        }
+        return true;
+    }
+
+    private static boolean typesMayShareCommonSubtype(final ClassNode a, final ClassNode b) {
+        if (a.isInterface()) return b.isInterface() || !Modifier.isFinal(b.getModifiers());
+        if (b.isInterface()) return !Modifier.isFinal(a.getModifiers());
+        return implementsInterfaceOrIsSubclassOf(a, b) || implementsInterfaceOrIsSubclassOf(b, a);
+    }
+
+    private static boolean isInferencePlaceholderName(final String name) {
+        return name != null && name.startsWith("#");
     }
 
     /**
@@ -699,6 +775,11 @@ public class GenericsType extends ASTNode {
      * @return true if generics are compatible
      */
     private static boolean compareGenericsWithBound(final ClassNode classNode, final ClassNode bound) {
+        return compareGenericsWithBound(classNode, bound, null, null);
+    }
+
+    private static boolean compareGenericsWithBound(final ClassNode classNode, final ClassNode bound,
+            final GenericsType selfTypeParam, final ClassNode selfArg) {
         if (classNode == null) return false;
         if (bound.getGenericsTypes() == null
                 || classNode.isGenericsPlaceHolder() // GROOVY-10556: "T" vs "C<T extends C<?>>" bound
@@ -724,15 +805,15 @@ public class GenericsType extends ASTNode {
                         if (face.getGenericsTypes() != null) {
                             face = GenericsUtils.parameterizeType(classNode, face);
                         }
-                        return compareGenericsWithBound(face, bound);
+                        return compareGenericsWithBound(face, bound, selfTypeParam, selfArg);
                     }
                 }
             }
             if (bound instanceof WideningCategories.LowestUpperBoundClassNode) {
                 // another special case here, where the bound is a "virtual" type
                 // we must then check the superclass and the interfaces
-                if (compareGenericsWithBound(classNode, bound.getSuperClass())
-                        && Arrays.stream(bound.getInterfaces()).allMatch(face -> compareGenericsWithBound(classNode, face))) {
+                if (compareGenericsWithBound(classNode, bound.getSuperClass(), selfTypeParam, selfArg)
+                        && Arrays.stream(bound.getInterfaces()).allMatch(face -> compareGenericsWithBound(classNode, face, selfTypeParam, selfArg))) {
                     return true;
                 }
             }
@@ -745,7 +826,7 @@ public class GenericsType extends ASTNode {
             } else if (superClass.getGenericsTypes() != null) {
                 superClass = GenericsUtils.parameterizeType(classNode, superClass);
             }
-            return compareGenericsWithBound(superClass, bound);
+            return compareGenericsWithBound(superClass, bound, selfTypeParam, selfArg);
         }
 
         GenericsType[] cnTypes = classNode.getGenericsTypes();
@@ -777,7 +858,7 @@ public class GenericsType extends ASTNode {
                                 match = true;
                             } else if (boundGenericsType.isWildcard()) {
                                 if (boundGenericsType.getUpperBounds() != null) { // ? supports single bound only
-                                    match = classNodeType.isCompatibleWith(boundGenericsType.getUpperBounds()[0]);
+                                    match = placeholderSubtypeOf(classNodeType, boundGenericsType.getUpperBounds()[0]);
                                 } else if (boundGenericsType.getLowerBound() != null) {
                                     match = classNodeType.isCompatibleWith(boundGenericsType.getLowerBound());
                                 } else {
@@ -804,33 +885,37 @@ public class GenericsType extends ASTNode {
                                 if (redirectBoundType.getLowerBound() != null) {
                                     // ex: class Comparable<Integer> <=> bound Comparable<? super T>
                                     GenericsType gt = new GenericsType(redirectBoundType.getLowerBound());
-                                    if (gt.isPlaceholder()) {
-                                        // check for recursive generic typedef, like in <T extends Comparable<? super T>>
-                                        GenericsType argument = classNodePlaceholders.get(new GenericsTypeName(gt.getName()));
-                                        // GROOVY-12203: a wildcard argument does not instantiate the type variable
-                                        if (argument != null && !argument.isWildcard()) gt = argument;
+                                    if (gt.isPlaceholder() && selfArg != null && isSelfTypeParameter(gt, selfTypeParam)) {
+                                        // recursive generic typedef, like in <T extends Comparable<? super T>>
+                                        gt = new GenericsType(selfArg);
                                     }
                                     // GROOVY-6095, GROOVY-9338
                                     // JLS 4.5.1: "? super A <= ? super S" iff S <: A.
                                     // "? extends ..." and unbounded "?" are not contained in "? super S".
                                     if (classNodeType.isWildcard()) {
-                                        if (gt.isPlaceholder()) {
-                                            if (classNodeType.getLowerBound() != null
-                                                    || classNodeType.getUpperBounds() != null) {
-                                                match = classNodeType.checkGenerics(gt.getType());
-                                            } else {
-                                                match = false; // "?" (from Comparable<?>) does not satisfy anything
-                                            }
-                                        } else if (classNodeType.getLowerBound() != null
-                                                && !classNodeType.getLowerBound().isGenericsPlaceHolder()) {
-                                            // "? super A <= ? super S" iff S <: A
-                                            match = containedByBound(gt.getType(), classNodeType.getLowerBound());
-                                        } else if (classNodeType.getLowerBound() != null) {
-                                            match = classNodeType.checkGenerics(gt.getType());
-                                        } else {
+                                        ClassNode sourceLower = classNodeType.getLowerBound();
+                                        if (sourceLower == null) {
                                             // "? extends ..." and unbounded "?" are not contained in "? super S"
                                             match = false;
+                                        } else if (gt.isPlaceholder()) {
+                                            match = placeholderSubtypeOf(gt, sourceLower);
+                                        } else if (!sourceLower.isGenericsPlaceHolder()) {
+                                            // "? super A <= ? super S" iff S <: A
+                                            match = containedByBound(gt.getType(), sourceLower, selfTypeParam, selfArg);
+                                        } else if (isInferencePlaceholderName(sourceLower.getUnresolvedName())) {
+                                            // S <: #E requires S <: U for every upper bound U of #E
+                                            match = true;
+                                            for (ClassNode ub : concreteUpperBoundsOf(sourceLower)) {
+                                                if (!containedByBound(gt.getType(), ub, selfTypeParam, selfArg)) {
+                                                    match = false;
+                                                    break;
+                                                }
+                                            }
+                                        } else {
+                                            match = false;
                                         }
+                                    } else if (gt.isPlaceholder()) {
+                                        match = placeholderSubtypeOf(gt, classNodeType.getType());
                                     } else {
                                         // "T <= ? super S" iff S <: T. Raw types stay on the
                                         // historical subtype test so diamond inference is unchanged.
@@ -840,11 +925,9 @@ public class GenericsType extends ASTNode {
                                     // ex: class Comparable<Integer> <=> bound Comparable<? extends T & I>
                                     for (ClassNode upperBound : redirectBoundType.getUpperBounds()) {
                                         GenericsType gt = new GenericsType(upperBound);
-                                        if (gt.isPlaceholder()) {
-                                            // check for recursive generic typedef, like in <T extends Comparable<? super T>>
-                                            GenericsType argument = classNodePlaceholders.get(new GenericsTypeName(gt.getName()));
-                                            // GROOVY-12203: a wildcard argument does not instantiate the type variable
-                                            if (argument != null && !argument.isWildcard()) gt = argument;
+                                        if (gt.isPlaceholder() && selfArg != null && isSelfTypeParameter(gt, selfTypeParam)) {
+                                            // recursive generic typedef, like in <T extends List<? extends T>>
+                                            gt = new GenericsType(selfArg);
                                         }
                                         // GROOVY-6095, GROOVY-9338
                                         // JLS 4.5.1: "? extends Object" contains every type argument.
@@ -855,9 +938,29 @@ public class GenericsType extends ASTNode {
                                         } else if (classNodeType.isWildcard()) {
                                             if (gt.isPlaceholder()) {
                                                 if (classNodeType.getLowerBound() != null) {
-                                                    match = gt.checkGenerics(classNodeType.getLowerBound());
+                                                    // JLS 4.5.1: "? super A" is not contained in "? extends T"
+                                                    match = false;
                                                 } else if (classNodeType.getUpperBounds() != null) {
-                                                    match = gt.checkGenerics(classNodeType.getUpperBounds()[0]);
+                                                    ClassNode sourceUpper = classNodeType.getUpperBounds()[0];
+                                                    if (isInferencePlaceholderName(gt.getName())) {
+                                                        if (sourceUpper.isGenericsPlaceHolder()) {
+                                                            match = placeholderSubtypeOf(sourceUpper.asGenericsType(), gt.getType());
+                                                        } else {
+                                                            match = true;
+                                                            for (ClassNode ub : concreteUpperBoundsOf(gt)) {
+                                                                if (!containedByBound(sourceUpper, ub, selfTypeParam, selfArg)) {
+                                                                    match = false;
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    } else if (sourceUpper.isGenericsPlaceHolder()) {
+                                                        match = isInferencePlaceholderName(sourceUpper.getUnresolvedName())
+                                                                ? inferencePlaceholderCouldBeSubtypeOf(sourceUpper.asGenericsType(), gt.getType())
+                                                                : placeholderSubtypeOf(sourceUpper.asGenericsType(), gt.getType());
+                                                    } else {
+                                                        match = gt.checkGenerics(sourceUpper);
+                                                    }
                                                 } else { // GROOVY-10576: "?" vs "? extends Object" (citation required) or no match
                                                     match = false;
                                                 }
@@ -866,11 +969,12 @@ public class GenericsType extends ASTNode {
                                             } else if (classNodeType.getUpperBounds() != null
                                                     && !classNodeType.getUpperBounds()[0].isGenericsPlaceHolder()) {
                                                 // "? extends A <= ? extends B" iff A <: B.
-                                                match = containedByBound(classNodeType.getUpperBounds()[0], gt.getType());
+                                                match = containedByBound(classNodeType.getUpperBounds()[0], gt.getType(), selfTypeParam, selfArg);
                                             } else if (classNodeType.getUpperBounds() != null) {
-                                                // A type variable is witnessed through its own bounds.
-                                                // Substituting it here would reject a diamond that is still "? extends T".
-                                                match = gt.checkGenerics(classNodeType.getUpperBounds()[0]);
+                                                // A type variable or inference placeholder is witnessed through its own bounds;
+                                                // checking satisfiability preserves un-substituted diamonds ("? extends T") while
+                                                // rejecting incompatible bounds (e.g. "? extends #T" where "#T extends Number" vs String).
+                                                match = inferencePlaceholderCouldBeSubtypeOf(classNodeType.getUpperBounds()[0].asGenericsType(), gt.getType());
                                             } else {
                                                 // GROOVY-9338: unbounded "?" is "? extends Object".
                                                 // It is contained in "? extends B" only when B is Object,

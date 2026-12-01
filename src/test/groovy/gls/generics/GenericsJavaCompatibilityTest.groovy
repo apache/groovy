@@ -6656,6 +6656,154 @@ final class GenericsJavaCompatibilityTest {
         assertNegativeCompile(className, javaSrc, 'incompatible types', 'Cannot assign')
     }
 
+    @Test
+    void testPecsSoundnessAndVarianceAgainstJavac() {
+        final String posClass = 'gls.generics.test.PecsValidUses'
+        final String posSrc = '''
+            package gls.generics.test;
+            import java.util.*;
+            public class PecsValidUses {
+                static class Box<T> {
+                    public T value;
+                    public Box(T value) { this.value = value; }
+                }
+                static class Par implements Comparable<Par> {
+                    public final int v;
+                    public Par(int v) { this.v = v; }
+                    public int compareTo(Par o) { return Integer.compare(v, o.v); }
+                }
+                static class Sub extends Par {
+                    public Sub(int v) { super(v); }
+                }
+                static <T, U extends T> List<? super U> contra(List<? super T> src) { return src; }
+                static <T, U extends T> List<? extends T> cov(List<? extends U> src) { return src; }
+                static <T> void put(List<T> dst, T v) { dst.add(v); }
+                static <X extends Comparable<? super X>> X maxX(X a, X b) {
+                    return a.compareTo(b) >= 0 ? a : b;
+                }
+                public static String test() {
+                    List<Number> dst = new ArrayList<Number>(Arrays.asList(0, 0));
+                    Collections.copy(dst, Arrays.asList(1, 2));
+                    List<? super Integer> sup = contra(dst);
+                    put(sup, 3);
+                    Box<? super Integer> b = new Box<>(1.5d);
+                    b.value = 4;
+                    List<? super Integer> widened = new ArrayList<>(Arrays.asList("a", "b"));
+                    List<? super List<Integer>> nested = new ArrayList<Collection<Integer>>();
+                    return dst.size() + ":" + cov(Arrays.asList(1)).size() + ":" + b.value + ":" +
+                            widened.size() + ":" + nested.size() + ":" + maxX(new Sub(2), new Sub(5)).v;
+                }
+            }
+        '''
+        assertPositive(posClass, posSrc, '3:1:4:2:0:5')
+
+        // Negative PECS checks verified identically against javac
+        assertNegativeCompile('gls.generics.test.PecsCopyIntoProducer', '''
+            package gls.generics.test;
+            import java.util.*;
+            public class PecsCopyIntoProducer {
+                public static void test(List<? extends Number> dst, List<Integer> src) {
+                    Collections.copy(dst, src);
+                }
+            }
+        ''', 'cannot be applied', 'Cannot call')
+
+        assertNegativeCompile('gls.generics.test.PecsFieldWriteProducer', '''
+            package gls.generics.test;
+            public class PecsFieldWriteProducer {
+                static class Box<T> { public T value; }
+                public static void test(Box<? extends Number> box) {
+                    box.value = 1;
+                }
+            }
+        ''', 'incompatible types', 'Cannot assign')
+
+        assertNegativeCompile('gls.generics.test.PecsFieldWriteConsumerSuper', '''
+            package gls.generics.test;
+            public class PecsFieldWriteConsumerSuper {
+                static class Box<T> { public T value; }
+                public static void test(Box<? super Integer> box, Number n) {
+                    box.value = n;
+                }
+            }
+        ''', 'incompatible types', 'Cannot assign')
+
+        assertNegativeCompile('gls.generics.test.PecsFieldWriteUnbounded', '''
+            package gls.generics.test;
+            public class PecsFieldWriteUnbounded {
+                static class Box<T> { public T value; }
+                public static void test(Box<?> box) {
+                    box.value = 1;
+                }
+            }
+        ''', 'incompatible types', 'Cannot assign')
+
+        assertNegativeCompile('gls.generics.test.PecsDistinctSuperCaptures', '''
+            package gls.generics.test;
+            import java.util.*;
+            public class PecsDistinctSuperCaptures {
+                static <T> void same(List<T> a, List<T> b) { a.add(b.get(0)); }
+                public static void test(List<? super Integer> a, List<? super Integer> b) {
+                    same(a, b);
+                }
+            }
+        ''', 'cannot be applied', 'Cannot call')
+
+        assertNegativeCompile('gls.generics.test.PecsUnboundedCaptureWrite', '''
+            package gls.generics.test;
+            import java.util.*;
+            public class PecsUnboundedCaptureWrite {
+                static <T> void put(List<T> dst, T v) { dst.add(v); }
+                public static void test(List<?> u) {
+                    put(u, 1);
+                }
+            }
+        ''', 'cannot be applied', 'Cannot call')
+
+        assertNegativeCompile('gls.generics.test.PecsBadSuperTypeVar', '''
+            package gls.generics.test;
+            import java.util.*;
+            public class PecsBadSuperTypeVar {
+                public static <E extends String> List<? super E> bad(List<Number> l) {
+                    return l;
+                }
+            }
+        ''', 'incompatible types', 'Incompatible generic argument types')
+
+        assertNegativeCompile('gls.generics.test.PecsBadFBound', '''
+            package gls.generics.test;
+            public class PecsBadFBound {
+                static class Bad implements Comparable<String> {
+                    public int compareTo(String o) { return 0; }
+                }
+                static <T extends Comparable<? super T>> T maxVal(T a, T b) { return a; }
+                public static void test(Bad a, Bad b) {
+                    maxVal(a, b);
+                }
+            }
+        ''', 'cannot be applied', 'Cannot call')
+
+        assertNegativeCompile('gls.generics.test.PecsRigidTypeVarTarget', '''
+            package gls.generics.test;
+            public class PecsRigidTypeVarTarget {
+                public static <T extends CharSequence> T bad() {
+                    T x = "abc";
+                    return x;
+                }
+            }
+        ''', 'incompatible types', 'Incompatible generic argument types')
+
+        assertNegativeCompile('gls.generics.test.PecsNestedLowerBoundMismatch', '''
+            package gls.generics.test;
+            import java.util.*;
+            public class PecsNestedLowerBoundMismatch {
+                public static List<? super List<Integer>> bad(List<Collection<Number>> x) {
+                    return x;
+                }
+            }
+        ''', 'incompatible types', 'Incompatible generic argument types')
+    }
+
     // =========================================================================
     // Test Harness Helper Methods
     // =========================================================================

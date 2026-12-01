@@ -338,9 +338,10 @@ final class ClassTagSupport {
     /**
      * Resolves the concrete class that a single {@code @ClassTag Class<X>} parameter reifies, using
      * the supplied receiver placeholder map. Honours an explicit {@code @ClassTag("name")} override.
-     * Returns {@code null} when the type variable cannot be statically determined, or when it is
-     * declared by the method itself ({@code methodTypeVariables}) - per Java scoping such a variable
-     * shadows any like-named class variable, so reifying the receiver's would inject the wrong class.
+     * Returns {@code null} when the type variable cannot be statically determined (for example, it
+     * resolves to a wildcard or unresolved type parameter), or when it is declared by the method
+     * itself ({@code methodTypeVariables}) - per Java scoping such a variable shadows any
+     * like-named class variable, so reifying the receiver's would inject the wrong class.
      */
     private static ClassNode resolveTagType(final Parameter tagParam, final Map<GenericsTypeName, GenericsType> spec, final GenericsType[] methodTypeVariables) {
         ClassNode paramType = tagParam.getType();
@@ -353,7 +354,7 @@ final class ClassTagSupport {
         }
         if (containsTypeVariable(methodTypeVariables, varName)) return null; // shadowed by the method's own declaration
         GenericsType resolved = spec.get(new GenericsTypeName(varName));
-        if (resolved == null) return null;
+        if (resolved == null || resolved.isWildcard()) return null;
         ClassNode type = resolved.getType();
         if (type == null || type.isGenericsPlaceHolder() || GenericsUtils.hasUnresolvedGenerics(type)) return null;
         return type;

@@ -1313,6 +1313,37 @@ import groovy.transform.stc.FirstParam
             }
             // end::stc_generics_method_wildcard_fail[]
         ''', '#narrow(java.util.List<T>) with arguments [java.util.List<? extends java.lang.Number>]'
+
+        assertScript '''
+            // tag::stc_generics_wildcard_pecs[]
+            void copyInts(List<? extends Integer> producer, List<? super Integer> consumer) {
+                Collections.copy(consumer, producer)
+                consumer.add(producer.get(0))
+            }
+            // end::stc_generics_wildcard_pecs[]
+            List<Number> target = [0, 0]
+            copyInts([1, 2], target)
+            assert target == [1, 2, 1]
+        '''
+
+        shouldFailWithMessages '''
+            // tag::stc_generics_wildcard_pecs_fail[]
+            class Box<T> { T value }
+            <T> void same(List<T> a, List<T> b) { a.add(b.get(0)) }
+
+            void bad(List<? extends Number> producer, List<?> unknown,
+                     Box<? extends Number> box, List<? super Integer> a, List<? super Integer> b) {
+                Collections.copy(producer, [1])         // fails: producer is not a consumer
+                unknown << 1                            // fails: cannot write to List<?>
+                box.value = 1                           // fails: cannot write to Box<? extends Number>
+                same(a, b)                              // fails: distinct wildcard captures
+            }
+            // end::stc_generics_wildcard_pecs_fail[]
+        ''',
+            'Collections#copy',
+            'leftShift',
+            'Cannot assign value of type int to variable of type capture-of ? extends java.lang.Number',
+            '#same(java.util.List<T>, java.util.List<T>)'
     }
 
     @Test

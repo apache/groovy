@@ -41,6 +41,8 @@ import org.codehaus.groovy.control.SourceUnit
 import org.junit.jupiter.api.Test
 
 import java.lang.reflect.Modifier
+import java.util.function.Consumer
+import java.util.function.Supplier
 
 import static org.codehaus.groovy.ast.ClassHelper.CLONEABLE_TYPE
 import static org.codehaus.groovy.ast.ClassHelper.GSTRING_TYPE
@@ -520,6 +522,170 @@ final class StaticTypeCheckingSupportTest {
         cycBGt.placeholder = true
         cycB.genericsTypes = [cycBGt] as GenericsType[]
         assert TargetTypeResolver.unwrapPlaceholderBound(cycA) == OBJECT_TYPE
+    }
+
+    @Test
+    void testWildcardMemberWriteCheckerDirect() {
+        ClassNode supplierType = make(Supplier)
+        ClassNode consumerType = make(Consumer)
+        ClassNode runnableType = make(Runnable)
+
+        ClassNode boxDecl = new ClassNode('Box', Modifier.PUBLIC, OBJECT_TYPE)
+        ClassNode t = placeholder('T')
+        boxDecl.genericsTypes = [t.asGenericsType()] as GenericsType[]
+
+        ClassNode numBoxDecl = new ClassNode('NumBox', Modifier.PUBLIC, OBJECT_TYPE)
+        ClassNode tn = makeWithoutCaching('T')
+        tn.setRedirect(Number_TYPE)
+        tn.genericsPlaceHolder = true
+        tn.usingGenerics = true
+        GenericsType tnGt = new GenericsType(tn, [Number_TYPE] as ClassNode[], null)
+        tnGt.placeholder = true
+        tn.genericsTypes = [tnGt] as GenericsType[]
+        numBoxDecl.genericsTypes = [tnGt] as GenericsType[]
+
+        def wildcardArg = { ClassNode upper, ClassNode lower ->
+            GenericsType gt = new GenericsType(makeWithoutCaching('?'), upper != null ? [upper] as ClassNode[] : null, lower)
+            gt.wildcard = true
+            gt
+        }
+        def withGt = { ClassNode base, GenericsType... gts ->
+            ClassNode cn = base.getPlainNodeReference()
+            cn.usingGenerics = true
+            cn.genericsTypes = gts
+            cn
+        }
+
+        ClassNode boxExtNum = withGt(boxDecl, wildcardArg(Number_TYPE, null))
+        ClassNode boxSupInt = withGt(boxDecl, wildcardArg(null, Integer_TYPE))
+        ClassNode boxUnbounded = withGt(boxDecl, wildcardArg(null, null))
+        ClassNode boxSupStr = withGt(boxDecl, wildcardArg(null, STRING_TYPE))
+        ClassNode boxSupRunnable = withGt(boxDecl, wildcardArg(null, runnableType))
+        ClassNode boxSupListStr = withGt(boxDecl, wildcardArg(null, parameterized(LIST_TYPE, STRING_TYPE)))
+        ClassNode numBoxUnbounded = withGt(numBoxDecl, wildcardArg(null, null))
+
+        // Direct T field writes
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, t, Integer_TYPE)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxUnbounded, boxDecl, t, OBJECT_TYPE)
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, t, Integer_TYPE)
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, t, int_TYPE)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, t, Number_TYPE)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupStr, boxDecl, t, GSTRING_TYPE)
+
+        // Intersection-bounded type variable written to Box<? super Runnable>.value
+        ClassNode numAndRun = makeWithoutCaching('X')
+        numAndRun.setRedirect(Number_TYPE)
+        numAndRun.genericsPlaceHolder = true
+        numAndRun.usingGenerics = true
+        GenericsType numAndRunGt = new GenericsType(numAndRun, [Number_TYPE, runnableType] as ClassNode[], null)
+        numAndRunGt.placeholder = true
+        numAndRun.genericsTypes = [numAndRunGt] as GenericsType[]
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupRunnable, boxDecl, t, numAndRun)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupRunnable, boxDecl, t, tn)
+
+        // Parameterized subtype and non-generic parameterized subclass written to Box<? super List<String>>.value
+        ClassNode arrayListStr = parameterized(make(ArrayList), STRING_TYPE)
+        ClassNode arrayListInt = parameterized(make(ArrayList), Integer_TYPE)
+        ClassNode intListClass = new ClassNode('IntList', Modifier.PUBLIC, arrayListInt)
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupListStr, boxDecl, t, arrayListStr)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupListStr, boxDecl, t, arrayListInt)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupListStr, boxDecl, t, intListClass)
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupListStr, boxDecl, t, LIST_TYPE.getPlainNodeReference()) // raw unchecked
+
+        // Array field T[]
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, t.makeArray(), Integer_TYPE.makeArray())
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, t.makeArray(), Number_TYPE.makeArray())
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, t.makeArray(), Integer_TYPE)
+
+        // Invariant List<T> and nested invariant List<Box<? extends T>>
+        ClassNode listOfT = withGt(LIST_TYPE, t.asGenericsType())
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, listOfT, parameterized(LIST_TYPE, Integer_TYPE))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, listOfT, LIST_TYPE.getPlainNodeReference())
+        ClassNode listOfBoxExtT = withGt(LIST_TYPE, withGt(boxDecl, wildcardArg(t, null)).asGenericsType())
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, listOfBoxExtT,
+                withGt(LIST_TYPE, parameterized(boxDecl, Integer_TYPE).asGenericsType()))
+
+        // Covariant Supplier<? extends T>
+        ClassNode supExtT = withGt(supplierType, wildcardArg(t, null))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, supExtT, parameterized(supplierType, Integer_TYPE))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, supExtT, withGt(supplierType, wildcardArg(Integer_TYPE, null)))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, supExtT, parameterized(supplierType, Number_TYPE))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, supExtT, withGt(supplierType, wildcardArg(null, Integer_TYPE)))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, supExtT, withGt(supplierType, wildcardArg(null, null)))
+
+        // Contravariant Consumer<? super T> (including GLB with declared bound on NumBox<?>)
+        ClassNode conSupT = withGt(consumerType, wildcardArg(null, t))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupT, parameterized(consumerType, Number_TYPE))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupT, parameterized(consumerType, OBJECT_TYPE))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupT, withGt(consumerType, wildcardArg(null, Number_TYPE)))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupT, parameterized(consumerType, Integer_TYPE))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupT, withGt(consumerType, wildcardArg(Number_TYPE, null)))
+        ClassNode conSupTn = withGt(consumerType, wildcardArg(null, tn))
+        assert WildcardMemberWriteChecker.isWriteAllowed(numBoxUnbounded, numBoxDecl, conSupTn, parameterized(consumerType, Number_TYPE))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(numBoxUnbounded, numBoxDecl, conSupTn, parameterized(consumerType, Integer_TYPE))
+
+        // Nested contravariant Consumer<? super List<T>>
+        ClassNode conSupListT = withGt(consumerType, wildcardArg(null, listOfT))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupListT, parameterized(consumerType, OBJECT_TYPE))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupListT,
+                withGt(consumerType, withGt(LIST_TYPE, wildcardArg(Number_TYPE, null)).asGenericsType()))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, conSupListT,
+                withGt(consumerType, parameterized(LIST_TYPE, Number_TYPE).asGenericsType()))
+
+        // Non-wildcard-mentioning field, unrelated value class, mixed Map<String, T>, List<?>, Box<?>, Box<? super U>
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, parameterized(LIST_TYPE, STRING_TYPE), parameterized(LIST_TYPE, STRING_TYPE))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, listOfT, STRING_TYPE)
+        ClassNode mapType = make(Map)
+        ClassNode mapStrSupExtT = withGt(mapType, STRING_TYPE.asGenericsType(), wildcardArg(t, null))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, mapStrSupExtT,
+                withGt(mapType, STRING_TYPE.asGenericsType(), Integer_TYPE.asGenericsType()))
+        ClassNode mapWildAndExtT = withGt(mapType, wildcardArg(null, null), wildcardArg(t, null))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupInt, boxDecl, mapWildAndExtT,
+                withGt(mapType, STRING_TYPE.asGenericsType(), Integer_TYPE.asGenericsType()))
+        ClassNode listExtStr = withGt(LIST_TYPE, wildcardArg(STRING_TYPE, null))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxExtNum, boxDecl, listExtStr, parameterized(LIST_TYPE, STRING_TYPE))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxUnbounded, boxDecl, conSupT, parameterized(consumerType, OBJECT_TYPE))
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxUnbounded, boxDecl, conSupT, parameterized(consumerType, Number_TYPE))
+        ClassNode uVar = placeholder('U')
+        ClassNode boxSupU = withGt(boxDecl, wildcardArg(null, uVar))
+        assert WildcardMemberWriteChecker.isWriteAllowed(boxSupU, boxDecl, t, uVar)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxSupU, boxDecl, t, STRING_TYPE)
+    }
+
+    @Test
+    void testWildcardMemberWriteCheckerEdgeCases() {
+        ClassNode listStr = parameterized(LIST_TYPE, STRING_TYPE)
+        // WildcardMemberWriteChecker: unbounded Box<?> sink (? super T) rejects List<String>, and raw subclass rejected for parameterized member
+        ClassNode boxClass = new ClassNode('Box', Modifier.PUBLIC, OBJECT_TYPE)
+        ClassNode boxT = makeWithoutCaching('T')
+        boxT.setRedirect(OBJECT_TYPE)
+        boxT.genericsPlaceHolder = true
+        boxT.usingGenerics = true
+        GenericsType boxTGt = new GenericsType(boxT, null, null)
+        boxTGt.placeholder = true
+        boxT.genericsTypes = [boxTGt] as GenericsType[]
+        boxClass.genericsTypes = [boxTGt] as GenericsType[]
+        GenericsType unboundedWild = new GenericsType(makeWithoutCaching('?'))
+        unboundedWild.wildcard = true
+        ClassNode boxWild = boxClass.getPlainNodeReference()
+        boxWild.usingGenerics = true
+        boxWild.genericsTypes = [unboundedWild] as GenericsType[]
+        GenericsType superBoxT = new GenericsType(makeWithoutCaching('?'), null, boxT)
+        superBoxT.wildcard = true
+        ClassNode listSuperT = LIST_TYPE.getPlainNodeReference()
+        listSuperT.usingGenerics = true
+        listSuperT.genericsTypes = [superBoxT] as GenericsType[]
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxWild, boxClass, listSuperT, listStr)
+
+        ClassNode pairClass = new ClassNode('Pair', Modifier.PUBLIC, OBJECT_TYPE)
+        ClassNode pairA = placeholder('A')
+        ClassNode pairB = placeholder('B')
+        pairClass.genericsTypes = [pairA.genericsTypes[0], pairB.genericsTypes[0]] as GenericsType[]
+        ClassNode pairOfT = pairClass.getPlainNodeReference()
+        pairOfT.usingGenerics = true
+        pairOfT.genericsTypes = [boxTGt] as GenericsType[] // mismatched arity vs Pair<A, B>
+        ClassNode concretePair = parameterized(pairClass, STRING_TYPE, Integer_TYPE)
+        assert !WildcardMemberWriteChecker.isWriteAllowed(boxWild, boxClass, pairOfT, concretePair)
     }
 
     private static MethodNode method(ClassNode owner, String name, ClassNode returnType, Parameter... params) {

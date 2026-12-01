@@ -503,6 +503,28 @@ final class ClassTagStaticTest extends StaticTypeCheckingTestCase {
     }
 
     @Test
+    void testBoundedWildcardValuePreemptsKeyOnlyAndDoesNotReifyValueToken() {
+        // bounded wildcard V (? extends CharSequence) is not reifiable to a concrete Class<V>:
+        // asChecked() requires both K and V tokens so it must not inject, while withDefault falls
+        // back to the key-only @ClassTag(preempt=true) overload enforcing K=Number
+        shouldFailWithMessages '''
+            void useBounded(Map<Number, ? extends CharSequence> base) {
+                base.asChecked()
+            }
+        ''', 'Cannot find matching method', 'asChecked()'
+
+        assertScript '''
+            Map<Number, ? extends CharSequence> base = [:]
+            def m = base.withDefault { null }
+            assert m[1] == null
+
+            boolean badKey = false
+            try { ((Map) m).put('x', 'ok') } catch (ClassCastException e) { badKey = true }
+            assert badKey
+        '''
+    }
+
+    @Test
     void testEqualTokenCandidatesDisagreeingOnClassesAreAmbiguous() {
         // two overloads arity-match with one token each but reify different classes (K vs V);
         // neither is more specific, so no injection occurs and the call fails as written

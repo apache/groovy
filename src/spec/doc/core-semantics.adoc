@@ -2114,7 +2114,21 @@ include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_method_wildcar
 include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_method_wildcard_fail,indent=0]
 ----
 
-A `List<?>` is rejected for the same reason wherever the type parameter has a bound.
+A `List<?>` is rejected for the same reason wherever the type parameter has a bound. Likewise, wildcard variance
+follows Producer-Extends, Consumer-Super (PECS): an upper-bounded or unbounded wildcard (`? extends ...`, `?`) can
+be read from but not written to (including via fields, properties, or consumer parameters such as `? super T`), a
+lower-bounded wildcard (`? super T`) accepts writes of `T` and its subtypes, and two separate wildcards represent
+distinct unknown types that do not unify for invariant parameters:
+
+[source,groovy]
+----
+include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_wildcard_pecs,indent=0]
+----
+
+[source,groovy]
+----
+include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_wildcard_pecs_fail,indent=0]
+----
 
 When the call is assigned, returned or passed as an argument, the type arguments are also taken from the target,
 which for an argument is the parameter of the method that is called:

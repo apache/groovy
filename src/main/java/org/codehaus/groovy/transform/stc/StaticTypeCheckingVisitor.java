@@ -2577,6 +2577,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         if (hasGStringStringError(leftExpressionType, rType, rightExpression)) {
             return false;
         }
+        if (!WildcardMemberWriteChecker.check(this, leftExpression, rightExpression, rType)) {
+            return false;
+        }
         return isConstructorAbbreviation(leftExpressionType, rightExpression)
                 || checkTypeGenerics(leftExpressionType, rType, rightExpression);
     }
@@ -3301,6 +3304,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (flowType != null) fieldType = flowType;
         }
         storeWithResolve(fieldType, receiver.getType(), field.getDeclaringClass(), field.isStatic(), expression);
+        WildcardMemberWriteChecker.record(lhsOfAssignment, field.isStatic(), field.getOriginType(), receiver.getType(), field.getDeclaringClass(), expression, typeCheckingContext);
         if (field.isFinal()) {
             MethodNode enclosing = typeCheckingContext.getEnclosingMethod();
             if (enclosing == null || !enclosing.getName().endsWith("init>"))
@@ -3316,6 +3320,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
         ClassNode propertyType = property.getOriginType();
         storeWithResolve(propertyType, receiver.getType(), property.getDeclaringClass(), property.isStatic(), expression);
+        WildcardMemberWriteChecker.record(lhsOfAssignment, property.isStatic(), propertyType, receiver.getType(), property.getDeclaringClass(), expression, typeCheckingContext);
 
         storeReceiverData(expression, receiver);
 
