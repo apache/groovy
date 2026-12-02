@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796109367415,
+  "lastUpdate": 1796195722809,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -7784,6 +7784,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.hidden",
             "value": 882,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1626,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "0c3eba327524b38897aedfc0ae9152649d3ef1d7",
+          "message": "GROOVY-12848: ConsoleIvyPlugin checks for the Groovy 5 package name for GrapeIvy",
+          "timestamp": "2026-12-02T06:23:52Z",
+          "url": "https://github.com/apache/groovy/commit/0c3eba327524b38897aedfc0ae9152649d3ef1d7"
+        },
+        "date": 1796195722282,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4149,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 441,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 880,
             "unit": "classes"
           },
           {
