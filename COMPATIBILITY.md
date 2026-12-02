@@ -2709,6 +2709,19 @@ one installed with `mvn install`, where it fetched the published artifact
 before. A grab with `autoDownload=false` of an artifact that is in neither
 local repository now fails instead of downloading it.
 
+### Groovy 7 — GrapeMaven reads the Maven user settings (GROOVY-12849)
+
+The `GrapeMaven` engine now applies the mirrors, active proxies, server
+credentials, `localRepository` and `offline` of `~/.m2/settings.xml`. Before,
+the file was ignored.
+
+**Who is affected.** Only users of `GrapeMaven` who have a
+`~/.m2/settings.xml`. A mirror whose `mirrorOf` matches `central` or `*` now
+serves grabs that went to Maven Central before, and `<offline>true</offline>`
+now stops grabs from downloading. A server with an encrypted password is
+skipped, with a warning, so a repository that needs it still fails to
+authenticate.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)
