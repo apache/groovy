@@ -189,6 +189,186 @@ ${depsXml}
         assert hasCauseOfType(ex, ChecksumFailureException)
     }
 
+    /** Runs the body with a new, empty {@code user.home}, which also holds {@code .m2}. */
+    private static void withUserHome(Closure body) {
+        String saved = System.getProperty('user.home')
+        File home = Files.createTempDirectory('grape-maven-home').toFile()
+        System.setProperty('user.home', home.path)
+        try {
+            body(home)
+        } finally {
+            System.setProperty('user.home', saved)
+            home.deleteDir()
+        }
+    }
+
+    /** Runs the body with an extra resolver, which is removed afterwards. */
+    private static void withResolver(String name, String root, Closure body) {
+        Grape.addResolver(name: name, root: root, m2Compatible: true)
+        try {
+            body()
+        } finally {
+            ((GrapeMaven) Grape.instance).repos.removeIf { it.id == name }
+        }
+    }
+
+    private static URI[] resolve(Map args = [:], String groupId, String artifactId, String version) {
+        Grape.resolve([autoDownload: true, classLoader: new GroovyClassLoader()] + args,
+            [groupId: groupId, artifactId: artifactId, version: version])
+    }
+
+    private static boolean isUnder(URI uri, File dir) {
+        new File(uri).canonicalPath.startsWith(dir.canonicalPath + File.separator)
+    }
+
+    @Test
+    void testArtifactInLocalMavenRepositoryIsUsedInPlace() {
+        withUserHome {
+            String g = 'dev.grape.localm2'
+            deleteCachedGroup(g)
+            publishArtifact(GrapeMaven.localMavenRepositoryDir, g, 'installed', '1.0.0')
+
+            URI[] uris = resolve(g, 'installed', '1.0.0')
+
+            assert uris.size() == 1
+            assert isUnder(uris[0], GrapeMaven.localMavenRepositoryDir)
+            assert !new File(GrapeMaven.grapeCacheDir, 'dev/grape/localm2').exists()
+        }
+    }
+
+    @Test
+    void testTransitiveDependenciesFromLocalMavenRepository() {
+        withUserHome {
+            String g = 'dev.grape.localm2.transitive'
+            deleteCachedGroup(g)
+            publishArtifact(GrapeMaven.localMavenRepositoryDir, g, 'dep', '1.0.0')
+            publishArtifact(GrapeMaven.localMavenRepositoryDir, g, 'root', '1.0.0', [[groupId: g, artifactId: 'dep', version: '1.0.0']])
+
+            URI[] uris = resolve(g, 'root', '1.0.0')
+
+            assert uris.collect { it.path.split('/')[-1] } as Set == ['root-1.0.0.jar', 'dep-1.0.0.jar'] as Set
+        }
+    }
+
+    @Test
+    void testPomWithoutJarInLocalMavenRepositoryFallsThroughToRemote() {
+        withUserHome {
+            String g = 'dev.grape.localm2.halfpopulated'
+            deleteCachedGroup(g)
+            writePom(new File(GrapeMaven.localMavenRepositoryDir, 'dev/grape/localm2/halfpopulated/half/1.0.0/half-1.0.0.pom'), g, 'half', '1.0.0')
+            File repoDir = new File(Files.createTempDirectory('grape-maven-half-test').toFile(), 'repo')
+            publishArtifact(repoDir, g, 'half', '1.0.0')
+
+            withResolver('local-half-test', repoDir.toURI().toString()) {
+                URI[] uris = resolve(g, 'half', '1.0.0')
+
+                assert uris.size() == 1
+                assert isUnder(uris[0], GrapeMaven.grapeCacheDir)
+            }
+        }
+    }
+
+    @Test
+    void testGrapeCacheIsSearchedBeforeLocalMavenRepository() {
+        withUserHome {
+            String g = 'dev.grape.localm2.precedence'
+            deleteCachedGroup(g)
+            publishArtifact(GrapeMaven.grapeCacheDir, g, 'both', '1.0.0')
+            publishArtifact(GrapeMaven.localMavenRepositoryDir, g, 'both', '1.0.0')
+
+            URI[] uris = resolve(g, 'both', '1.0.0')
+
+            assert isUnder(uris[0], GrapeMaven.grapeCacheDir)
+        }
+    }
+
+    @Test
+    void testVersionRangeSeesVersionsInstalledInLocalMavenRepository() {
+        withUserHome {
+            String g = 'dev.grape.localm2.range'
+            deleteCachedGroup(g)
+            File m2 = GrapeMaven.localMavenRepositoryDir
+            publishArtifact(m2, g, 'ranged', '1.0.0')
+            publishArtifact(m2, g, 'ranged', '1.1.0')
+            // the metadata that mvn install writes
+            new File(m2, 'dev/grape/localm2/range/ranged/maven-metadata-local.xml').text = """\
+                <?xml version="1.0" encoding="UTF-8"?>
+                <metadata>
+                  <groupId>${g}</groupId>
+                  <artifactId>ranged</artifactId>
+                  <versioning>
+                    <release>1.1.0</release>
+                    <versions><version>1.0.0</version><version>1.1.0</version></versions>
+                    <lastUpdated>20261201000000</lastUpdated>
+                  </versioning>
+                </metadata>
+                """.stripIndent()
+
+            URI[] uris = resolve(g, 'ranged', '[1.0,2.0)')
+
+            assert uris.collect { it.path.split('/')[-1] } == ['ranged-1.1.0.jar']
+        }
+    }
+
+    @Test
+    void testAutoDownloadFalseOnlyUsesArtifactsAlreadyCached() {
+        String g = 'dev.grape.offline'
+        deleteCachedGroup(g)
+        File repoDir = new File(Files.createTempDirectory('grape-maven-offline-test').toFile(), 'repo')
+        publishArtifact(repoDir, g, 'cached', '1.0.0')
+        publishArtifact(repoDir, g, 'uncached', '1.0.0')
+
+        withResolver('local-offline-test', repoDir.toURI().toString()) {
+            def ex = shouldFail { resolve(g, 'cached', '1.0.0', autoDownload: false) }
+            assert ex.message.contains('offline')
+
+            assert resolve(g, 'cached', '1.0.0').size() == 1
+            URI[] uris = resolve(g, 'cached', '1.0.0', autoDownload: false)
+            assert uris.size() == 1 && isUnder(uris[0], GrapeMaven.grapeCacheDir)
+
+            ex = shouldFail { resolve(g, 'uncached', '1.0.0', autoDownload: false) }
+            assert ex.message.contains('offline')
+        }
+    }
+
+    @Test
+    void testAutoDownloadFalseUsesLocalMavenRepository() {
+        withUserHome {
+            String g = 'dev.grape.offline.localm2'
+            deleteCachedGroup(g)
+            publishArtifact(GrapeMaven.localMavenRepositoryDir, g, 'installed', '1.0.0')
+
+            URI[] uris = resolve(g, 'installed', '1.0.0', autoDownload: false)
+
+            assert uris.size() == 1 && isUnder(uris[0], GrapeMaven.localMavenRepositoryDir)
+        }
+    }
+
+    @Test
+    void testJvmProxyPropertiesAreUsed() {
+        String g = 'dev.grape.jvmproxy'
+        deleteCachedGroup(g)
+        File repoDir = new File(Files.createTempDirectory('grape-maven-jvmproxy-test').toFile(), 'repo')
+        publishArtifact(repoDir, g, 'proxied', '1.0.0')
+        def keys = ['http.proxyHost', 'http.proxyPort']
+        Map<String, String> saved = keys.collectEntries { [it, System.getProperty(it)] }
+        new RepositoryServer(repoDir).withCloseable { proxy ->
+            System.setProperty('http.proxyHost', '127.0.0.1')
+            System.setProperty('http.proxyPort', String.valueOf(proxy.port))
+            try {
+                // the host does not exist, so the artifact can only be fetched through the proxy
+                withResolver('jvm-proxy-test', 'http://grape-proxy-test.invalid/') {
+                    URI[] uris = resolve(g, 'proxied', '1.0.0')
+
+                    assert uris.size() == 1
+                    assert proxy.requests.contains('http://grape-proxy-test.invalid/dev/grape/jvmproxy/proxied/1.0.0/proxied-1.0.0.jar')
+                }
+            } finally {
+                saved.each { k, v -> v == null ? System.clearProperty(k) : System.setProperty(k, v) }
+            }
+        }
+    }
+
     private static boolean hasCauseOfType(Throwable t, Class<? extends Throwable> type) {
         for (Throwable c = t; c != null; c = c.cause) {
             if (type.isInstance(c)) return true

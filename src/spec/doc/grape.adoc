@@ -245,11 +245,15 @@ for dependency resolution.
 
 * *Backend*: Maven Resolver (Aether)
 * *Local cache*: `~/.groovy/grapesM2` (Maven local-repository format)
+* *Local Maven repository*: `~/.m2/repository` is searched after the local
+  cache, as with GrapeIvy, so artifacts installed with `mvn install` can be
+  grabbed. They are used where they are rather than copied into the cache.
 * *Configuration*: Remote repositories configured via `@GrabResolver` or
   the `Grape.addResolver()` API; no configuration file equivalent.
-* *`@GrabConfig(autoDownload=…)`*: The `autoDownload` flag is not
-  honoured; GrapeMaven always attempts remote resolution when an artifact
-  is not already cached.
+* *`@GrabConfig(autoDownload=false)`*: Supported. When `false`, resolution
+  is offline: only the local cache and the local Maven repository are used.
+  A version range or `'*'` may need repository metadata that is only
+  downloaded by an earlier online resolution.
 * *`conf:` parameter*: Treated as a Maven scope; `'default'` is mapped
   to `'compile'`. Multiple configurations in a single grab are not supported.
 * *Version wildcards*: `'*'` resolves to Maven's `LATEST`.
@@ -285,12 +289,6 @@ there are some compatibility notes to consider:
   if you disabled the default `m2compatible=true`), those settings do not
   apply to GrapeMaven. Review your configuration before switching, or
   reconfigure custom repositories using `@GrabResolver` annotations.
-
-* *`@GrabConfig(autoDownload=false)`*: GrapeMaven does not honour
-  `autoDownload=false` as a per-grab switch. The closest equivalent is
-  to point `@GrabResolver` (or `Grape.addResolver`) to a local-only
-  repository/cache location. If you rely on `autoDownload=false`
-  semantics broadly, remain on GrapeIvy.
 
 ==== Custom implementations
 
@@ -566,6 +564,9 @@ The local cache directory used by each engine is:
 
 * *GrapeIvy*: `~/.groovy/grapes`
 * *GrapeMaven*: `~/.groovy/grapesM2`
+
+Both engines also read artifacts from the local Maven repository,
+`~/.m2/repository`, after their own cache.
 
 If you need to change the root directory that Grape uses for downloading
 libraries you can specify the `grape.root` system property to change the
