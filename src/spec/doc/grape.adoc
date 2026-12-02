@@ -127,6 +127,9 @@ JAVA_OPTS environment variable:
 JAVA_OPTS = -Dhttp.proxyHost=yourproxy -Dhttp.proxyPort=8080
 ------------------------------------------------------------
 
+The GrapeMaven engine also uses the proxies of the Maven user settings,
+see <<Grape-MavenSettings>>.
+
 [[Grape-Logging]]
 === Logging
 
@@ -249,7 +252,9 @@ for dependency resolution.
   cache, as with GrapeIvy, so artifacts installed with `mvn install` can be
   grabbed. They are used where they are rather than copied into the cache.
 * *Configuration*: Remote repositories configured via `@GrabResolver` or
-  the `Grape.addResolver()` API; no configuration file equivalent.
+  the `Grape.addResolver()` API. Mirrors, proxies, server credentials, the
+  local Maven repository and offline mode come from the Maven user settings,
+  `~/.m2/settings.xml` (see <<Grape-MavenSettings>>).
 * *`@GrabConfig(autoDownload=false)`*: Supported. When `false`, resolution
   is offline: only the local cache and the local Maven repository are used.
   A version range or `'*'` may need repository metadata that is only
@@ -566,7 +571,8 @@ The local cache directory used by each engine is:
 * *GrapeMaven*: `~/.groovy/grapesM2`
 
 Both engines also read artifacts from the local Maven repository,
-`~/.m2/repository`, after their own cache.
+`~/.m2/repository`, after their own cache. For GrapeMaven, the
+`localRepository` of `~/.m2/settings.xml` takes its place when set.
 
 If you need to change the root directory that Grape uses for downloading
 libraries you can specify the `grape.root` system property to change the
@@ -609,7 +615,54 @@ documentation].
 This configuration file is not used by the GrapeMaven engine; with
 GrapeMaven, additional remote repositories are registered via
 `@GrabResolver` annotations or programmatically via the
-`Grape.addResolver` API.
+`Grape.addResolver` API, and the Maven user settings described next apply.
+
+[[Grape-MavenSettings]]
+==== Maven settings (GrapeMaven only)
+
+When using GrapeMaven, these parts of the Maven user settings,
+`~/.m2/settings.xml`, apply:
+
+* `<mirrors>`: a mirror replaces the repositories its `mirrorOf` matches,
+  using Maven's patterns, such as `central`, `*`, `external:*` and `!id`.
+* `<proxies>`: the active proxies, with their `nonProxyHosts`. The JVM proxy
+  properties are used for repositories that no proxy in the settings matches.
+* `<servers>`: the credentials of a server are used for the repository or
+  mirror with the same id. The id of a repository added with `@GrabResolver`
+  is its `name`, and the id of Maven Central is `central`.
+* `<localRepository>`: replaces `~/.m2/repository` as the local Maven repository.
+* `<offline>`: when `true`, every grab resolves offline, as with
+  `@GrabConfig(autoDownload=false)`.
+
+For example, to fetch everything through an internal repository manager
+that requires credentials:
+
+[source,xml]
+----
+<settings>
+  <mirrors>
+    <mirror>
+      <id>internal</id>
+      <mirrorOf>*</mirrorOf>
+      <url>https://repo.example.com/maven2/</url>
+    </mirror>
+  </mirrors>
+  <servers>
+    <server>
+      <id>internal</id>
+      <username>me</username>
+      <password>${env.REPO_PASSWORD}</password>
+    </server>
+  </servers>
+</settings>
+----
+
+Values may refer to environment variables as `${env.NAME}` and to system
+properties as `${name}`. Encrypted passwords are not supported: a server whose
+password or passphrase is encrypted is skipped, with a warning. Profiles, the
+global settings in the Maven installation, and the `<configuration>` of a
+server are not read. The `groovy.grape.insecureProtocolPolicy` check applies
+to `@GrabResolver` roots, not to mirrors from the settings.
 
 [[Grape-MoreExamples]]
 === More Examples

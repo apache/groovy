@@ -369,6 +369,177 @@ ${depsXml}
         }
     }
 
+    /** Runs the body with a new {@code user.home} whose {@code .m2/settings.xml} has the given content. */
+    private static void withSettings(String settingsXml, Closure body) {
+        withUserHome { File home ->
+            File settings = new File(home, '.m2/settings.xml')
+            settings.parentFile.mkdirs()
+            settings.text = settingsXml
+            body(home)
+        }
+    }
+
+    @Test
+    void testMirrorFromSettingsReplacesCentral() {
+        String g = 'dev.grape.settings.mirror'
+        deleteCachedGroup(g)
+        File mirrorDir = new File(Files.createTempDirectory('grape-maven-mirror-test').toFile(), 'repo')
+        publishArtifact(mirrorDir, g, 'mirrored', '1.0.0')
+
+        withSettings("""\
+            <settings>
+              <mirrors>
+                <mirror>
+                  <id>settings-mirror</id>
+                  <mirrorOf>central</mirrorOf>
+                  <url>${mirrorDir.toURI()}</url>
+                </mirror>
+              </mirrors>
+            </settings>
+            """.stripIndent()) {
+            URI[] uris = resolve(g, 'mirrored', '1.0.0')
+
+            assert uris.size() == 1 && isUnder(uris[0], GrapeMaven.grapeCacheDir)
+        }
+    }
+
+    @Test
+    void testServerCredentialsFromSettings() {
+        String g = 'dev.grape.settings.server'
+        deleteCachedGroup(g)
+        File repoDir = new File(Files.createTempDirectory('grape-maven-server-test').toFile(), 'repo')
+        publishArtifact(repoDir, g, 'secured', '1.0.0')
+        String previous = System.getProperty('grape.test.password')
+        System.setProperty('grape.test.password', 's3cret')
+        try {
+            new RepositoryServer(repoDir, 'grape', 's3cret').withCloseable { server ->
+                withResolver('secured-test', server.url) {
+                    withUserHome {
+                        shouldFail { resolve(g, 'secured', '1.0.0') }
+                    }
+                    withSettings('''\
+                        <settings>
+                          <servers>
+                            <server>
+                              <id>secured-test</id>
+                              <username>grape</username>
+                              <password>${grape.test.password}</password>
+                            </server>
+                          </servers>
+                        </settings>
+                        '''.stripIndent()) {
+                        URI[] uris = resolve(g, 'secured', '1.0.0')
+
+                        assert uris.size() == 1 && isUnder(uris[0], GrapeMaven.grapeCacheDir)
+                    }
+                }
+            }
+        } finally {
+            previous == null ? System.clearProperty('grape.test.password') : System.setProperty('grape.test.password', previous)
+        }
+    }
+
+    @Test
+    void testServerWithEncryptedPasswordIsIgnored() {
+        String g = 'dev.grape.settings.encrypted'
+        deleteCachedGroup(g)
+        File repoDir = new File(Files.createTempDirectory('grape-maven-encrypted-test').toFile(), 'repo')
+        publishArtifact(repoDir, g, 'secured', '1.0.0')
+        new RepositoryServer(repoDir, 'grape', 's3cret').withCloseable { server ->
+            withResolver('encrypted-test', server.url) {
+                withSettings('''\
+                    <settings>
+                      <servers>
+                        <server>
+                          <id>encrypted-test</id>
+                          <username>grape</username>
+                          <password>{COQLCE6DU6GtcS5P=}</password>
+                        </server>
+                      </servers>
+                    </settings>
+                    '''.stripIndent()) {
+                    shouldFail { resolve(g, 'secured', '1.0.0') }
+                    assert !server.requests.isEmpty()
+                }
+            }
+        }
+    }
+
+    @Test
+    void testProxyFromSettings() {
+        String g = 'dev.grape.settings.proxy'
+        deleteCachedGroup(g)
+        File repoDir = new File(Files.createTempDirectory('grape-maven-settings-proxy-test').toFile(), 'repo')
+        publishArtifact(repoDir, g, 'proxied', '1.0.0')
+        new RepositoryServer(repoDir).withCloseable { proxy ->
+            withSettings("""\
+                <settings>
+                  <proxies>
+                    <proxy>
+                      <id>settings-proxy</id>
+                      <active>true</active>
+                      <protocol>http</protocol>
+                      <host>127.0.0.1</host>
+                      <port>${proxy.port}</port>
+                    </proxy>
+                  </proxies>
+                </settings>
+                """.stripIndent()) {
+                // the host does not exist, so the artifact can only be fetched through the proxy
+                withResolver('settings-proxy-test', 'http://grape-settings-proxy-test.invalid/') {
+                    URI[] uris = resolve(g, 'proxied', '1.0.0')
+
+                    assert uris.size() == 1
+                    assert proxy.requests.contains('http://grape-settings-proxy-test.invalid/dev/grape/settings/proxy/proxied/1.0.0/proxied-1.0.0.jar')
+                }
+            }
+        }
+    }
+
+    @Test
+    void testLocalRepositoryFromSettings() {
+        String g = 'dev.grape.settings.localrepo'
+        deleteCachedGroup(g)
+        File localRepo = Files.createTempDirectory('grape-maven-settings-local-repo').toFile()
+        publishArtifact(localRepo, g, 'installed', '1.0.0')
+
+        withSettings("""\
+            <settings>
+              <localRepository>${localRepo.path}</localRepository>
+            </settings>
+            """.stripIndent()) {
+            URI[] uris = resolve(g, 'installed', '1.0.0')
+
+            assert uris.size() == 1 && isUnder(uris[0], localRepo)
+        }
+    }
+
+    @Test
+    void testOfflineFromSettings() {
+        String g = 'dev.grape.settings.offline'
+        deleteCachedGroup(g)
+        File repoDir = new File(Files.createTempDirectory('grape-maven-settings-offline-test').toFile(), 'repo')
+        publishArtifact(repoDir, g, 'remote', '1.0.0')
+
+        withResolver('settings-offline-test', repoDir.toURI().toString()) {
+            withSettings('<settings><offline>true</offline></settings>') {
+                def ex = shouldFail { resolve(g, 'remote', '1.0.0') }
+                assert ex.message.contains('offline')
+            }
+        }
+    }
+
+    @Test
+    void testUnreadableSettingsAreIgnored() {
+        withSettings('<settings><mirrors>') { File home ->
+            String g = 'dev.grape.settings.unreadable'
+            deleteCachedGroup(g)
+            publishArtifact(new File(home, '.m2/repository'), g, 'installed', '1.0.0')
+
+            assert resolve(g, 'installed', '1.0.0').size() == 1
+        }
+    }
+
     private static boolean hasCauseOfType(Throwable t, Class<? extends Throwable> type) {
         for (Throwable c = t; c != null; c = c.cause) {
             if (type.isInstance(c)) return true

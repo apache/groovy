@@ -50,7 +50,6 @@ import org.eclipse.aether.supplier.RepositorySystemSupplier
 import org.eclipse.aether.transfer.AbstractTransferListener
 import org.eclipse.aether.transfer.TransferEvent
 import org.eclipse.aether.util.graph.selector.AndDependencySelector
-import org.eclipse.aether.util.repository.JreProxySelector
 import org.eclipse.aether.util.repository.SimpleArtifactDescriptorPolicy
 
 import java.lang.reflect.Field
@@ -433,9 +432,10 @@ class GrapeMaven implements GrapeEngine {
      */
     URI[] getDependencies(Map args, List depsInfo, MavenGrabRecord... grabRecords) {
         try (RepositorySystem system = new GrapeRepositorySystemSupplier().get()) {
+            GrapeMavenSettings settings = GrapeMavenSettings.load()
             // downloads go to the grape cache; the local Maven repository is only read from
             List<LocalRepository> localRepos = [new LocalRepository(grapeCacheDir.toPath())]
-            File localM2 = localMavenRepositoryDir
+            File localM2 = settings.localRepository ?: localMavenRepositoryDir
             if (localM2.isDirectory()) {
                 localRepos << new LocalRepository(localM2.toPath())
             }
@@ -450,9 +450,11 @@ class GrapeMaven implements GrapeEngine {
                 .createSessionBuilder()
                 .withLocalRepositories(localRepos)
                 // without autoDownload, only artifacts already in a local repository are used
-                .setOffline(args.autoDownload == false)
-                // honour the JVM proxy properties, such as -Dhttps.proxyHost
-                .setProxySelector(new JreProxySelector())
+                .setOffline(args.autoDownload == false || settings.offline)
+                .setMirrorSelector(settings.mirrorSelector)
+                // proxies from settings.xml, then from the JVM proxy properties, such as -Dhttps.proxyHost
+                .setProxySelector(settings.proxySelector)
+                .setAuthenticationSelector(settings.authenticationSelector)
                 .setChecksumPolicy(checksumPolicy)
                 .setDependencySelector(new AndDependencySelector(
                     ScopeDependencySelector.legacy(['compile', 'runtime'], ['test']),
@@ -473,7 +475,7 @@ class GrapeMaven implements GrapeEngine {
                 .setConfigProperty('aether.artifactDescriptor.ignoreInvalidActivationExpressions', 'true')
                 .build()) {
 
-                // applies the session's proxy selector to the configured repositories
+                // applies the session's mirrors, proxies and credentials to the configured repositories
                 List<RemoteRepository> remoteRepos = system.newResolutionRepositories(session, repos)
                 List<URI> results = []
 
@@ -798,8 +800,9 @@ class GrapeMaven implements GrapeEngine {
     }
 
     /**
-     * Returns the local Maven repository, {@code ~/.m2/repository}, which is searched
-     * after the grape cache, as the Ivy engine does.
+     * Returns the default local Maven repository, {@code ~/.m2/repository}, which is searched
+     * after the grape cache, as the Ivy engine does. The {@code localRepository} of
+     * {@code ~/.m2/settings.xml} takes its place when set.
      *
      * @return the local Maven repository directory, which need not exist
      */
