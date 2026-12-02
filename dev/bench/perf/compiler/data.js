@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796109348529,
+  "lastUpdate": 1796195706709,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -10672,6 +10672,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 489.0866666666667,
             "range": "±24.37",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "0c3eba327524b38897aedfc0ae9152649d3ef1d7",
+          "message": "GROOVY-12848: ConsoleIvyPlugin checks for the Groovy 5 package name for GrapeIvy",
+          "timestamp": "2026-12-02T06:23:52Z",
+          "url": "https://github.com/apache/groovy/commit/0c3eba327524b38897aedfc0ae9152649d3ef1d7"
+        },
+        "date": 1796195698923,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 475.06666666666666,
+            "range": "±18.78",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 702.67,
+            "range": "±234.1",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 600.6400000000001,
+            "range": "±149.08",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 483.05333333333334,
+            "range": "±25.03",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 487.05,
+            "range": "±24.44",
             "unit": "ms",
             "extra": "6.0.0"
           }
