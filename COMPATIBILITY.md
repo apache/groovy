@@ -2806,6 +2806,26 @@ same-arity overloads:
 To call a particular signature, use
 `bean.server().invoke(bean.name(), operation, arguments, signature)`.
 
+### Groovy 7 — GrapeMaven reads `~/.m2/repository`, honours `autoDownload=false` and the JVM proxy properties (GROOVY-12849)
+
+The `GrapeMaven` engine now resolves as the `GrapeIvy` engine does in three
+ways:
+
+- `~/.m2/repository` is searched after the grape cache, `~/.groovy/grapesM2`.
+  An artifact found there is used where it is, not copied into the cache.
+- `@GrabConfig(autoDownload=false)` and `-Dgroovy.grape.autoDownload=false`
+  resolve offline, from the grape cache and `~/.m2/repository` only. Before,
+  they were ignored.
+- The JVM proxy properties, such as `https.proxyHost`, `https.proxyPort` and
+  `http.nonProxyHosts`, are used. Before, they were ignored.
+
+**Who is affected.** Only users of `GrapeMaven`, which is selected with
+`-Dgroovy.grape.impl=groovy.grape.maven.GrapeMaven` or is the only engine on
+the class path. A grab can now return a jar from `~/.m2/repository`, such as
+one installed with `mvn install`, where it fetched the published artifact
+before. A grab with `autoDownload=false` of an artifact that is in neither
+local repository now fails instead of downloading it.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)

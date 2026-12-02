@@ -50,6 +50,7 @@ import org.eclipse.aether.supplier.RepositorySystemSupplier
 import org.eclipse.aether.transfer.AbstractTransferListener
 import org.eclipse.aether.transfer.TransferEvent
 import org.eclipse.aether.util.graph.selector.AndDependencySelector
+import org.eclipse.aether.util.repository.JreProxySelector
 import org.eclipse.aether.util.repository.SimpleArtifactDescriptorPolicy
 
 import java.lang.reflect.Field
@@ -432,7 +433,12 @@ class GrapeMaven implements GrapeEngine {
      */
     URI[] getDependencies(Map args, List depsInfo, MavenGrabRecord... grabRecords) {
         try (RepositorySystem system = new GrapeRepositorySystemSupplier().get()) {
-            def localRepo = new LocalRepository(grapeCacheDir.toPath())
+            // downloads go to the grape cache; the local Maven repository is only read from
+            List<LocalRepository> localRepos = [new LocalRepository(grapeCacheDir.toPath())]
+            File localM2 = localMavenRepositoryDir
+            if (localM2.isDirectory()) {
+                localRepos << new LocalRepository(localM2.toPath())
+            }
             String checksumPolicy = args.disableChecksums ?
                 RepositoryPolicy.CHECKSUM_POLICY_IGNORE :
                 RepositoryPolicy.CHECKSUM_POLICY_FAIL
@@ -442,7 +448,11 @@ class GrapeMaven implements GrapeEngine {
 
             try (RepositorySystemSession.CloseableSession session = system
                 .createSessionBuilder()
-                .withLocalRepositories(localRepo)
+                .withLocalRepositories(localRepos)
+                // without autoDownload, only artifacts already in a local repository are used
+                .setOffline(args.autoDownload == false)
+                // honour the JVM proxy properties, such as -Dhttps.proxyHost
+                .setProxySelector(new JreProxySelector())
                 .setChecksumPolicy(checksumPolicy)
                 .setDependencySelector(new AndDependencySelector(
                     ScopeDependencySelector.legacy(['compile', 'runtime'], ['test']),
@@ -463,6 +473,8 @@ class GrapeMaven implements GrapeEngine {
                 .setConfigProperty('aether.artifactDescriptor.ignoreInvalidActivationExpressions', 'true')
                 .build()) {
 
+                // applies the session's proxy selector to the configured repositories
+                List<RemoteRepository> remoteRepos = system.newResolutionRepositories(session, repos)
                 List<URI> results = []
 
                 for (MavenGrabRecord grabRecord : grabRecords) {
@@ -496,7 +508,7 @@ class GrapeMaven implements GrapeEngine {
 
                         CollectRequest collectRequest = new CollectRequest(
                             root: new Dependency(artifact, scope),
-                            repositories: repos
+                            repositories: remoteRepos
                         )
                         DependencyRequest dependencyRequest = new DependencyRequest(collectRequest, exclusionFilter)
                         try {
@@ -511,7 +523,7 @@ class GrapeMaven implements GrapeEngine {
                                         continue
                                     }
                                     Artifact missing = ar?.request?.artifact
-                                    if (!isIgnorableUnresolvedArtifact(system, session, artifact, missing)) {
+                                    if (!isIgnorableUnresolvedArtifact(system, session, remoteRepos, artifact, missing)) {
                                         throw dre
                                     }
                                 }
@@ -521,7 +533,7 @@ class GrapeMaven implements GrapeEngine {
                         }
                     } else {
                         // Non-transitive resolution
-                        ArtifactRequest artifactRequest = new ArtifactRequest(artifact, repos, null)
+                        ArtifactRequest artifactRequest = new ArtifactRequest(artifact, remoteRepos, null)
                         artifactResults = [system.resolveArtifact(session, artifactRequest)]
                     }
 
@@ -785,6 +797,16 @@ class GrapeMaven implements GrapeEngine {
         cache
     }
 
+    /**
+     * Returns the local Maven repository, {@code ~/.m2/repository}, which is searched
+     * after the grape cache, as the Ivy engine does.
+     *
+     * @return the local Maven repository directory, which need not exist
+     */
+    static File getLocalMavenRepositoryDir() {
+        new File(System.getProperty('user.home'), '.m2' + File.separator + 'repository')
+    }
+
     private ClassLoader chooseClassLoader(Map args) {
         ClassLoader loader = (ClassLoader) args.classLoader
         // a loader defined below a GroovyClassLoader (e.g. by a host) grabs into that ancestor
@@ -859,13 +881,14 @@ class GrapeMaven implements GrapeEngine {
         return osArch.replaceAll('[^a-zA-Z0-9]', '')
     }
 
-    private boolean isMissingJarButPomExists(RepositorySystem system, RepositorySystemSession session, Artifact artifact) {
+    private static boolean isMissingJarButPomExists(RepositorySystem system, RepositorySystemSession session,
+                                                    List<RemoteRepository> remoteRepos, Artifact artifact) {
         if (artifact == null) return false
         // We only treat missing jar-like artifacts as ignorable if corresponding POM exists.
         if (artifact.extension != 'jar') return false
         try {
             Artifact pomArtifact = new DefaultArtifact(artifact.groupId, artifact.artifactId, 'pom', artifact.version)
-            ArtifactRequest pomReq = new ArtifactRequest(pomArtifact, repos, null)
+            ArtifactRequest pomReq = new ArtifactRequest(pomArtifact, remoteRepos, null)
             ArtifactResult pomRes = system.resolveArtifact(session, pomReq)
             return pomRes?.resolved
         } catch (Exception ignore) {
@@ -873,10 +896,11 @@ class GrapeMaven implements GrapeEngine {
         }
     }
 
-    private boolean isIgnorableUnresolvedArtifact(RepositorySystem system,
-                                                  RepositorySystemSession session,
-                                                  Artifact rootArtifact,
-                                                  Artifact missingArtifact) {
+    private static boolean isIgnorableUnresolvedArtifact(RepositorySystem system,
+                                                         RepositorySystemSession session,
+                                                         List<RemoteRepository> remoteRepos,
+                                                         Artifact rootArtifact,
+                                                         Artifact missingArtifact) {
         if (missingArtifact == null) return false
         // Never ignore unresolved root artifact.
         if (rootArtifact != null
@@ -888,7 +912,7 @@ class GrapeMaven implements GrapeEngine {
         // Ignore classifier/native variants that are often platform-specific/optional.
         if (missingArtifact.classifier) return true
         // Ignore POM-only coordinates requested as jars.
-        if (isMissingJarButPomExists(system, session, missingArtifact)) return true
+        if (isMissingJarButPomExists(system, session, remoteRepos, missingArtifact)) return true
         // For transitive-only misses, keep Ivy-like lenient behavior and continue.
         true
     }
