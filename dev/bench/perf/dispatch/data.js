@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796195722809,
+  "lastUpdate": 1796281752478,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -7841,6 +7841,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.groovyRuntime",
             "value": 1626,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Daniel Sun",
+            "username": "daniellansun",
+            "email": "sunlan@apache.org"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "5646c9a004e11ffca0dbd0b3e4a55a8b2fea89cd",
+          "message": "GROOVY-3250: render nested List and Map cycles without overflowing (#3330)\n\n* GROOVY-3250: render nested List and Map cycles without overflowing\n\nTrack containers already being formatted, by identity, and reuse the\nexisting self-reference markers when a nested or mixed cycle is reached.\nA size limit still unrolls a container until it truncates.\n\n* GROOVY-3250: mark ancestor cycles separately from the current container\n\nA cycle back to the container being printed still uses (this Collection),\n(this Map), or (this array). A cycle that points further up the render\npath uses the matching (ancestor ...) marker, so a nested reference is\nnot mistaken for a direct self-reference.",
+          "timestamp": "2026-12-02T12:03:34Z",
+          "url": "https://github.com/apache/groovy/commit/5646c9a004e11ffca0dbd0b3e4a55a8b2fea89cd"
+        },
+        "date": 1796281751615,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4133,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 443,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 875,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
             "unit": "classes"
           },
           {
