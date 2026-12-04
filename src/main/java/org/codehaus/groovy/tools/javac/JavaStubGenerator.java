@@ -562,24 +562,48 @@ public class JavaStubGenerator {
                 }
             }
 
-            printEnumFields(out, enumFields);
+            printEnumFields(out, classNode, enumFields);
             for (FieldNode normalField : normalFields) {
                 printField(out, normalField, ifaceOrTrait);
             }
         }
     }
 
-    private static void printEnumFields(final PrintWriter out, final List<FieldNode> fields) {
+    private void printEnumFields(final PrintWriter out, final ClassNode classNode, final List<FieldNode> fields) {
         if (!fields.isEmpty()) {
+            ConstructorNode enumCtor = selectEnumConstantConstructor(classNode);
             int i = 0;
             for (FieldNode field : fields) {
                 if (i++ != 0) {
                     out.print(", ");
                 }
                 out.print(field.getName());
+                if (enumCtor != null) {
+                    out.print('(');
+                    Parameter[] params = enumCtor.getParameters();
+                    for (int p = 0; p < params.length; p += 1) {
+                        if (p > 0) out.print(", ");
+                        printDefaultValue(out, params[p].getType());
+                    }
+                    out.print(')');
+                }
             }
         }
         out.println(';');
+    }
+
+    private ConstructorNode selectEnumConstantConstructor(final ClassNode classNode) {
+        List<ConstructorNode> allCtors = new ArrayList<>(this.constructors);
+        allCtors.addAll(classNode.getDeclaredConstructors());
+        if (allCtors.isEmpty()) {
+            return null;
+        }
+        for (ConstructorNode ctor : allCtors) {
+            if (ctor.getParameters().length == 0) {
+                return null;
+            }
+        }
+        return allCtors.get(0);
     }
 
     private void printField(final PrintWriter out, final FieldNode field, final boolean ifaceOrTrait) {
@@ -640,7 +664,7 @@ public class JavaStubGenerator {
         // satisfies record component definite-assignment rules. Non-canonical
         // user-declared constructors are not visible in the stub (known
         // limitation; stub-subset-of-runtime).
-        if (!isEnum && !isRecordStub) printConstructors(out, classNode);
+        if (!isRecordStub) printConstructors(out, classNode);
 
         List<MethodNode> methods = new ArrayList<>(propertyMethods.values());
         methods.addAll(classNode.getMethods());
@@ -717,6 +741,10 @@ public class JavaStubGenerator {
         out.print(className);
 
         printParams(out, ctorNode);
+        if (classNode.isEnum()) {
+            out.println(" {}");
+            return;
+        }
         printExceptions(out, ctorNode.getExceptions());
 
         ConstructorCallExpression ctorCall = getFirstIfSpecialConstructorCall(ctorNode.getCode());
