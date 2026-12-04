@@ -30,7 +30,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Combinators for joining multiple async sources ({@code all}, {@code any},
@@ -70,29 +69,26 @@ final class AwaitCombinators {
 
     static Awaitable<List<Object>> allAsync(Object... sources) {
         CompletableFuture<?>[] futures = toFutures(expand(sources));
+        CompletableFuture<List<Object>> result = new CompletableFuture<>();
+        if (futures.length == 0) {
+            result.complete(new ArrayList<>());
+            return GroovyPromise.of(result);
+        }
 
-        // allOf is fail-fast but does not guarantee which exception propagates
-        // when several futures fail; track the temporally-first error ourselves.
-        var firstError = new AtomicReference<Throwable>();
+        // CompletableFuture.allOf waits for every source even after one fails,
+        // so complete the result ourselves: the first failure completes it at
+        // once, otherwise the last success completes it with all the results.
+        var remaining = new AtomicInteger(futures.length);
         for (CompletableFuture<?> future : futures) {
             future.whenComplete((value, error) -> {
                 if (error != null) {
-                    firstError.compareAndSet(null, error);
+                    result.completeExceptionally(asCompletionException(error));
+                } else if (remaining.decrementAndGet() == 0) {
+                    result.complete(getJoinedResults(futures));
                 }
             });
         }
-
-        CompletableFuture<List<Object>> combined = CompletableFuture.allOf(futures)
-                .thenApply(ignored -> getJoinedResults(futures));
-
-        CompletableFuture<List<Object>> withFirstError = combined.exceptionally(error -> {
-            Throwable first = firstError.get();
-            if (first != null && first != error && first != error.getCause()) {
-                throw asCompletionException(first);
-            }
-            throw asCompletionException(error);
-        });
-        return GroovyPromise.of(withFirstError);
+        return GroovyPromise.of(result);
     }
 
     @SuppressWarnings("unchecked")

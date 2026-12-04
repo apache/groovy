@@ -1346,6 +1346,46 @@ final class AsyncAwaitTest {
     }
 
     @Test
+    void testAllFailsFastWithoutWaitingForPendingSources() {
+        assertScript '''
+            import groovy.concurrent.Awaitable
+            import java.util.concurrent.CompletableFuture
+
+            def pending = new CompletableFuture()
+            def all = Awaitable.all(pending, Awaitable.failed(new RuntimeException('early')))
+            assert all.isCompletedExceptionally()
+            assert !pending.isDone()
+            try {
+                await all
+                assert false : 'should have thrown'
+            } catch (RuntimeException e) {
+                assert e.message == 'early'
+            }
+        '''
+    }
+
+    @Test
+    void testMultiArgAwaitFailsFastWithoutWaitingForPendingSources() {
+        assertScript '''
+            import java.util.concurrent.CompletableFuture
+
+            def pending = new CompletableFuture()
+            def failing = async { throw new RuntimeException('early') }
+            def caught = null
+            def waiter = Thread.startDaemon {
+                try {
+                    await(pending, failing)
+                } catch (RuntimeException e) {
+                    caught = e
+                }
+            }
+            waiter.join(5000)
+            assert !pending.isDone()
+            assert caught?.message == 'early'
+        '''
+    }
+
+    @Test
     void testFirstAllFailThrows() {
         assertScript '''
             import groovy.concurrent.Awaitable
