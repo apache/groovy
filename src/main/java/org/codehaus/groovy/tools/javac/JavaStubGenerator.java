@@ -115,6 +115,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.getInstanceProperties;
 import static org.codehaus.groovy.ast.tools.GenericsUtils.correctToGenericsSpec;
 import static org.codehaus.groovy.ast.tools.GenericsUtils.correctToGenericsSpecRecurse;
 import static org.codehaus.groovy.ast.tools.GenericsUtils.createGenericsSpec;
+import static org.codehaus.groovy.ast.tools.GenericsUtils.erasure;
 import static org.codehaus.groovy.ast.tools.WideningCategories.isFloatingCategory;
 import static org.codehaus.groovy.ast.tools.WideningCategories.isLongCategory;
 import static org.codehaus.groovy.transform.SealedASTTransformation.getEffectivePermittedSubclasses;
@@ -339,6 +340,7 @@ public class JavaStubGenerator {
                     }
                     ConstructorNode newCtor = new ConstructorNode(ctor.getModifiers(), params, ctor.getExceptions(), code);
                     newCtor.setDeclaringClass(node);
+                    newCtor.setGenericsTypes(ctor.getGenericsTypes());
                     markAsGenerated(node, newCtor);
                     constructors.add(newCtor);
                 }
@@ -583,7 +585,7 @@ public class JavaStubGenerator {
                     Parameter[] params = enumCtor.getParameters();
                     for (int p = 0; p < params.length; p += 1) {
                         if (p > 0) out.print(", ");
-                        printDefaultValue(out, params[p].getType());
+                        printDefaultValue(out, argumentTypeFor(enumCtor, params[p].getType()));
                     }
                     out.print(')');
                 }
@@ -735,6 +737,12 @@ public class JavaStubGenerator {
         else if (ctorNode.isSyntheticPublic() && hasPackageScopeXform(ctorNode, PackageScopeTarget.CONSTRUCTORS)) flags &= ~Opcodes.ACC_PUBLIC;
         printModifiers(out, flags);
 
+        GenericsType[] typeParams = ctorNode.getGenericsTypes();
+        if (typeParams != null && typeParams.length > 0) {
+            printTypeParameters(out, typeParams);
+            out.print(' ');
+        }
+
         String className = classNode.getNameWithoutPackage();
         if (classNode instanceof InnerClassNode)
             className = className.substring(className.lastIndexOf('$') + 1);
@@ -774,7 +782,9 @@ public class JavaStubGenerator {
             Parameter[] parameters = target.getParameters();
             Parameter[] normalized = Arrays.stream(parameters).map(parameter -> {
                 ClassNode normalizedType = parameter.getOriginType();
-                if (superType.getGenericsTypes() == null // GROOVY-10407
+                if (usesTypeParameter(normalizedType, target.getGenericsTypes())) {
+                    normalizedType = argumentTypeFor(target, normalizedType);
+                } else if (superType.getGenericsTypes() == null // GROOVY-10407
                         && superType.redirect().getGenericsTypes() != null) {
                     // GROOVY-5859: remove generic type info for raw type
                     normalizedType = normalizedType.getPlainNodeReference();
@@ -796,6 +806,40 @@ public class JavaStubGenerator {
         }
 
         return null;
+    }
+
+    /**
+     * The type to cast a dummy argument to when calling {@code ctor}. The constructor's
+     * own type parameters are not in scope at the call, so a parameter type that uses
+     * one is replaced by its erasure.
+     */
+    private static ClassNode argumentTypeFor(final ConstructorNode ctor, final ClassNode type) {
+        if (!usesTypeParameter(type, ctor.getGenericsTypes())) return type;
+        if (type.isArray()) return argumentTypeFor(ctor, type.getComponentType()).makeArray();
+        return erasure(type);
+    }
+
+    private static boolean usesTypeParameter(final ClassNode type, final GenericsType[] typeParams) {
+        if (type == null || typeParams == null || typeParams.length == 0) return false;
+        if (type.isArray()) return usesTypeParameter(type.getComponentType(), typeParams);
+        if (type.isGenericsPlaceHolder()) {
+            String name = type.getUnresolvedName();
+            return Arrays.stream(typeParams).anyMatch(tp -> tp.getName().equals(name));
+        }
+        GenericsType[] typeArguments = type.getGenericsTypes();
+        if (typeArguments != null) {
+            for (GenericsType ta : typeArguments) {
+                if (usesTypeParameter(ta.getType(), typeParams)
+                        || usesTypeParameter(ta.getLowerBound(), typeParams)) return true;
+                ClassNode[] bounds = ta.getUpperBounds();
+                if (bounds != null) {
+                    for (ClassNode bound : bounds) {
+                        if (usesTypeParameter(bound, typeParams)) return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean noExceptionToAvoid(ConstructorNode fromStub, ConstructorNode fromSuper) {
