@@ -116,7 +116,9 @@ public class ASTTransformationsContext {
 
     /**
      * Returns the compilation-scoped attribute associated with {@code key}, computing
-     * and storing it with {@code mappingFunction} if absent.
+     * and storing it with {@code mappingFunction} if absent. As with
+     * {@link Map#computeIfAbsent}, if {@code mappingFunction} returns {@code null},
+     * no mapping is recorded and {@code null} is returned.
      *
      * @param key             attribute key
      * @param mappingFunction function to compute the initial value if absent

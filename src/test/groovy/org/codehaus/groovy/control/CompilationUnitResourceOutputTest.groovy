@@ -285,6 +285,8 @@ final class CompilationUnitResourceOutputTest {
         assertEquals(['from-unit-2'], computed)
         assertSame(computed, ctx2.computeAttributeIfAbsent('list') { ['ignored'] })
         assertNull(ctx1.getAttribute('list'))
+        assertNull(ctx2.computeAttributeIfAbsent('absent') { null })
+        assertNull(ctx2.getAttribute('absent'))
 
         assertEquals('value-1', ctx1.putAttribute('key', null))
         assertNull(ctx1.getAttribute('key'))
