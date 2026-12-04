@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796281752478,
+  "lastUpdate": 1796367560501,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -7888,6 +7888,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.hidden",
             "value": 875,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "11964d422d69ab4913b3ee378d43cc66dfd7c903",
+          "message": "GROOVY-12843: check contracts on interface methods with a body\n\nA @Requires or @Ensures on a default or static interface method was woven\ninto the method, but the check reads a $GCONTRACTS_ENABLED field that was\nadded only to classes: every call failed with a missing property, and\nstatic compilation was refused. An interface with a concrete method now\nhas the field, and the check reads it from the interface.\n\nA postcondition also called the old-variables method, which only a class\ncompiled with contracts has, and which holds that class's fields. In an\ninterface method with a body, old.name is now the entry value of a\nparameter or of a property of the interface, read through its getter, so\nlambdas, coerced maps and Java classes work however they store it. Any\nother name is a compile error. A name used only by a postcondition\ninherited from a separately compiled interface cannot be seen by the\ncompiler; reading it throws an exception that says so.",
+          "timestamp": "2026-11-29T00:00:56Z",
+          "url": "https://github.com/apache/groovy/commit/11964d422d69ab4913b3ee378d43cc66dfd7c903"
+        },
+        "date": 1796367559850,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4131,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 441,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 873,
             "unit": "classes"
           },
           {
