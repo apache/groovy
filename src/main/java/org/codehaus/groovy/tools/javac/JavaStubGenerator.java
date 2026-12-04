@@ -18,15 +18,18 @@
  */
 package org.codehaus.groovy.tools.javac;
 
+import groovy.transform.CompileStatic;
 import groovy.transform.NonSealed;
 import groovy.transform.PackageScope;
 import groovy.transform.PackageScopeTarget;
 import groovy.transform.Sealed;
 import groovy.transform.SealedOptions;
+import groovy.transform.stc.POJO;
 import org.apache.groovy.ast.tools.ExpressionUtils;
 import org.apache.groovy.io.StringBuilderWriter;
 import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.AnnotationNode;
+import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.DynamicVariable;
@@ -89,6 +92,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.hasAnnotation;
 import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.markAsGenerated;
 import static org.apache.groovy.ast.tools.ConstructorNodeUtils.getFirstIfSpecialConstructorCall;
 import static org.codehaus.groovy.ast.ClassHelper.CLASS_Type;
@@ -135,6 +139,8 @@ public class JavaStubGenerator {
     private final static ClassNode SEALED_TYPE = makeCached(Sealed.class);
     private final static ClassNode NON_SEALED_TYPE = makeCached(NonSealed.class);
     private final static ClassNode SEALED_OPTIONS_TYPE = makeCached(SealedOptions.class);
+    private final static ClassNode COMPILESTATIC_TYPE = makeCached(CompileStatic.class);
+    private final static ClassNode POJO_TYPE = makeCached(POJO.class);
 
     private ModuleNode currentModule;
 
@@ -266,6 +272,7 @@ public class JavaStubGenerator {
             // if it is an anonymous inner class, don't generate the stub code for it.
             return;
         }
+        ClassNode[] savedInterfaces = classNode.getInterfaces();
         try {
             Verifier verifier = new Verifier() {
                 @Override
@@ -287,6 +294,14 @@ public class JavaStubGenerator {
                             traitProperty.setType(traitPropertyType);
                         }
                     }
+                }
+
+                @Override
+                protected void addGroovyObjectInterfaceAndMethods(ClassNode node, String classInternalName) {
+                    if (inheritsGroovyObjectFromSuperClass(node)) {
+                        return;
+                    }
+                    super.addGroovyObjectInterfaceAndMethods(node, classInternalName);
                 }
 
                 @Override
@@ -369,10 +384,25 @@ public class JavaStubGenerator {
                 }
             };
             int constructorCount = classNode.getDeclaredConstructors().size();
+            Set<String> savedFieldNames = new HashSet<>();
+            for (FieldNode field : classNode.getFields()) {
+                savedFieldNames.add(field.getName());
+            }
+            Set<MethodNode> savedMethods = new HashSet<>(classNode.getMethods());
             verifier.visitClass(classNode);
-            // undo unwanted side effect of Verifier
+            // undo unwanted side effects of Verifier on the live ClassNode
             if (constructorCount == 0 && classNode.getDeclaredConstructors().size() == 1) {
                 classNode.getDeclaredConstructors().clear();
+            }
+            for (FieldNode field : new ArrayList<>(classNode.getFields())) {
+                if (!savedFieldNames.contains(field.getName())) {
+                    classNode.removeField(field.getName());
+                }
+            }
+            for (MethodNode method : new ArrayList<>(classNode.getMethods())) {
+                if (!savedMethods.contains(method)) {
+                    classNode.removeMethod(method);
+                }
             }
 
             boolean isEnum = classNode.isEnum();
@@ -473,6 +503,7 @@ public class JavaStubGenerator {
 
             printFields(out, classNode, isInterface, isRecordStub);
             printMethods(out, classNode, isEnum, isRecordStub);
+            classNode.setInterfaces(savedInterfaces);
 
             for (Iterator<InnerClassNode> inner = classNode.getInnerClasses(); inner.hasNext(); ) {
                 // GROOVY-4004: clear the methods from the outer class so that they don't get duplicated in inner ones
@@ -483,9 +514,28 @@ public class JavaStubGenerator {
 
             out.println("}");
         } finally {
+            classNode.setInterfaces(savedInterfaces);
             constructors.clear();
             propertyMethods.clear();
         }
+    }
+
+    private static boolean inheritsGroovyObjectFromSuperClass(final ClassNode node) {
+        Set<ClassNode> visited = new HashSet<>();
+        for (ClassNode sc = node.getUnresolvedSuperClass(false); sc != null && !ClassHelper.isObjectType(sc); sc = sc.getUnresolvedSuperClass(false)) {
+            ClassNode target = sc.redirect();
+            if (!visited.add(target)) {
+                break;
+            }
+            if (target.isDerivedFromGroovyObject()) {
+                return true;
+            }
+            if (target.isPrimaryClassNode() && !target.isInterface() && !Traits.isTrait(target)
+                    && !(hasAnnotation(target, POJO_TYPE) && hasAnnotation(target, COMPILESTATIC_TYPE))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isNativeRecordStub(final ClassNode classNode) {
