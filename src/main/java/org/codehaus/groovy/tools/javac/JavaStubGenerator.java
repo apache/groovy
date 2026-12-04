@@ -742,6 +742,10 @@ public class JavaStubGenerator {
 
         printParams(out, ctorNode);
         if (classNode.isEnum()) {
+            // Java forbids super(...) in an enum constructor, so the body is empty.
+            // The throws clause is omitted: an enum constant cannot call a constructor
+            // that declares a checked exception. This also drops unchecked exceptions,
+            // so the stub's throws clause can differ from the compiled constructor's.
             out.println(" {}");
             return;
         }
@@ -893,6 +897,8 @@ public class JavaStubGenerator {
         printAnnotations(out, methodNode);
         if (!isInterfaceOrTrait(classNode)) {
             int modifiers = methodNode.getModifiers();
+            // Enum constant class bodies are not stubbed, so an abstract enum method
+            // is given a placeholder body and the stub shows it as concrete.
             if (classNode.isEnum()) modifiers &= ~Opcodes.ACC_ABSTRACT;
             else if (isDefaultTraitImpl(methodNode)) modifiers &= ~Opcodes.ACC_ABSTRACT; // GROOVY-12427: may be static
             if (methodNode.isSyntheticPublic() && hasPackageScopeXform(methodNode, PackageScopeTarget.METHODS)) modifiers &= ~Opcodes.ACC_PUBLIC;

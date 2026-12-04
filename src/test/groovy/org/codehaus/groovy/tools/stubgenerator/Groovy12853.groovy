@@ -85,6 +85,22 @@ final class Groovy12853 extends StringSourcesStubTestCase {
                     A, B
                 }
             ''',
+            'foo/Shape.groovy': '''
+                package foo
+
+                enum Shape {
+                    SQUARE(4) { int area(int s) { s * s } },
+                    TRIANGLE(3) { int area(int s) { s * s / 2 } }
+
+                    final int sides
+
+                    Shape(int sides) {
+                        this.sides = sides
+                    }
+
+                    abstract int area(int s)
+                }
+            ''',
             'foo/JavaUser.java': '''
                 package foo;
 
@@ -99,6 +115,10 @@ final class Groovy12853 extends StringSourcesStubTestCase {
 
                     public static int smallSize() {
                         return WithDefault.SMALL.getSize();
+                    }
+
+                    public static int squareArea() {
+                        return Shape.SQUARE.area(3);
                     }
                 }
             '''
@@ -126,9 +146,15 @@ final class Groovy12853 extends StringSourcesStubTestCase {
         String plainStub = stubJavaSourceFor('foo.Plain')
         assert plainStub.contains('A, B;')
 
+        // constant class bodies are not stubbed; the constants still get dummy arguments
+        String shapeStub = stubJavaSourceFor('foo.Shape')
+        assert shapeStub =~ /Shape\s*\(\s*int\s+\w+\s*\)/
+        assert shapeStub.contains('SQUARE((int)0), TRIANGLE((int)0);')
+
         Class<?> javaUser = loader.loadClass('foo.JavaUser')
         assert javaUser.redCode() == 1
         assert javaUser.twoLabel() == 'two'
         assert javaUser.smallSize() == 1
+        assert javaUser.squareArea() == 9
     }
 }
