@@ -1,0 +1,114 @@
+/*
+ *  Licensed to the Apache Software Foundation (ASF) under one
+ *  or more contributor license agreements.  See the NOTICE file
+ *  distributed with this work for additional information
+ *  regarding copyright ownership.  The ASF licenses this file
+ *  to you under the Apache License, Version 2.0 (the
+ *  "License"); you may not use this file except in compliance
+ *  with the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing,
+ *  software distributed under the License is distributed on an
+ *  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ *  KIND, either express or implied.  See the License for the
+ *  specific language governing permissions and limitations
+ *  under the License.
+ */
+package org.codehaus.groovy.tools.stubgenerator
+
+final class Groovy12852 extends StringSourcesStubTestCase {
+
+    @Override
+    Map<String, String> provideSources() {
+        [
+            'foo/Base.groovy': '''
+                package foo
+
+                class Base {
+                    String shared
+                }
+            ''',
+            'foo/Child.groovy': '''
+                package foo
+
+                class Child extends Base {
+                    String own
+                }
+            ''',
+            'foo/PojoBase.groovy': '''
+                package foo
+
+                import groovy.transform.CompileStatic
+                import groovy.transform.stc.POJO
+
+                @CompileStatic
+                @POJO
+                class PojoBase {
+                    String baseProp
+                }
+            ''',
+            'foo/GroovyChildOfPojo.groovy': '''
+                package foo
+
+                class GroovyChildOfPojo extends PojoBase {
+                    String childProp
+                }
+            ''',
+            'foo/JavaUser.java': '''
+                package foo;
+
+                public class JavaUser {
+                    public static groovy.lang.MetaClass metaOf(Child child) {
+                        return child.getMetaClass();
+                    }
+
+                    public static groovy.lang.MetaClass metaOfPojoChild(GroovyChildOfPojo child) {
+                        return child.getMetaClass();
+                    }
+                }
+            '''
+        ]
+    }
+
+    @Override
+    void verifyStubs() {
+        // Base implements GroovyObject and declares getMetaClass/setMetaClass
+        String baseStub = stubJavaSourceFor('foo.Base')
+        assert baseStub.contains('groovy.lang.GroovyObject')
+        assert baseStub.contains('getMetaClass()')
+        assert baseStub.contains('setMetaClass(')
+
+        // Child extends a Groovy superclass in the same compilation unit:
+        // its stub must not re-declare implements GroovyObject or getMetaClass/setMetaClass
+        String childStub = stubJavaSourceFor('foo.Child')
+        assert !childStub.contains('groovy.lang.GroovyObject')
+        assert !childStub.contains('getMetaClass()')
+        assert !childStub.contains('setMetaClass(')
+
+        // GroovyChildOfPojo extends a @POJO @CompileStatic superclass, so it still implements GroovyObject
+        String pojoChildStub = stubJavaSourceFor('foo.GroovyChildOfPojo')
+        assert pojoChildStub.contains('groovy.lang.GroovyObject')
+        assert pojoChildStub.contains('getMetaClass()')
+        assert pojoChildStub.contains('setMetaClass(')
+
+        // Compiled bytecode must not have duplicate $staticClassInfo$ or dead metaClass field on Child
+        Class<?> baseClass = loader.loadClass('foo.Base')
+        Set<String> baseFields = baseClass.declaredFields*.name as Set
+        assert baseFields.contains('$staticClassInfo')
+        assert !baseFields.contains('$staticClassInfo$')
+        assert baseFields.contains('metaClass')
+
+        Class<?> childClass = loader.loadClass('foo.Child')
+        Set<String> childFields = childClass.declaredFields*.name as Set
+        assert childFields.contains('$staticClassInfo')
+        assert !childFields.contains('$staticClassInfo$')
+        assert !childFields.contains('metaClass')
+
+        Class<?> javaUser = loader.loadClass('foo.JavaUser')
+        assert javaUser.metaOf(childClass.getDeclaredConstructor().newInstance()) != null
+        Class<?> pojoChildClass = loader.loadClass('foo.GroovyChildOfPojo')
+        assert javaUser.metaOfPojoChild(pojoChildClass.getDeclaredConstructor().newInstance()) != null
+    }
+}
