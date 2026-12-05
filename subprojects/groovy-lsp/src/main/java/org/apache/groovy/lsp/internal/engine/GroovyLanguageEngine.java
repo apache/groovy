@@ -25,6 +25,7 @@ import org.apache.groovy.lsp.internal.compile.ScriptNames;
 import org.apache.groovy.lsp.internal.diagnostic.DiagnosticConverter;
 import org.apache.groovy.lsp.internal.feature.LanguageFeatures;
 import org.apache.groovy.lsp.internal.feature.SemanticTokensService;
+import org.apache.groovy.lsp.internal.feature.SymbolLookup;
 import org.apache.groovy.lsp.internal.position.PositionEncoding;
 import org.apache.groovy.lsp.internal.position.Positions;
 import org.apache.groovy.lsp.internal.util.GroovyKeywords;
@@ -91,6 +92,10 @@ public final class GroovyLanguageEngine implements AutoCloseable {
      * Semantic-token legend names. Same list the protocol advertises.
      */
     public static final List<String> TOKEN_TYPES = List.copyOf(SemanticTokensService.TOKEN_TYPES);
+    /**
+     * Longest declaration name {@link #locate} accepts, in UTF-16 units.
+     */
+    public static final int MAX_SYMBOL_LENGTH = SymbolLookup.MAX_LENGTH;
 
     private final LanguageServerContext context;
     private final LanguageFeatures features;
@@ -611,6 +616,67 @@ public final class GroovyLanguageEngine implements AutoCloseable {
     }
 
     /**
+     * Declarations named by {@code symbol}, in the open buffers and on the
+     * compile classpath. The syntax is
+     * {@code [package.]Type[.Nested | $Nested][#member][(ParamType, ...)]};
+     * see {@link SymbolLookup}. A buffer declaration carries the site of
+     * its name, which the position queries accept.
+     *
+     * @param symbol declaration name
+     * @return declarations, never empty
+     * @throws IllegalArgumentException when the name is malformed or matches nothing
+     */
+    public List<Declaration> locate(final String symbol) {
+        SymbolLookup lookup = features.symbolLookup();
+        List<Declaration> found = new ArrayList<>();
+        for (SymbolLookup.Match match : matches(symbol)) {
+            Range range = lookup.nameRange(match, encoding());
+            Site site = range == null ? null : toSite(match.document().getUri(), range);
+            found.add(new Declaration(lookup.label(match), !match.inSource(), site));
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * Hover markdown for every declaration {@code symbol} names. The
+     * answer is rendered from the declaration, so a classpath class or
+     * method is described as well. A classpath class is read, not
+     * initialized.
+     *
+     * @param symbol declaration name, as for {@link #locate}
+     * @return markdown, one section for each declaration
+     * @throws IllegalArgumentException when the name is malformed or matches nothing
+     */
+    public String describeSymbol(final String symbol) {
+        return features.symbolLookup().markdown(matches(symbol));
+    }
+
+    /**
+     * Call signatures of every method or constructor {@code symbol} names.
+     * A type lists its constructors. A field or property has none.
+     *
+     * @param symbol declaration name, as for {@link #locate}
+     * @return signatures; the active indexes are 0
+     * @throws IllegalArgumentException when the name is malformed or matches nothing
+     */
+    public SignatureSet signaturesOf(final String symbol) {
+        List<Signature> signatures = features.symbolLookup().signatures(matches(symbol)).stream()
+                .map(GroovyLanguageEngine::toSignature)
+                .toList();
+        return new SignatureSet(0, 0, List.copyOf(signatures));
+    }
+
+    private List<SymbolLookup.Match> matches(final String symbol) {
+        // recompile() no-ops when nothing changed; see ensureFresh
+        context.recompile();
+        List<SymbolLookup.Match> matches = features.symbolLookup().find(symbol, context.getSnapshot());
+        if (matches.isEmpty()) {
+            throw new IllegalArgumentException("symbol not found");
+        }
+        return matches;
+    }
+
+    /**
      * Indent-only format of an open buffer.
      *
      * @param uri buffer identity
@@ -959,6 +1025,15 @@ public final class GroovyLanguageEngine implements AutoCloseable {
      */
     public record Site(URI uri, int startLine, int startCharacter, int endLine, int endCharacter,
                        String snippet) {
+    }
+
+    /**
+     * A declaration found by name. {@code label} is its qualified name.
+     * {@code site} is where a buffer names it, and is {@code null} for a
+     * classpath declaration and for a class the source does not name,
+     * such as the class of a script.
+     */
+    public record Declaration(String label, boolean classpath, Site site) {
     }
 
     /**

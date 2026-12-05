@@ -18,6 +18,8 @@
  */
 package org.apache.groovy.mcp.internal;
 
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -34,9 +36,11 @@ public final class ToolCatalog {
 
     private static final Set<String> SOURCE = Set.of("text", "path", "uri");
     private static final Set<String> POSITION = Set.of("text", "path", "uri", "line", "character");
-    private static final Set<String> REFERENCES = Set.of("text", "path", "uri", "line", "character", "maxResults");
+    private static final Set<String> NAMED = Set.of("text", "path", "uri", "line", "character", "symbol");
+    private static final Set<String> REFERENCES = Set.of("text", "path", "uri", "line", "character", "symbol",
+            "maxResults");
     private static final Set<String> SYMBOLS = Set.of("text", "path", "uri", "query", "maxResults");
-    private static final Set<String> RENAME = Set.of("text", "path", "uri", "line", "character", "newName");
+    private static final Set<String> RENAME = Set.of("text", "path", "uri", "line", "character", "symbol", "newName");
     private static final Set<String> FORMAT = Set.of("text", "path", "uri", "tabSize", "insertSpaces");
     private static final Set<String> CLOSE = Set.of("uri");
 
@@ -50,28 +54,34 @@ public final class ToolCatalog {
         List<Tool> listed = List.of(
                 tool("groovy_diagnostics", "Compiler diagnostics for one Groovy buffer. Does not run the script.",
                         "Diagnostics", schema(SOURCE, false, true), SOURCE, bridge::diagnostics),
-                tool("groovy_describe", "Hover markdown at a 0-based UTF-16 position.",
-                        "Describe", schema(POSITION, true, true), POSITION, bridge::describe),
-                tool("groovy_definition", "Definition sites at a 0-based UTF-16 position.",
-                        "Definition", schema(POSITION, true, true), POSITION, bridge::definition),
-                tool("groovy_implementations", "Implementation sites at a 0-based UTF-16 position.",
-                        "Implementations", schema(POSITION, true, true), POSITION, bridge::implementations),
-                tool("groovy_references", "References at a 0-based UTF-16 position. maxResults is 1 to 200.",
+                tool("groovy_describe", "Hover markdown at a 1-based position, or for the declarations symbol names."
+                                + " symbol may name a classpath class or member, such as a JDK or GDK method.",
+                        "Describe", schema(NAMED, true, true), NAMED, bridge::describe),
+                tool("groovy_definition", "Definition sites at a 1-based position, or of the open-buffer"
+                                + " declarations symbol names.",
+                        "Definition", schema(NAMED, true, true), NAMED, bridge::definition),
+                tool("groovy_implementations", "Implementation sites at a 1-based position, or of the open-buffer"
+                                + " declarations symbol names.",
+                        "Implementations", schema(NAMED, true, true), NAMED, bridge::implementations),
+                tool("groovy_references", "References at a 1-based position, or to the one open-buffer"
+                                + " declaration symbol names. maxResults is 1 to 200.",
                         "References", schema(REFERENCES, true, true), REFERENCES, bridge::references),
                 tool("groovy_symbols", "Symbols in open buffers. query is a substring or CamelHumps.",
                         "Symbols", schema(SYMBOLS, false, false), SYMBOLS, bridge::symbols),
-                tool("groovy_complete", "Completion candidates at a 0-based UTF-16 position.",
+                tool("groovy_complete", "Completion candidates at a 1-based position. Takes a position, not symbol.",
                         "Complete", schema(POSITION, true, true), POSITION, bridge::complete),
-                tool("groovy_signatures", "Signature help at a 0-based UTF-16 position.",
-                        "Signatures", schema(POSITION, true, true), POSITION, bridge::signatures),
-                tool("groovy_tokens", "Semantic tokens as absolute 0-based UTF-16 spans.",
+                tool("groovy_signatures", "Signature help at a 1-based position, or the signatures of the methods"
+                                + " and constructors symbol names, which may be on the classpath.",
+                        "Signatures", schema(NAMED, true, true), NAMED, bridge::signatures),
+                tool("groovy_tokens", "Semantic tokens as absolute 1-based spans.",
                         "Tokens", schema(SOURCE, false, true), SOURCE, bridge::tokens),
                 tool("groovy_format", "Indent edits for one buffer. Does not write the file.",
                         "Format", schema(FORMAT, false, true), FORMAT, bridge::format),
                 tool("groovy_organize_imports", "Organize-imports edits. Does not write the file.",
                         "Organize imports", schema(SOURCE, false, true), SOURCE, bridge::organizeImports),
                 tool("groovy_rename",
-                        "Rename edits when the compiler can prove the binding. Empty when it cannot. Does not write.",
+                        "Rename edits when the compiler can prove the binding. Empty when it cannot. Does not write."
+                                + " symbol must name one open-buffer declaration.",
                         "Rename", schema(RENAME, true, true), RENAME, bridge::rename),
                 tool("groovy_close", "Drops an open buffer. Does not delete a file.",
                         "Close buffer", schema(CLOSE, false, false), CLOSE, bridge::close)
@@ -136,10 +146,13 @@ public final class ToolCatalog {
             properties.put("uri", stringProp("groovy-buffer URI, or a file URI already opened under --root."));
         }
         if (names.contains("line")) {
-            properties.put("line", intProp("0-based line."));
+            properties.put("line", intProp("1-based line.", 1));
         }
         if (names.contains("character")) {
-            properties.put("character", intProp("0-based UTF-16 code unit."));
+            properties.put("character", intProp("1-based column, counted in UTF-16 code units.", 1));
+        }
+        if (names.contains("symbol")) {
+            properties.put("symbol", symbolProp());
         }
         if (names.contains("maxResults")) {
             properties.put("maxResults", intProp("Maximum hits, from 1 to 200."));
@@ -165,7 +178,8 @@ public final class ToolCatalog {
         if (names.equals(CLOSE)) {
             required.add("uri");
         }
-        if (positioned) {
+        boolean named = names.contains("symbol");
+        if (positioned && !named) {
             required.add("line");
             required.add("character");
         }
@@ -176,7 +190,13 @@ public final class ToolCatalog {
             schema.put("required", List.copyOf(required));
         }
         // text may name its groovy-buffer with uri; path and uri each stand alone
-        if (requireSource) {
+        if (named) {
+            // symbol stands in for the position, and then the source is optional
+            schema.put("allOf", List.of(
+                    Map.of("oneOf", List.of(sourceBranch(List.of("symbol"), List.of("line", "character")),
+                            positionBranch())),
+                    Map.of("oneOf", sourceChoices(true))));
+        } else if (requireSource) {
             schema.put("oneOf", sourceChoices(false));
         } else if (names.contains("text")) {
             schema.put("oneOf", sourceChoices(true));
@@ -195,6 +215,13 @@ public final class ToolCatalog {
         choices.add(sourceBranch(List.of("path"), List.of("text", "uri")));
         choices.add(sourceBranch(List.of("uri"), List.of("text", "path")));
         return List.copyOf(choices);
+    }
+
+    private static Map<String, Object> positionBranch() {
+        Map<String, Object> branch = new LinkedHashMap<>(sourceBranch(List.of("line", "character"), List.of("symbol")));
+        branch.put("anyOf", List.of(Map.of("required", List.of("text")), Map.of("required", List.of("path")),
+                Map.of("required", List.of("uri"))));
+        return Collections.unmodifiableMap(branch);
     }
 
     private static Map<String, Object> sourceBranch(final List<String> required, final List<String> absent) {
@@ -219,8 +246,23 @@ public final class ToolCatalog {
         return Map.of("type", "string", "description", description);
     }
 
+    private static Map<String, Object> symbolProp() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("type", "string");
+        map.put("description", "Declaration name, in place of line and character:"
+                + " [package.]Type[.Nested][#member][(ParamType, ...)], such as demo.Order#of(String,Item[])."
+                + " A constructor is Type#Type. text, path and uri are then optional."
+                + " Only groovy_describe and groovy_signatures accept a classpath name.");
+        map.put("maxLength", GroovyLanguageEngine.MAX_SYMBOL_LENGTH);
+        return Collections.unmodifiableMap(map);
+    }
+
     private static Map<String, Object> intProp(final String description) {
         return Map.of("type", "integer", "description", description);
+    }
+
+    private static Map<String, Object> intProp(final String description, final int minimum) {
+        return Map.of("type", "integer", "description", description, "minimum", minimum);
     }
 
     private static Map<String, Object> annotations(final String title) {
@@ -390,8 +432,8 @@ public final class ToolCatalog {
 
     private static Map<String, Object> tokenSchema() {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("line", intProp("0-based line."));
-        properties.put("character", intProp("0-based UTF-16 start."));
+        properties.put("line", intProp("1-based line."));
+        properties.put("character", intProp("1-based UTF-16 start column."));
         properties.put("length", intProp("UTF-16 length."));
         properties.put("type", nullableString("Token type."));
         properties.put("modifiers", intProp("Modifier bits."));
@@ -401,10 +443,10 @@ public final class ToolCatalog {
     private static Map<String, Object> withSpan(final Map<String, Object> extra, final List<String> extraRequired) {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("uri", stringProp("Buffer URI. Empty when the engine has none."));
-        properties.put("startLine", intProp("0-based start line."));
-        properties.put("startCharacter", intProp("0-based UTF-16 start."));
-        properties.put("endLine", intProp("0-based end line."));
-        properties.put("endCharacter", intProp("0-based UTF-16 end."));
+        properties.put("startLine", intProp("1-based start line."));
+        properties.put("startCharacter", intProp("1-based UTF-16 start column."));
+        properties.put("endLine", intProp("1-based end line."));
+        properties.put("endCharacter", intProp("1-based UTF-16 end column, exclusive."));
         properties.putAll(extra);
         List<String> required = new ArrayList<>();
         required.add("uri");

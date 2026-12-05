@@ -73,7 +73,8 @@ A session that uses `initialize` has to send `notifications/initialized` before 
 [[mcp-tools]]
 == Tools
 
-Positions are 0-based UTF-16 code units.
+Lines and columns are 1-based, the same numbers compiler messages use.
+Columns count UTF-16 code units, and a returned end column is exclusive.
 Pass source in one of three ways:
 
 * `text` — Groovy source kept in a `groovy-buffer` URI. The default URI is `groovy-buffer:snippet`. This is not a file on disk.
@@ -85,6 +86,44 @@ Do not pass `text` and `path` together, or `path` and `uri` together.
 A `text` buffer uses the `groovy-buffer` scheme only.
 `groovy_rename` requires `newName` in addition to the position.
 
+[[mcp-symbol]]
+=== Naming a declaration
+
+Six tools also take `symbol` in place of `line` and `character`: `groovy_describe`, `groovy_definition`, `groovy_implementations`, `groovy_references`, `groovy_signatures`, and `groovy_rename`.
+A symbol is the name of a declaration:
+
+----
+[package.]Type[.Nested | $Nested][#member][(ParamType, ...)]
+----
+
+For example `demo.Order`, `Order`, `demo.Order#total`, `demo.Order#of(String,Item[])`, and `java.util.List#collectEntries`.
+
+* A type can be written with its package or without it. A nested class needs its outer class: `Order.Line` or `Order$Line`.
+* A member is a method, a field, or a property, declared in the type or inherited.
+* A constructor is the simple name of its class, as in `Order#Order`.
+* A script is a class named after the script. A method of the default `text` buffer is `snippet#helper`.
+* Without a parameter list, a method name matches every overload. `()` matches only the overload without parameters.
+* A parameter type is the erased type, simple or fully qualified. `T...` is the same as `T[]`. Spaces in the list are ignored.
+
+Pass `symbol` or a position, not both.
+With `symbol` the source arguments are optional. A source that is given is opened or updated first.
+The lookup then covers every open buffer, and after that the classpath.
+A simple type name that no open buffer declares is looked up under the default imports.
+
+`groovy_describe` and `groovy_signatures` also accept a symbol on the classpath: the JDK, the methods Groovy adds to it, and the `--classpath` entries.
+`List#collectEntries` lists the GDK overloads that apply to a `List`.
+`groovy_signatures` on a type lists its constructors.
+A classpath class is read from its class file. It is not initialized, so its static initializer does not run.
+The other four tools need a position in an open buffer and reject a classpath symbol.
+The class of a script has no name in its source, so those four tools take its members and not the class.
+
+When a symbol matches several declarations, `groovy_describe`, `groovy_definition`, `groovy_implementations`, and `groovy_signatures` answer for all of them.
+`groovy_references` and `groovy_rename` need exactly one. Otherwise the error lists up to 20 candidates, and each candidate is a symbol that can be sent back.
+A constructor's name is the name of its class, so a navigation tool given `Order#Order` answers as it does at that position.
+
+`groovy_complete` takes a position only. Completion at the name of a declaration has no meaning.
+A symbol is at most 1000 characters. A name that does not parse is `malformed symbol`, and a name that matches nothing is `symbol not found`. Neither error repeats the name.
+
 [cols="1,2"]
 |===
 |Tool |What it returns
@@ -93,25 +132,25 @@ A `text` buffer uses the `groovy-buffer` scheme only.
 |Compiler diagnostics for one buffer.
 
 |`groovy_describe`
-|Hover markdown at `line` and `character`.
+|Hover markdown at `line` and `character`, or for `symbol`, including a classpath symbol.
 
 |`groovy_definition`
-|Definition sites at a position.
+|Definition sites at a position, or of the open-buffer declarations `symbol` names.
 
 |`groovy_implementations`
-|Implementation sites at a position.
+|Implementation sites at a position, or of the open-buffer declarations `symbol` names.
 
 |`groovy_references`
-|References at a position. `maxResults` is 1 to 200 and defaults to 50.
+|References at a position, or to the one open-buffer declaration `symbol` names. `maxResults` is 1 to 200 and defaults to 50.
 
 |`groovy_symbols`
 |Symbols in open buffers. `query` is a substring or a CamelHumps pattern. An empty query lists symbols. The source arguments are optional.
 
 |`groovy_complete`
-|Completion candidates at a position.
+|Completion candidates at a position. Does not take `symbol`.
 
 |`groovy_signatures`
-|Signature help at a position.
+|Signature help at a position, or the signatures of the methods and constructors `symbol` names, including a classpath symbol.
 
 |`groovy_tokens`
 |Semantic tokens as absolute spans.
@@ -123,7 +162,7 @@ A `text` buffer uses the `groovy-buffer` scheme only.
 |Import edits.
 
 |`groovy_rename`
-|Edits when the compiler can prove the binding. An empty edit list means the binding is not proven. `newName` has to be an identifier.
+|Edits when the compiler can prove the binding. An empty edit list means the binding is not proven. `newName` has to be an identifier. `symbol` has to name one open-buffer declaration.
 
 |`groovy_close`
 |Drops an open buffer. Does not delete a file.

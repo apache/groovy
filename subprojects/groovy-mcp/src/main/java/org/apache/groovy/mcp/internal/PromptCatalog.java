@@ -86,7 +86,7 @@ public final class PromptCatalog {
 
     private static String explain(final String source, final String question) {
         String asked = question == null || question.isBlank() ? "Explain what this Groovy source does." : question;
-        return asked + "\nUse groovy_diagnostics and groovy_describe. Positions are 0-based UTF-16. "
+        return asked + "\nUse groovy_diagnostics and groovy_describe. Positions are 1-based. "
                 + "Do not run the source.\n```groovy\n" + source + "\n```";
     }
 
