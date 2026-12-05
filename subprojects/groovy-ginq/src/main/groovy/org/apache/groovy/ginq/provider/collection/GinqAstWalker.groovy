@@ -1390,7 +1390,11 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
         } else if (expression instanceof VariableExpression) {
             if (expression.isThisExpression()) return expression
             if (expression.text in [__SOURCE_RECORD, __GROUP]) return expression
-            if (expression.text && Character.isUpperCase(expression.text.charAt(0)) && isExternalVariable(expression)) return expression // type should not be transformed
+            if (expression.text && Character.isUpperCase(expression.text.charAt(0))) {
+                // a type should not be transformed: inside an aggregate function only a data source alias is, so a
+                // group named like a type, e.g. `groupby r.BigDecimal`, leaves `BigDecimal.TEN` referring to the type
+                if (isExternalVariable(expression) || (visitingAggregateFunctionStack && expression.text !in aliasNameList)) return expression
+            }
             if (expression.text.startsWith(__META_DATA_MAP_NAME_PREFIX)) return expression
 
             if (groupByVisited) { //  groupby

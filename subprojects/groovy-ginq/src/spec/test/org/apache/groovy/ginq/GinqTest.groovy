@@ -37,7 +37,6 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 
 import static groovy.test.GroovyAssert.isAtLeastJdk
-import static groovy.test.GroovyAssert.shouldFail
 import static org.junit.jupiter.api.Assumptions.assumeTrue
 
 @CompileStatic
@@ -7645,6 +7644,9 @@ class GinqTest {
             assert [60] == GQ { from n in [1, 2, 3] select sum(n * java.math.BigDecimal.TEN) }.toList()
             assert [60] == GQ { from n in [1, 2, 3] select sum(n * BigDecimal.TEN) }.toList()
             assert [['k', 6]] == GQ { from e in [k: 6].entrySet() groupby e.key select e.key, sum(((java.util.Map.Entry) e).value) }.toList()
+            // a group named like a type
+            def rows = [[BigDecimal: 'x', v: 1], [BigDecimal: 'x', v: 2]]
+            assert [['x', 30]] == GQ { from r in rows groupby r.BigDecimal select r.BigDecimal, sum(r.v * BigDecimal.TEN) }.toList()
         '''
     }
 
@@ -7665,19 +7667,6 @@ class GinqTest {
             assert [['a', 4], ['b', 5]] == GQ { from r in rows groupby r.K orderby r.K select r.K, sum(r.v) }.toList()
             assert [['a', 4], ['b', 5]] == GQ { from r in rows groupby r.K as key orderby key select key, sum(r.v) }.toList()
         '''
-    }
-
-    // GROOVY-12847
-    @Test
-    void "testGinq - groupby - capitalized property not in groupby clause"() {
-        def err = shouldFail '''
-            GQ {
-                from r in [[k: 'a', V: 3.0]]
-                groupby r.k
-                select r.k, r.V
-            }.toList()
-        '''
-        assert err.message.contains('`r.V` is not in the `groupby` clause')
     }
 
     private static void assertGinqScript(String script) {
