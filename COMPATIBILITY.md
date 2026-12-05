@@ -2689,6 +2689,42 @@ serializable local variable.
 that do not resolve a name through the closure around them, keep their
 serialized form and behaviour.
 
+### Groovy 7 — `GroovyMBean` chooses among overloaded operations as a Groovy call does (GROOVY-2807)
+
+`GroovyMBean` kept one signature per operation name and parameter count, so
+of several overloads with the same number of parameters only the last in
+`MBeanInfo` order could be called; the others reached the server with the
+wrong signature and failed there. Overloads are now chosen by Groovy's dynamic
+method selection, and the arguments are coerced as in a Groovy call (for
+example a `GString` for a `String` parameter):
+
+```groovy
+bean.redeploy('http://example.com/app')                  // redeploy(String)
+bean.redeploy(URI.create('http://example.com/app'))      // redeploy(URI)
+```
+
+Before, only one of these two calls worked.
+
+An operation with a single signature for its name and parameter count is
+called as before.
+
+**Who is affected (runtime behaviour).** Calls of an operation with several
+same-arity overloads:
+
+- A call that no overload accepts throws `MissingMethodException` on the
+  client instead of reaching the server with the last signature. If some
+  overloads have parameter types that cannot be loaded on the client, the last
+  of those is still sent and the server decides.
+- A call that matches several overloads equally well, typically with a `null`
+  argument, throws `GroovyRuntimeException` ("Ambiguous method overloading")
+  instead of calling the last one.
+- A call with a `null` argument whose type matched the last overload may now
+  call another one, as a Groovy call does: `shape(null)` calls
+  `shape(Object)` rather than `shape(String)`.
+
+To call a particular signature, use
+`bean.server().invoke(bean.name(), operation, arguments, signature)`.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)

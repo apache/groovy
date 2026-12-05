@@ -18,17 +18,22 @@
  */
 package groovy.jmx;
 
+import groovy.lang.GroovyRuntimeException;
+import groovy.lang.MissingMethodException;
 import org.codehaus.groovy.reflection.CachedClass;
 import org.codehaus.groovy.reflection.ParameterTypes;
+import org.codehaus.groovy.runtime.FormatHelper;
 import org.codehaus.groovy.runtime.MetaClassHelper;
 import org.codehaus.groovy.runtime.wrappers.Wrapper;
 
+import javax.management.ObjectName;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Set;
 
 /**
  * Resolves overloaded JMX MBean operations and prepares invocation arguments
@@ -37,18 +42,6 @@ import java.util.concurrent.atomic.AtomicReference;
 final class MBeanOperationResolver {
 
     private static final int MAX_ARRAY_DIMENSIONS = 255;
-
-    private static final ParameterTypes EMPTY_PARAMETER_TYPES =
-            createParameterTypes(MetaClassHelper.EMPTY_TYPE_ARRAY);
-
-    /**
-     * Sentinel cached when an operation's parameter types cannot be resolved
-     * from standard (bootstrap or ancestor) class loaders, avoiding repeated
-     * {@code ClassNotFoundException} lookups on hot paths while still retrying
-     * when a foreign class loader is present.
-     */
-    private static final ParameterTypes UNRESOLVED_STANDARD =
-            createParameterTypes(MetaClassHelper.EMPTY_TYPE_ARRAY);
 
     private static final Map<String, Class<?>> PRIMITIVE_TYPES = Map.of(
             "boolean", boolean.class,
@@ -67,16 +60,6 @@ final class MBeanOperationResolver {
         if (grouped == null) {
             return List.of();
         }
-        boolean allMatch = true;
-        for (Operation operation : grouped) {
-            if (!operation.matches(method, arity)) {
-                allMatch = false;
-                break;
-            }
-        }
-        if (allMatch) {
-            return grouped;
-        }
         List<Operation> matched = new ArrayList<>(grouped.size());
         for (Operation operation : grouped) {
             if (operation.matches(method, arity)) {
@@ -87,43 +70,50 @@ final class MBeanOperationResolver {
     }
 
     /**
-     * Selects the best matching overload using Groovy's dynamic parameter
-     * distance and coercion rules. Among candidates with equal distance, a
-     * strictly more specific signature wins; any remaining tie or unmatched
-     * call falls back to the last registered operation.
+     * Selects the overload with the smallest Groovy parameter distance. Among
+     * candidates with equal distance, a strictly more specific signature wins;
+     * if none does, the call is ambiguous. When no overload whose parameter
+     * types are known on the client is applicable, an operation whose types
+     * cannot be loaded here may still match on the server: the last such
+     * operation is chosen. Otherwise no operation is applicable.
+     *
+     * @throws MissingMethodException if no operation is applicable
+     * @throws GroovyRuntimeException if the call is ambiguous
      */
-    static Selection select(List<Operation> matches, Object[] args) {
-        Class<?>[] argTypes = argumentTypes(args);
-        Candidate best = null;
+    static Selection select(List<Operation> matches, Object[] args, ObjectName name) {
+        Class<?>[] argTypes = args.length == 0
+                ? MetaClassHelper.EMPTY_TYPE_ARRAY
+                : MetaClassHelper.convertToTypeArray(args);
+        List<Selection> best = new ArrayList<>(2);
         long bestDistance = Long.MAX_VALUE;
-        List<Candidate> tied = null;
+        Operation unresolved = null;
 
         for (Operation operation : matches) {
             ParameterTypes types = operation.parameterTypes(argTypes);
-            if (types == null || !isApplicable(types, argTypes, args)) {
+            if (types == null) {
+                unresolved = operation;
+                continue;
+            }
+            if (!isApplicable(types, argTypes, args)) {
                 continue;
             }
             long distance = MetaClassHelper.calculateParameterDistance(argTypes, types);
-            if (best == null || distance < bestDistance) {
+            if (distance < bestDistance) {
                 bestDistance = distance;
-                best = new Candidate(operation, types);
-                tied = null;
-            } else if (distance == bestDistance) {
-                if (tied == null) {
-                    tied = new ArrayList<>(2);
-                    tied.add(best);
-                }
-                tied.add(new Candidate(operation, types));
+                best.clear();
+            }
+            if (distance == bestDistance) {
+                best.add(new Selection(operation, types));
             }
         }
 
-        if (best == null) {
-            return new Selection(matches.get(matches.size() - 1).signature, prepareArguments(args, null));
+        if (best.isEmpty()) {
+            if (unresolved != null) {
+                return new Selection(unresolved, null);
+            }
+            throw new MissingMethodException(matches.get(0).name, GroovyMBean.class, args);
         }
-        if (tied != null) {
-            best = breakTie(tied);
-        }
-        return new Selection(best.operation().signature, prepareArguments(args, best.types()));
+        return best.size() == 1 ? best.get(0) : mostSpecific(best, args, name);
     }
 
     static Object[] prepareArguments(Object[] args, ParameterTypes types) {
@@ -134,7 +124,7 @@ final class MBeanOperationResolver {
         Object[] callArgs = null;
         for (int i = 0; i < args.length; i++) {
             Object original = args[i];
-            Object value = unwrap(original);
+            Object value = original instanceof Wrapper wrapper ? wrapper.unwrap() : original;
             if (params != null && value != null) {
                 value = params[i].coerceArgument(value);
             }
@@ -150,17 +140,12 @@ final class MBeanOperationResolver {
         return callArgs != null ? callArgs : args;
     }
 
-    private static Class<?>[] argumentTypes(Object[] args) {
-        return args.length == 0
-                ? MetaClassHelper.EMPTY_TYPE_ARRAY
-                : MetaClassHelper.convertToTypeArray(args);
-    }
-
     private static boolean isApplicable(ParameterTypes types, Class<?>[] argTypes, Object[] args) {
         CachedClass[] params = types.getParameterTypes();
         for (int i = 0; i < params.length; i++) {
             CachedClass param = params[i];
-            if (param.isPrimitive() && unwrap(args[i]) == null) {
+            Object arg = args[i] instanceof Wrapper wrapper ? wrapper.unwrap() : args[i];
+            if (param.isPrimitive() && arg == null) {
                 return false;
             }
             if (!param.isAssignableFrom(argTypes[i])) {
@@ -170,20 +155,32 @@ final class MBeanOperationResolver {
         return true;
     }
 
-    private static Candidate breakTie(List<Candidate> tied) {
-        Candidate chosen = tied.get(tied.size() - 1);
-        for (Candidate candidate : tied) {
+    private static Selection mostSpecific(List<Selection> tied, Object[] args, ObjectName name) {
+        List<Selection> undominated = new ArrayList<>(tied.size());
+        for (Selection candidate : tied) {
             if (!isDominated(candidate, tied)) {
-                chosen = candidate;
+                undominated.add(candidate);
             }
         }
-        return chosen;
+        if (undominated.size() == 1) {
+            return undominated.get(0);
+        }
+        StringBuilder msg = new StringBuilder("Ambiguous method overloading for operation ")
+                .append(name).append('#').append(tied.get(0).operation.name)
+                .append(".\nCannot resolve which operation to invoke for ")
+                .append(FormatHelper.toArrayString(args))
+                .append(" due to overlapping signatures between:");
+        for (Selection candidate : undominated) {
+            msg.append("\n\t").append(Arrays.toString(candidate.operation.signature));
+        }
+        msg.append("\nUse server().invoke(name(), operation, arguments, signature) to choose one.");
+        throw new GroovyRuntimeException(msg.toString());
     }
 
-    private static boolean isDominated(Candidate candidate, List<Candidate> tied) {
-        Class<?>[] candidateTypes = candidate.types().getNativeParameterTypes();
-        for (Candidate other : tied) {
-            if (other != candidate && isStrictlyMoreSpecific(other.types().getNativeParameterTypes(), candidateTypes)) {
+    private static boolean isDominated(Selection candidate, List<Selection> tied) {
+        Class<?>[] candidateTypes = candidate.types.getNativeParameterTypes();
+        for (Selection other : tied) {
+            if (other != candidate && isStrictlyMoreSpecific(other.types.getNativeParameterTypes(), candidateTypes)) {
                 return true;
             }
         }
@@ -203,10 +200,10 @@ final class MBeanOperationResolver {
         return stricter;
     }
 
-    private static Object unwrap(Object arg) {
-        return arg instanceof Wrapper wrapper ? wrapper.unwrap() : arg;
-    }
-
+    /**
+     * Loads a type named in an MBean signature, in source ({@code java.lang.String[]})
+     * or JVM descriptor ({@code [Ljava.lang.String;}) form, or returns {@code null}.
+     */
     private static Class<?> loadType(String typeName, Class<?>[] argTypes, int index) {
         if (typeName == null || typeName.isEmpty()) {
             return null;
@@ -215,8 +212,7 @@ final class MBeanOperationResolver {
         String baseName = typeName;
         if (baseName.charAt(0) != '[') {
             while (baseName.endsWith("[]")) {
-                dimensions++;
-                if (dimensions > MAX_ARRAY_DIMENSIONS) {
+                if (++dimensions > MAX_ARRAY_DIMENSIONS) {
                     return null;
                 }
                 baseName = baseName.substring(0, baseName.length() - 2);
@@ -235,154 +231,105 @@ final class MBeanOperationResolver {
         return type;
     }
 
+    /**
+     * Tries the class loader of the argument in the same position, then those of
+     * the other arguments, the thread context class loader and the class loader
+     * of {@code GroovyMBean}. An argument's own loader comes first so that a type
+     * shadowed in another loader resolves to the class of the argument.
+     */
     private static Class<?> loadClass(String className, Class<?>[] argTypes, int index) {
-        ClassLoader primary = argTypes[index] == null ? null : argTypes[index].getClassLoader();
-        if (primary != null) {
-            Class<?> type = tryLoad(className, primary);
-            if (type != null) {
-                return type;
+        Set<ClassLoader> loaders = new LinkedHashSet<>();
+        if (argTypes[index] != null) {
+            loaders.add(argTypes[index].getClassLoader());
+        }
+        for (Class<?> argType : argTypes) {
+            if (argType != null) {
+                loaders.add(argType.getClassLoader());
             }
         }
         ClassLoader tccl = Thread.currentThread().getContextClassLoader();
-        if (tccl != null && tccl != primary) {
-            Class<?> type = tryLoad(className, tccl);
-            if (type != null) {
-                return type;
-            }
+        if (tccl != null) {
+            loaders.add(tccl);
         }
-        ClassLoader ownLoader = GroovyMBean.class.getClassLoader();
-        if (!sameNonNullLoader(ownLoader, primary) && !sameNonNullLoader(ownLoader, tccl)) {
-            Class<?> type = tryLoad(className, ownLoader);
-            if (type != null) {
-                return type;
-            }
-        }
-        return loadFromOtherArgs(className, argTypes, index, primary, tccl, ownLoader);
-    }
-
-    private static boolean sameNonNullLoader(ClassLoader candidate, ClassLoader tried) {
-        return tried != null && candidate == tried;
-    }
-
-    private static Class<?> loadFromOtherArgs(String className, Class<?>[] argTypes, int skipIndex,
-                                              ClassLoader primary, ClassLoader tccl, ClassLoader ownLoader) {
-        for (int i = 0; i < argTypes.length; i++) {
-            if (i == skipIndex || argTypes[i] == null) {
-                continue;
-            }
-            ClassLoader loader = argTypes[i].getClassLoader();
-            if (loader != null && loader != primary && loader != tccl && loader != ownLoader) {
-                Class<?> type = tryLoad(className, loader);
-                if (type != null) {
-                    return type;
-                }
+        loaders.add(GroovyMBean.class.getClassLoader());
+        for (ClassLoader loader : loaders) {
+            try {
+                return Class.forName(className, false, loader);
+            } catch (ClassNotFoundException | LinkageError | SecurityException
+                     | IllegalArgumentException | IllegalStateException ignore) {
+                // try the next loader
             }
         }
         return null;
     }
 
-    private static Class<?> tryLoad(String typeName, ClassLoader loader) {
-        try {
-            return Class.forName(typeName, false, loader);
-        } catch (ClassNotFoundException | LinkageError | SecurityException
-                 | IllegalArgumentException | IllegalStateException ex) {
-            return null;
-        }
-    }
-
-    private static boolean hasForeignLoader(Class<?>[] argTypes) {
-        if (!isStandardLoader(Thread.currentThread().getContextClassLoader())) {
-            return true;
-        }
-        for (Class<?> argType : argTypes) {
-            if (argType != null && !isStandardLoader(argType.getClassLoader())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
+    /**
+     * Whether a class from this loader may be cached for every later call:
+     * the bootstrap loader, or {@code GroovyMBean}'s loader or one of its parents.
+     */
     private static boolean isStandardLoader(ClassLoader loader) {
-        if (loader == null) {
-            return true;
-        }
         for (ClassLoader ancestor = GroovyMBean.class.getClassLoader(); ancestor != null; ancestor = ancestor.getParent()) {
             if (ancestor == loader) {
                 return true;
             }
         }
-        return false;
-    }
-
-    private static ParameterTypes createParameterTypes(Class<?>[] classes) {
-        ParameterTypes types = new ParameterTypes(classes);
-        types.getParameterTypes();
-        return types;
+        return loader == null;
     }
 
     static final class Operation {
         final String name;
         final String[] signature;
-        // AtomicReference rather than volatile: avoids java:S3077 while publishing ParameterTypes safely
-        private final AtomicReference<ParameterTypes> cachedTypes;
+        private volatile ParameterTypes cachedTypes;
 
         Operation(String name, String[] signature) {
             this.name = name;
             this.signature = signature;
-            this.cachedTypes = new AtomicReference<>(signature.length == 0 ? EMPTY_PARAMETER_TYPES : null);
         }
 
         boolean matches(String method, int arity) {
             return signature.length == arity && Objects.equals(name, method);
         }
 
-        ParameterTypes parameterTypes(Class<?>[] argTypes) {
-            ParameterTypes cached = cachedTypes.get();
-            if (cached != null) {
-                if (cached != UNRESOLVED_STANDARD) {
-                    return cached;
-                }
-                if (!hasForeignLoader(argTypes)) {
-                    return null;
-                }
-            }
-            return resolveParameterTypes(argTypes);
+        boolean matches(String method, String[] types) {
+            return Objects.equals(name, method) && Arrays.equals(signature, types);
         }
 
-        private ParameterTypes resolveParameterTypes(Class<?>[] argTypes) {
+        /**
+         * Returns the parameter types, or {@code null} if one of them cannot be loaded
+         * on the client. Types resolved by standard loaders are cached; types of other
+         * loaders depend on the arguments and are resolved for each call.
+         */
+        ParameterTypes parameterTypes(Class<?>[] argTypes) {
+            ParameterTypes types = cachedTypes;
+            if (types != null) {
+                return types;
+            }
             Class<?>[] resolved = new Class<?>[signature.length];
             boolean cacheable = true;
             for (int i = 0; i < signature.length; i++) {
                 Class<?> type = loadType(signature[i], argTypes, i);
                 if (type == null) {
-                    if (!hasForeignLoader(argTypes)) {
-                        cachedTypes.compareAndSet(null, UNRESOLVED_STANDARD);
-                    }
                     return null;
                 }
-                if (!isStandardLoader(type.getClassLoader())) {
-                    cacheable = false;
-                }
+                cacheable &= isStandardLoader(type.getClassLoader());
                 resolved[i] = type;
             }
-            ParameterTypes types = createParameterTypes(resolved);
+            types = new ParameterTypes(resolved);
+            types.getParameterTypes(); // initialize before publishing to other threads
             if (cacheable) {
-                cachedTypes.compareAndSet(null, types);
+                cachedTypes = types;
             }
             return types;
         }
     }
 
-    private record Candidate(Operation operation, ParameterTypes types) {
-    }
-
     static final class Selection {
-        final String[] signature;
-        final Object[] arguments;
+        final Operation operation;
+        final ParameterTypes types;
 
-        Selection(String[] signature, Object[] arguments) {
-            this.signature = signature;
-            this.arguments = arguments;
+        Selection(Operation operation, ParameterTypes types) {
+            this.operation = operation;
+            this.types = types;
         }
     }
 }

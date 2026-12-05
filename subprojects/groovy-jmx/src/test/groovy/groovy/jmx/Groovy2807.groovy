@@ -122,8 +122,9 @@ class Groovy2807 {
                 RecordingMBean.op('chFallback', 'java.lang.String'))
         charRig.bean.ch(Character.valueOf((char) 'A'))
         assert charRig.recording.signature.toList() == ['java.lang.Object']
-        charRig.bean.chFallback(Character.valueOf((char) 'A'))
-        assert charRig.recording.signature.toList() == ['java.lang.String']
+        assertThrows(MissingMethodException) {
+            charRig.bean.chFallback(Character.valueOf((char) 'A'))
+        }
     }
 
     @Test
@@ -279,7 +280,7 @@ class Groovy2807 {
                 RecordingMBean.op('mark', RecordingMBean.MarkerB.name),
                 RecordingMBean.op('solo', 'long'),
                 RecordingMBean.op('solo', 'int'),
-                RecordingMBean.op('odd', 'java.lang.String'),
+                RecordingMBean.op('odd', 'no.such.Type'),
                 RecordingMBean.op('odd', 'java.net.URI'))
         def both = new RecordingMBean.BothMarkers()
         invokeWrapped(rig.bean as GroovyMBean, 'mark', both, RecordingMBean.MarkerA)
@@ -292,13 +293,13 @@ class Groovy2807 {
         assertSame(both, rig.recording.params[0])
 
         // A Wrapper holding null must not select a primitive parameter
-        invokeWrapped(rig.bean as GroovyMBean, 'solo', null, Integer)
-        assert rig.recording.signature.toList() == ['int']
-        assertNull(rig.recording.params[0])
+        assertThrows(MissingMethodException) {
+            invokeWrapped(rig.bean as GroovyMBean, 'solo', null, Integer)
+        }
 
-        // Fallback path also unwraps Wrappers before server.invoke
+        // The operation whose types the client cannot load also gets unwrapped arguments
         invokeWrapped(rig.bean as GroovyMBean, 'odd', Integer.valueOf(2), Integer)
-        assert rig.recording.signature.toList() == ['java.net.URI']
+        assert rig.recording.signature.toList() == ['no.such.Type']
         assert rig.recording.params[0] == Integer.valueOf(2)
     }
 
@@ -380,7 +381,7 @@ class Groovy2807 {
 
     @Test
     // GROOVY-2807
-    void tiedOverloadsPreferStrictlyMoreSpecificThenLastRegistered() {
+    void tiedOverloadsPreferStrictlyMoreSpecificOrAreAmbiguous() {
         def rig = recording('ties',
                 RecordingMBean.op('mark', RecordingMBean.MarkerA.name),
                 RecordingMBean.op('mark', RecordingMBean.MarkerB.name),
@@ -401,24 +402,22 @@ class Groovy2807 {
                 RecordingMBean.op('pairDom', 'java.lang.CharSequence[]', 'java.lang.Object[]'),
                 RecordingMBean.op('pairDom', 'java.lang.CharSequence[]', 'java.lang.CharSequence[]'))
 
-        // True tie keeps the last registered operation
+        // A true tie is ambiguous, as for the same call on a Groovy object
         def both = new RecordingMBean.BothMarkers()
-        rig.bean.mark(both)
-        assert rig.recording.signature.toList() == [RecordingMBean.MarkerB.name]
+        assertAmbiguous { rig.bean.mark(both) }
 
         // A later strictly closer candidate clears an earlier tie
         rig.bean.tri(both)
         assert rig.recording.signature.toList() == [RecordingMBean.BothMarkers.name]
 
-        // Three-way equal-distance tie keeps the last registered operation
-        rig.bean.threeWay(null)
-        assert rig.recording.signature.toList() == ['java.io.File']
+        // Three-way equal-distance tie is ambiguous
+        assertAmbiguous { rig.bean.threeWay(null) }
 
-        // Unmatched calls fall back to the last registered operation
-        rig.bean.odd(Integer.valueOf(1))
-        assert rig.recording.signature.toList() == ['java.net.URI']
-        rig.bean.odd(null)
-        assert rig.recording.signature.toList() == ['java.net.URI']
+        // No applicable operation whose types are known on the client
+        assertThrows(MissingMethodException) {
+            rig.bean.odd(Integer.valueOf(1))
+        }
+        assertAmbiguous { rig.bean.odd(null) }
 
         // Equal-distance covariant array overloads pick the strictly more specific
         // signature regardless of registration order
@@ -428,9 +427,8 @@ class Groovy2807 {
         rig.bean.arrDesc(strings)
         assert rig.recording.signature.toList() == ['java.lang.CharSequence[]']
 
-        // Two-parameter equal-distance tie: neither dominates -> last registered
-        rig.bean.pairTie(strings, strings)
-        assert rig.recording.signature.toList() == ['java.lang.Object[]', 'java.lang.CharSequence[]']
+        // Two-parameter equal-distance tie: neither dominates
+        assertAmbiguous { rig.bean.pairTie(strings, strings) }
 
         // Two-parameter equal-distance tie: second strictly dominates first
         rig.bean.pairDom(strings, strings)
@@ -496,7 +494,7 @@ class Groovy2807 {
 
         rig.bean.arr(new String[] {'a'})
         assert rig.recording.signature.toList() == ['java.lang.String[]']
-        // Second call exercises both positive and negative standard-loader caches
+        // Second call uses the cached parameter types
         rig.bean.arr(new String[] {'b'})
         assert rig.recording.signature.toList() == ['java.lang.String[]']
 
@@ -539,14 +537,15 @@ class Groovy2807 {
             assert visible.recording.signature.toList() == [Probe.name]
             visible.bean.miss('ok')
             assert visible.recording.signature.toList() == ['java.lang.String']
+            // Only the operation whose type cannot be loaded here may accept the argument
             visible.bean.miss(probe)
-            assert visible.recording.signature.toList() == ['java.lang.String']
+            assert visible.recording.signature.toList() == ['no.such.Type']
         } finally {
             Thread.currentThread().contextClassLoader = previous
         }
 
         // Isolated custom ClassLoaders: exact type, subclass, array, multi-arg with null slot,
-        // sibling loader shadowing, negative-miss bypass, LinkageError, and throwing loader
+        // sibling loader shadowing, LinkageError, and throwing loader
         Path classesDir1 = compilePhantomClasses(tempDir.resolve('cl1'))
         Path classesDir2 = compilePhantomClasses(tempDir.resolve('cl2'))
         Path brokenDir = compileBrokenClass(tempDir.resolve('broken'))
@@ -573,7 +572,7 @@ class Groovy2807 {
 
             previous = Thread.currentThread().contextClassLoader
             try {
-                // Prime negative standard-loader cache before a foreign-loader argument arrives
+                // A failed lookup before a foreign-loader argument arrives is not remembered
                 hidden.bean.hide('prime')
                 assert hidden.recording.signature.toList() == ['java.lang.String']
 
@@ -685,11 +684,12 @@ class Groovy2807 {
                 RecordingMBean.op('pair', 'int', 'java.lang.String'),
                 RecordingMBean.op('solo', 'long'),
                 RecordingMBean.op('solo', 'int'))
-        rig.bean.pair(null, null)
-        assert rig.recording.signature.toList() == ['int', 'java.lang.String']
-        rig.bean.solo(null)
-        assert rig.recording.signature.toList() == ['int']
-        assertNull(rig.recording.params[0])
+        assertThrows(MissingMethodException) {
+            rig.bean.pair(null, null)
+        }
+        assertThrows(MissingMethodException) {
+            rig.bean.solo(null)
+        }
         def bean = overloaded()
         assert bean.mix(null, new BigDecimal('1.5')) == 'string-double:null:1.5'
     }
@@ -815,7 +815,7 @@ class Groovy2807 {
                             assertEquals('double:1.5', bean.num(new BigDecimal('1.5')))
                             assertEquals('java.lang.String', mixedBean.op('s'))
                             assertEquals(phantom.name, mixedBean.op(phantomInstance))
-                            assertEquals('java.lang.String', mixedBean.op(Integer.valueOf(i)))
+                            assertEquals('no.such.Type', mixedBean.op(Integer.valueOf(i)))
                         }
                     } as Runnable)
                 }
@@ -826,6 +826,11 @@ class Groovy2807 {
                 assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS))
             }
         }
+    }
+
+    private static void assertAmbiguous(Closure call) {
+        def e = assertThrows(GroovyRuntimeException, call)
+        assert e.message.startsWith('Ambiguous method overloading for operation ')
     }
 
     @CompileStatic
