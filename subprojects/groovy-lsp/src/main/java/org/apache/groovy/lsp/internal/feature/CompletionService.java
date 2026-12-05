@@ -508,7 +508,7 @@ public final class CompletionService {
 
     private static final String[] NO_NAMES = new String[0];
 
-    private static String[] reflectedParameterNames(final MethodNode method, final Parameter[] parameters) {
+    static String[] reflectedParameterNames(final MethodNode method, final Parameter[] parameters) {
         Class<?> owner = method == null ? null : ExtensionCatalog.typeClass(method.getDeclaringClass());
         if (owner == null || parameters.length == 0) {
             return NO_NAMES;

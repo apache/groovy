@@ -20,6 +20,7 @@ package org.apache.groovy.lsp.internal.compile;
 
 import org.apache.groovy.lsp.internal.util.Uris;
 import org.apache.groovy.lsp.internal.workspace.TextDocument;
+import org.codehaus.groovy.ast.ClassNode;
 
 import java.net.URI;
 import java.util.Collection;
@@ -27,6 +28,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 /**
  * Immutable result of one workspace compile.
@@ -40,6 +42,7 @@ public final class CompilationSnapshot {
 
     private final Map<URI, CompiledDocument> documents;
     private final JavaSymbolIndex javaSymbols;
+    private final Function<String, ClassNode> classpath;
     private final AtomicReference<TypeIndex> types = new AtomicReference<>();
 
     /**
@@ -54,10 +57,33 @@ public final class CompilationSnapshot {
      * @param javaSymbols types and members from joint-compiled Java sources
      */
     public CompilationSnapshot(final Map<URI, CompiledDocument> documents, final JavaSymbolIndex javaSymbols) {
+        this(documents, javaSymbols, null);
+    }
+
+    /**
+     * @param documents compiled documents keyed by normalized URI
+     * @param javaSymbols types and members from joint-compiled Java sources
+     * @param classpath resolves a fully qualified name the way this compile did, or {@code null}
+     */
+    CompilationSnapshot(final Map<URI, CompiledDocument> documents, final JavaSymbolIndex javaSymbols,
+                        final Function<String, ClassNode> classpath) {
         // Map.copyOf drops LinkedHashMap encounter order. Completion limits
         // and workspace walks use this iteration order.
         this.documents = Collections.unmodifiableMap(new LinkedHashMap<>(documents));
         this.javaSymbols = javaSymbols == null ? JavaSymbolIndex.EMPTY : javaSymbols;
+        this.classpath = classpath;
+    }
+
+    /**
+     * A class on the classpath this snapshot was compiled against. The
+     * compiler's resolver answers, so a class file is read and the class
+     * is not initialized. Sources of this snapshot are not searched.
+     *
+     * @param name fully qualified name, with {@code $} before a nested class
+     * @return the class, or {@code null} when the classpath has none
+     */
+    public ClassNode classpathType(final String name) {
+        return classpath == null || name == null || name.isEmpty() ? null : classpath.apply(name);
     }
 
     /**
