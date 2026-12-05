@@ -18,6 +18,8 @@
  */
 package org.codehaus.groovy.classgen.asm.sc;
 
+import groovy.transform.Internal;
+import groovy.transform.stc.POJO;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
@@ -1199,6 +1201,33 @@ public class StaticInvocationWriter extends InvocationWriter {
         operandStack.storeVar(variable);
     }
 
+    private static final ClassNode POJO_TYPE = ClassHelper.make(POJO.class);
+
+    /**
+     * Tests whether a value of the operand stack type {@code stackType}, which
+     * the type checker inferred to be of the functional interface {@code type},
+     * may be a closure that was stored as it is, as in a slot declared with a
+     * type parameter. A closure is an instance of the interfaces it implements,
+     * like {@code Runnable}, so it needs no conversion to those. The code of a
+     * {@code POJO} class does not convert, to stay free of the Groovy runtime.
+     *
+     * @param stackType the type of the value on the operand stack
+     * @param type the type inferred for the value
+     * @return {@code true} when the value needs the conversion of a Groovy cast to be of {@code type}
+     */
+    @Internal
+    public boolean mayHoldUnconvertedClosure(final ClassNode stackType, final ClassNode type) {
+        if (StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(ClassHelper.CLOSURE_TYPE, type)
+                || !StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(ClassHelper.CLOSURE_TYPE, stackType)
+                || !ClassHelper.isSAMType(type)) {
+            return false;
+        }
+        for (ClassNode cn = controller.getClassNode(); cn != null; cn = cn.getOuterClass()) {
+            if (!cn.getAnnotations(POJO_TYPE).isEmpty()) return false;
+        }
+        return true;
+    }
+
     private class CheckcastReceiverExpression extends Expression {
         private final Expression receiver;
         private final MethodNode target;
@@ -1245,6 +1274,11 @@ public class StaticInvocationWriter extends InvocationWriter {
                 if (ClassHelper.isStringType(type) && mayHoldGString(receiver, topOperand)) {
                     castToStringConvertingGString(controller.getMethodVisitor());
                     controller.getOperandStack().replace(type);
+                    return;
+                }
+                if (mayHoldUnconvertedClosure(topOperand, type)) {
+                    // convert as the assignment to a variable of the type does
+                    controller.getOperandStack().doGroovyCast(type);
                     return;
                 }
                 controller.getMethodVisitor().visitTypeInsn(CHECKCAST, type.isArray()
