@@ -105,12 +105,13 @@ public class ConstructorNodeUtils {
         }
 
         Expression validNames = localVarX("validNames", ClassHelper.LIST_TYPE);
-        Parameter name = param(ClassHelper.STRING_TYPE, "arg");
+        // a key is checked by its String form, which needs no cast through the runtime
+        Parameter key = param(ClassHelper.OBJECT_TYPE, "arg");
 
         MethodCallExpression names = callX(namedArgs, "keySet");
         names.setImplicitThis(false);
 
-        MethodCallExpression isNameValid = callX(validNames, "contains", varX(name));
+        MethodCallExpression isNameValid = callX(validNames, "contains", callX(ClassHelper.STRING_TYPE, "valueOf", varX(key)));
         isNameValid.setImplicitThis(false);
 
         Expression sb = localVarX("sb", STRING_BUILDER_TYPE);
@@ -118,13 +119,13 @@ public class ConstructorNodeUtils {
         Statement errorBlock = block(
                 declS(sb, ctorX(STRING_BUILDER_TYPE)),
                 appendS(sb, constX("Unknown named argument: ")),
-                appendS(sb, varX(name)),
+                appendS(sb, callX(ClassHelper.STRING_TYPE, "valueOf", varX(key))),
                 throwS(ctorX(EXCEPTION_TYPE, toString))
         );
 
         return block(
             declS(validNames, listX(props.stream().map(p -> constX(p.getName())).collect(toList()))),
-            forS(name, names, ifS(notX(isNameValid), errorBlock))
+            forS(key, names, ifS(notX(isNameValid), errorBlock))
         );
     }
 }
