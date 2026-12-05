@@ -34,6 +34,7 @@ import org.objectweb.asm.tree.TypeInsnNode
  */
 
 import static groovy.test.GroovyAssert.assertScript
+import static groovy.test.GroovyAssert.shouldFail
 
 class POJOTest {
 
@@ -114,6 +115,40 @@ class POJOTest {
         references
     }
 
+    // GROOVY-12864
+    @Test
+    void testEnumWithPOJONeedsNoRuntime() {
+        assert runtimeReferences('''
+            import groovy.transform.CompileStatic
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO
+            enum Color { RED, GREEN, BLUE }
+        ''').isEmpty()
+    }
+
+    // GROOVY-12864
+    @Test
+    void testEnumWithPOJO() {
+        assertScript '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO
+            enum Color { RED, GREEN, BLUE }
+
+            assert Color.RED.next() == Color.GREEN
+            assert Color.BLUE.next() == Color.RED
+            assert Color.RED.previous() == Color.BLUE
+            assert Color.GREEN.previous() == Color.RED
+            assert Color.values() == [Color.RED, Color.GREEN, Color.BLUE] as Color[]
+            assert !Color.values().is(Color.values())
+            assert Color.valueOf('GREEN') == Color.GREEN
+            assert (Color.RED..Color.BLUE).toList() == [Color.RED, Color.GREEN, Color.BLUE]
+            assert Color.RED !instanceof GroovyObject
+        '''
+    }
+
     // GROOVY-12863
     @Test
     void testEqualsHashCodeAndToStringWithPOJONeedNoRuntime() {
@@ -130,5 +165,38 @@ class POJOTest {
                 long y
             }
         ''').isEmpty()
+    }
+
+    // GROOVY-12864
+    @Test
+    void testNamedArgumentKeysWithPOJO() {
+        assertScript '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.MapConstructor
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO @MapConstructor
+            class Named {
+                String name
+            }
+
+            assert new Named(name: 'n').name == 'n'
+            def key = 'name'
+            new Named([("$key".toString()): 'n'])
+            new Named([("$key"): 'n'])
+        '''
+        def err = shouldFail IllegalArgumentException, '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.MapConstructor
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO @MapConstructor
+            class Named {
+                String name
+            }
+
+            new Named([(1): 'n'])
+        '''
+        assert err.message == 'Unknown named argument: 1'
     }
 }

@@ -28,6 +28,7 @@ import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.expr.ArgumentListExpression;
+import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
 import org.codehaus.groovy.ast.expr.Expression;
@@ -37,6 +38,7 @@ import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.ExpressionStatement;
 import org.codehaus.groovy.ast.stmt.Statement;
+import org.codehaus.groovy.classgen.asm.BytecodeHelper;
 import org.codehaus.groovy.control.CompilationUnit;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
@@ -55,8 +57,10 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.arrayX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.assignS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.assignX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.block;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.bytecodeX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callThisX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.castX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.classX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorThisX;
@@ -64,7 +68,6 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.declS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.fieldX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.geX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ifS;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.indexX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.localVarX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ltX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.mapX;
@@ -78,12 +81,17 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.returnS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.spreadX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.varX;
 import static org.codehaus.groovy.runtime.StreamGroovyMethods.stream;
+import static org.objectweb.asm.Opcodes.AALOAD;
 import static org.objectweb.asm.Opcodes.ACC_ABSTRACT;
 import static org.objectweb.asm.Opcodes.ACC_FINAL;
 import static org.objectweb.asm.Opcodes.ACC_PRIVATE;
 import static org.objectweb.asm.Opcodes.ACC_PUBLIC;
 import static org.objectweb.asm.Opcodes.ACC_STATIC;
 import static org.objectweb.asm.Opcodes.ACC_SYNTHETIC;
+import static org.objectweb.asm.Opcodes.ALOAD;
+import static org.objectweb.asm.Opcodes.GETSTATIC;
+import static org.objectweb.asm.Opcodes.IADD;
+import static org.objectweb.asm.Opcodes.INVOKEVIRTUAL;
 
 /**
  * Transforms enum classes by adding required methods and fields according to Java enum semantics.
@@ -191,7 +199,7 @@ public class EnumVisitor extends ClassCodeVisitorSupport {
             valuesMethod.setSynthetic(true);
             MethodCallExpression cloneCall = callX(fieldX(values), "clone");
             cloneCall.setMethodTarget(values.getType().getMethod("clone", Parameter.EMPTY_ARRAY));
-            valuesMethod.setCode(block(returnS(cloneCall)));
+            valuesMethod.setCode(block(returnS(strictCastX(enumRef.makeArray(), cloneCall))));
             addGeneratedMethod(enumClass, valuesMethod);
         }
 
@@ -208,7 +216,7 @@ public class EnumVisitor extends ClassCodeVisitorSupport {
             nextMethod.setCode(empty ? block(returnS(nullX())) : block(
                 declS(ordinal, plusX(callThisX("ordinal"), constX(1, true))),
                 ifS(geX(ordinal, propX(fieldX(values), "length")), returnS(varX(minValue))),
-                returnS(indexX(fieldX(values), ordinal))
+                returnS(constantAtX(enumClass, values, 1))
             ));
             addGeneratedMethod(enumClass, nextMethod);
         }
@@ -226,7 +234,7 @@ public class EnumVisitor extends ClassCodeVisitorSupport {
             prevMethod.setCode(empty ? block(returnS(nullX())) : block(
                 declS(ordinal, minusX(callThisX("ordinal"), constX(1, true))),
                 ifS(ltX(ordinal, constX(0, true)), returnS(varX(maxValue))),
-                returnS(indexX(fieldX(values), ordinal))
+                returnS(constantAtX(enumClass, values, -1))
             ));
             addGeneratedMethod(enumClass, prevMethod);
         }
@@ -235,12 +243,40 @@ public class EnumVisitor extends ClassCodeVisitorSupport {
             // create valueOf
             Parameter stringParameter = param(ClassHelper.STRING_TYPE, "name");
             MethodNode valueOfMethod = new MethodNode("valueOf", ACC_PUBLIC | ACC_STATIC, enumRef, params(stringParameter), ClassNode.EMPTY_ARRAY, null);
-            valueOfMethod.setCode(block(returnS(
+            valueOfMethod.setCode(block(returnS(strictCastX(enumRef,
                 callX(ClassHelper.Enum_Type, "valueOf", args(classX(enumClass), varX("name")))
-            )));
+            ))));
             valueOfMethod.setSynthetic(true);
             addGeneratedMethod(enumClass, valueOfMethod);
         }
+    }
+
+    /**
+     * Creates a cast that is written as a plain {@code checkcast}, for a value whose type at
+     * run time is known to be the target type.
+     */
+    private static Expression strictCastX(final ClassNode type, final Expression expression) {
+        CastExpression cast = castX(type, expression);
+        cast.setStrict(true);
+        return cast;
+    }
+
+    /**
+     * Creates the expression {@code $VALUES[ordinal() + offset]} as a plain array load.  It
+     * is used only where the index is known to be in range, so the negative-index handling
+     * of a Groovy subscript is not needed.
+     */
+    private static Expression constantAtX(final ClassNode enumClass, final FieldNode values, final int offset) {
+        String owner = BytecodeHelper.getClassInternalName(enumClass);
+        String descriptor = BytecodeHelper.getTypeDescription(values.getType());
+        return bytecodeX(enumClass.getPlainNodeReference(), mv -> {
+            mv.visitFieldInsn(GETSTATIC, owner, values.getName(), descriptor);
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Enum", "ordinal", "()I", false);
+            BytecodeHelper.pushConstant(mv, offset);
+            mv.visitInsn(IADD);
+            mv.visitInsn(AALOAD);
+        });
     }
 
     private void addInit(final ClassNode enumClass, final FieldNode minValue, final FieldNode maxValue, final FieldNode values, final boolean isAIC) {
