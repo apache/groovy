@@ -302,10 +302,11 @@ public class JavaStubGenerator {
 
                 @Override
                 protected void addGroovyObjectInterfaceAndMethods(ClassNode node, String classInternalName) {
-                    if (inheritsGroovyObjectFromSuperClass(node)) {
-                        return;
+                    // a Groovy superclass from this compilation unit gets GroovyObject and its accessors
+                    // only during class generation; otherwise the inherited ones are already visible
+                    if (!extendsGroovifiedClassInUnit(node)) {
+                        super.addGroovyObjectInterfaceAndMethods(node, classInternalName);
                     }
-                    super.addGroovyObjectInterfaceAndMethods(node, classInternalName);
                 }
 
                 @Override
@@ -533,14 +534,11 @@ public class JavaStubGenerator {
         }
     }
 
-    private static boolean inheritsGroovyObjectFromSuperClass(final ClassNode node) {
+    private static boolean extendsGroovifiedClassInUnit(final ClassNode node) {
         Set<ClassNode> visited = new HashSet<>();
         for (ClassNode target = node.getSuperClass(); target != null && !ClassHelper.isObjectType(target); target = target.getSuperClass()) {
             if (!visited.add(target)) {
                 break;
-            }
-            if (target.isDerivedFromGroovyObject()) {
-                return true;
             }
             if (target.isPrimaryClassNode() && !target.isInterface() && !Traits.isTrait(target)
                     && !(hasAnnotation(target, POJO_TYPE) && hasAnnotation(target, COMPILESTATIC_TYPE))) {

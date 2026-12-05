@@ -81,6 +81,43 @@ final class Groovy12852 extends StringSourcesStubTestCase {
                     }
                 }
             ''',
+            'foo/AbstractPojoGO.groovy': '''
+                package foo
+
+                import groovy.transform.CompileStatic
+                import groovy.transform.stc.POJO
+
+                @CompileStatic
+                @POJO
+                abstract class AbstractPojoGO implements GroovyObject {
+                }
+            ''',
+            'foo/KidOfAbstractPojoGO.groovy': '''
+                package foo
+
+                class KidOfAbstractPojoGO extends AbstractPojoGO {
+                }
+            ''',
+            'foo/HalfPojoGO.groovy': '''
+                package foo
+
+                import groovy.transform.CompileStatic
+                import groovy.transform.stc.POJO
+
+                @CompileStatic
+                @POJO
+                abstract class HalfPojoGO implements GroovyObject {
+                    MetaClass getMetaClass() {
+                        GroovySystem.metaClassRegistry.getMetaClass(HalfPojoGO)
+                    }
+                }
+            ''',
+            'foo/KidOfHalfPojoGO.groovy': '''
+                package foo
+
+                class KidOfHalfPojoGO extends HalfPojoGO {
+                }
+            ''',
             'foo/HelperName.groovy': '''
                 package foo
 
@@ -121,6 +158,14 @@ final class Groovy12852 extends StringSourcesStubTestCase {
 
                     public static groovy.lang.MetaClass metaOfInner(Outer.In inner) {
                         return inner.getMetaClass();
+                    }
+
+                    public static groovy.lang.MetaClass metaOfKid(KidOfAbstractPojoGO kid) {
+                        return kid.getMetaClass();
+                    }
+
+                    public static groovy.lang.MetaClass metaOfHalfKid(KidOfHalfPojoGO kid) {
+                        return kid.getMetaClass();
                     }
 
                     public static boolean isHelperConstant(int value) {
@@ -167,6 +212,17 @@ final class Groovy12852 extends StringSourcesStubTestCase {
         assert outerStub.count('getMetaClass()') == 1
         assert outerStub.count('setMetaClass(') == 1
 
+        // a @POJO @CompileStatic base implements GroovyObject without one or both accessors,
+        // so its Groovy subclass declares the missing ones, as in the compiled class
+        String kidStub = stubJavaSourceFor('foo.KidOfAbstractPojoGO')
+        assert !kidStub.contains('groovy.lang.GroovyObject')
+        assert kidStub.contains('getMetaClass()')
+        assert kidStub.contains('setMetaClass(')
+        String halfKidStub = stubJavaSourceFor('foo.KidOfHalfPojoGO')
+        assert !halfKidStub.contains('groovy.lang.GroovyObject')
+        assert !halfKidStub.contains('getMetaClass()')
+        assert halfKidStub.contains('setMetaClass(')
+
         // the constant is read from HelperBase, not from the ClassInfo field the stub Verifier adds to HelperUser
         assert stubJavaSourceFor('foo.HelperUser').contains('N = 7;')
 
@@ -208,6 +264,14 @@ final class Groovy12852 extends StringSourcesStubTestCase {
         assert javaUser.metaOfPojoChild(pojoChildClass.getDeclaredConstructor().newInstance()) != null
         assert javaUser.metaOfChain(chainClass.getDeclaredConstructor().newInstance()) != null
         assert javaUser.metaOfInner(innerClass.getDeclaredConstructor().newInstance()) != null
+
+        Class<?> kidClass = loader.loadClass('foo.KidOfAbstractPojoGO')
+        assert kidClass.declaredMethods*.name.toSet().containsAll(['getMetaClass', 'setMetaClass'])
+        assert javaUser.metaOfKid(kidClass.getDeclaredConstructor().newInstance()) != null
+        Class<?> halfKidClass = loader.loadClass('foo.KidOfHalfPojoGO')
+        assert !('getMetaClass' in halfKidClass.declaredMethods*.name)
+        assert 'setMetaClass' in halfKidClass.declaredMethods*.name
+        assert javaUser.metaOfHalfKid(halfKidClass.getDeclaredConstructor().newInstance()) != null
 
         assert javaUser.isHelperConstant(7)
     }
