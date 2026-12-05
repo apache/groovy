@@ -273,21 +273,20 @@ public class JavaStubGenerator {
             return;
         }
         ClassNode[] savedInterfaces = classNode.getInterfaces();
-        Set<String> savedFieldNames = new HashSet<>();
-        for (FieldNode field : classNode.getFields()) {
-            savedFieldNames.add(field.getName());
-        }
-        Set<MethodNode> savedMethods = new HashSet<>(classNode.getMethods());
+        List<ConstructorNode> savedConstructors = new ArrayList<>(classNode.getDeclaredConstructors());
         try {
             Verifier verifier = new Verifier() {
                 @Override
                 public void visitClass(ClassNode node) {
                     List<Statement> objectInitializers = node.getObjectInitializerStatements();
                     List<Statement> savedStatements = new ArrayList<>(objectInitializers);
-                    super.visitClass(node);
-                    // restore the initializers: cleared for a class, but kept for an interface or trait
-                    objectInitializers.clear();
-                    objectInitializers.addAll(savedStatements);
+                    try {
+                        super.visitClass(node);
+                    } finally {
+                        // restore the initializers: cleared for a class, but kept for an interface or trait
+                        objectInitializers.clear();
+                        objectInitializers.addAll(savedStatements);
+                    }
 
                     for (ClassNode trait : findTraits(node)) {
                         // GROOVY-9031: replace property type placeholder with resolved type from trait generics
@@ -389,7 +388,27 @@ public class JavaStubGenerator {
                 }
             };
             int constructorCount = classNode.getDeclaredConstructors().size();
-            verifier.visitClass(classNode);
+            Set<String> savedFieldNames = new HashSet<>();
+            for (FieldNode field : classNode.getFields()) {
+                savedFieldNames.add(field.getName());
+            }
+            Set<MethodNode> savedMethods = new HashSet<>(classNode.getMethods());
+            try {
+                verifier.visitClass(classNode);
+            } finally {
+                // remove the fields and methods Verifier added to the live ClassNode before
+                // printing, so that field lookups and package-scope rules do not see them
+                for (FieldNode field : new ArrayList<>(classNode.getFields())) {
+                    if (!savedFieldNames.contains(field.getName())) {
+                        classNode.removeField(field.getName());
+                    }
+                }
+                for (MethodNode method : new ArrayList<>(classNode.getMethods())) {
+                    if (!savedMethods.contains(method)) {
+                        classNode.removeMethod(method);
+                    }
+                }
+            }
             // undo unwanted side effect of Verifier
             if (constructorCount == 0 && classNode.getDeclaredConstructors().size() == 1) {
                 classNode.getDeclaredConstructors().clear();
@@ -503,18 +522,12 @@ public class JavaStubGenerator {
 
             out.println("}");
         } finally {
-            // undo unwanted side effects of Verifier on the live ClassNode
+            // undo the side effects of Verifier on the live ClassNode that printing relies on:
+            // the GroovyObject interface and the constructors replaced by default-argument ones
             classNode.setInterfaces(savedInterfaces);
-            for (FieldNode field : new ArrayList<>(classNode.getFields())) {
-                if (!savedFieldNames.contains(field.getName())) {
-                    classNode.removeField(field.getName());
-                }
-            }
-            for (MethodNode method : new ArrayList<>(classNode.getMethods())) {
-                if (!savedMethods.contains(method)) {
-                    classNode.removeMethod(method);
-                }
-            }
+            List<ConstructorNode> declaredConstructors = classNode.getDeclaredConstructors();
+            declaredConstructors.clear();
+            declaredConstructors.addAll(savedConstructors);
             constructors.clear();
             propertyMethods.clear();
         }

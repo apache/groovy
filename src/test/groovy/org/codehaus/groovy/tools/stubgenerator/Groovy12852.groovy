@@ -81,6 +81,28 @@ final class Groovy12852 extends StringSourcesStubTestCase {
                     }
                 }
             ''',
+            'foo/HelperName.groovy': '''
+                package foo
+
+                class HelperBase {
+                    public static final int $staticClassInfo = 7
+                }
+
+                class HelperUser extends HelperBase {
+                    public static final int N = HelperUser.$staticClassInfo
+                }
+            ''',
+            'foo/PackageScopeFields.groovy': '''
+                package foo
+
+                import groovy.transform.PackageScope
+                import groovy.transform.PackageScopeTarget
+
+                @PackageScope(PackageScopeTarget.FIELDS)
+                class PackageScopeFields {
+                    String name
+                }
+            ''',
             'foo/JavaUser.java': '''
                 package foo;
 
@@ -99,6 +121,13 @@ final class Groovy12852 extends StringSourcesStubTestCase {
 
                     public static groovy.lang.MetaClass metaOfInner(Outer.In inner) {
                         return inner.getMetaClass();
+                    }
+
+                    public static boolean isHelperConstant(int value) {
+                        switch (value) {
+                            case HelperUser.N: return true;
+                            default: return false;
+                        }
                     }
                 }
             '''
@@ -138,6 +167,16 @@ final class Groovy12852 extends StringSourcesStubTestCase {
         assert outerStub.count('getMetaClass()') == 1
         assert outerStub.count('setMetaClass(') == 1
 
+        // the constant is read from HelperBase, not from the ClassInfo field the stub Verifier adds to HelperUser
+        assert stubJavaSourceFor('foo.HelperUser').contains('N = 7;')
+
+        // class-level @PackageScope(FIELDS) exposes the source fields, not the fields the stub Verifier adds
+        String packageScopeStub = stubJavaSourceFor('foo.PackageScopeFields')
+        assert packageScopeStub.contains('java.lang.String name;')
+        assert !packageScopeStub.contains('$staticClassInfo')
+        assert !packageScopeStub.contains('__$stMC')
+        assert !packageScopeStub.contains('metaClass;')
+
         // Compiled bytecode must not have duplicate $staticClassInfo$ or dead metaClass field on Child
         Class<?> baseClass = loader.loadClass('foo.Base')
         Set<String> baseFields = baseClass.declaredFields*.name as Set
@@ -169,5 +208,7 @@ final class Groovy12852 extends StringSourcesStubTestCase {
         assert javaUser.metaOfPojoChild(pojoChildClass.getDeclaredConstructor().newInstance()) != null
         assert javaUser.metaOfChain(chainClass.getDeclaredConstructor().newInstance()) != null
         assert javaUser.metaOfInner(innerClass.getDeclaredConstructor().newInstance()) != null
+
+        assert javaUser.isHelperConstant(7)
     }
 }
