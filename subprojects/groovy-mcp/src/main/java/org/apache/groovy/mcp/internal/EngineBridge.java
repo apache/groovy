@@ -350,12 +350,13 @@ public final class EngineBridge {
         }
     }
 
+    // MCP positions are 1-based; the engine's are 0-based (LSP numbering)
     private static int line(final ArgumentMap args) {
-        return args.requiredInt("line", 0, MAX_LINE);
+        return args.requiredInt("line", 1, MAX_LINE) - 1;
     }
 
     private static int character(final ArgumentMap args) {
-        return args.requiredInt("character", 0, MAX_CHARACTER);
+        return args.requiredInt("character", 1, MAX_CHARACTER) - 1;
     }
 
     static boolean identifier(final String name) {
@@ -416,10 +417,10 @@ public final class EngineBridge {
                                             final int endLine, final int endCharacter) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("uri", uri == null ? "" : uri.toString());
-        map.put("startLine", startLine);
-        map.put("startCharacter", startCharacter);
-        map.put("endLine", endLine);
-        map.put("endCharacter", endCharacter);
+        map.put("startLine", startLine + 1);
+        map.put("startCharacter", startCharacter + 1);
+        map.put("endLine", endLine + 1);
+        map.put("endCharacter", endCharacter + 1);
         return map;
     }
 
@@ -451,8 +452,8 @@ public final class EngineBridge {
 
     private static Map<String, Object> token(final Token token) {
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("line", token.line());
-        map.put("character", token.character());
+        map.put("line", token.line() + 1);
+        map.put("character", token.character() + 1);
         map.put("length", token.length());
         map.put("type", token.type());
         map.put("modifiers", token.modifiers());

@@ -196,18 +196,18 @@ final class GroovyMcpServerTest {
         assert broken.isError == false
         assert broken.structuredContent.diagnostics.any { it.message }
 
-        def described = tool('groovy_describe', [text: SAMPLE, line: 0, character: 6])
+        def described = tool('groovy_describe', [text: SAMPLE, line: 1, character: 7])
         assert described.isError == false
         assert described.structuredContent.markdown.contains('Sample')
-        def defined = tool('groovy_definition', [uri: 'groovy-buffer:snippet', line: 1, character: 8])
+        def defined = tool('groovy_definition', [uri: 'groovy-buffer:snippet', line: 2, character: 9])
         assert defined.structuredContent.definitions.any { it.snippet.contains('ping') }
-        def implemented = tool('groovy_implementations', [uri: 'groovy-buffer:snippet', line: 0, character: 6])
+        def implemented = tool('groovy_implementations', [uri: 'groovy-buffer:snippet', line: 1, character: 7])
         assert implemented.structuredContent.implementations != null
-        def refs = tool('groovy_references', [uri: 'groovy-buffer:snippet', line: 1, character: 8, maxResults: 10])
+        def refs = tool('groovy_references', [uri: 'groovy-buffer:snippet', line: 2, character: 9, maxResults: 10])
         assert refs.structuredContent.total >= 1
-        def completed = tool('groovy_complete', [uri: 'groovy-buffer:snippet', line: 1, character: 16])
+        def completed = tool('groovy_complete', [uri: 'groovy-buffer:snippet', line: 2, character: 17])
         assert completed.structuredContent.completions != null
-        def signatures = tool('groovy_signatures', [uri: 'groovy-buffer:snippet', line: 1, character: 16])
+        def signatures = tool('groovy_signatures', [uri: 'groovy-buffer:snippet', line: 2, character: 17])
         assert signatures.structuredContent.signatures != null
         def tokens = tool('groovy_tokens', [uri: 'groovy-buffer:snippet'])
         assert tokens.structuredContent.total > 0
@@ -218,7 +218,7 @@ final class GroovyMcpServerTest {
         assert organized.isError == false
         def symbols = tool('groovy_symbols', [query: 'Sam', maxResults: 10])
         assert symbols.structuredContent.symbols.any { it.name == 'Sample' }
-        def renamed = tool('groovy_rename', [uri: 'groovy-buffer:other', line: 1, character: 6, newName: 'Renamed'])
+        def renamed = tool('groovy_rename', [uri: 'groovy-buffer:other', line: 2, character: 7, newName: 'Renamed'])
         assert renamed.structuredContent.newName == 'Renamed'
 
         def closed = tool('groovy_close', [uri: 'groovy-buffer:other'])
@@ -231,9 +231,9 @@ final class GroovyMcpServerTest {
         def original = Files.readString(file)
         def fromPath = tool('groovy_diagnostics', [path: 'Sample.groovy'])
         assert fromPath.isError == false
-        def fromAbsolute = tool('groovy_describe', [path: file.toString(), line: 0, character: 6])
+        def fromAbsolute = tool('groovy_describe', [path: file.toString(), line: 1, character: 7])
         assert fromAbsolute.structuredContent.markdown.contains('Sample')
-        tool('groovy_rename', [path: 'Sample.groovy', line: 0, character: 6, newName: 'Renamed'])
+        tool('groovy_rename', [path: 'Sample.groovy', line: 1, character: 7, newName: 'Renamed'])
         assert Files.readString(file) == original
         def fileUri = file.toUri().toString()
         def fromUri = tool('groovy_diagnostics', [uri: fileUri])
@@ -263,23 +263,23 @@ final class GroovyMcpServerTest {
         assert tool('groovy_diagnostics', [uri: queried + '?raw=1']).structuredContent.error.contains('not valid')
         assert tool('groovy_diagnostics', [path: "bad\u0000name.groovy"]).structuredContent.error.contains('not valid')
         assert tool('groovy_describe', [text: 'class A {}']).structuredContent.error.contains('required')
-        assert tool('groovy_describe', [text: 'class A {}', line: -1, character: 0]).structuredContent.error.contains('between')
-        assert tool('groovy_describe', [text: 'class A {}', line: 1.5, character: 0]).structuredContent.error.contains('integer')
-        assert tool('groovy_describe', [text: 'class A {}', line: '0', character: 0]).structuredContent.error.contains('integer')
+        assert tool('groovy_describe', [text: 'class A {}', line: 0, character: 1]).structuredContent.error.contains('between')
+        assert tool('groovy_describe', [text: 'class A {}', line: 1.5, character: 1]).structuredContent.error.contains('integer')
+        assert tool('groovy_describe', [text: 'class A {}', line: '1', character: 1]).structuredContent.error.contains('integer')
         assert tool('groovy_format', [text: 'class A {}', tabSize: 0]).isError == true
         assert tool('groovy_format', [text: 'class A {}', insertSpaces: 'yes']).structuredContent.error.contains('boolean')
-        assert tool('groovy_rename', [text: 'class A {}', line: 0, character: 6, newName: '1bad']).isError == true
-        assert tool('groovy_rename', [text: 'class A {}', line: 0, character: 6, newName: 'a-b']).isError == true
+        assert tool('groovy_rename', [text: 'class A {}', line: 1, character: 7, newName: '1bad']).isError == true
+        assert tool('groovy_rename', [text: 'class A {}', line: 1, character: 7, newName: 'a-b']).isError == true
         assert tool('groovy_symbols', [maxResults: 0]).isError == true
         assert tool('groovy_diagnostics', [text: 'class A {}', extra: true]).structuredContent.error.contains('unknown argument')
-        assert tool('groovy_describe', [text: 'class A {}', line: 0, character: 100001]).structuredContent.error.contains('between')
-        assert tool('groovy_describe', [text: 'class A {}', line: 1000001, character: 0]).structuredContent.error.contains('between')
+        assert tool('groovy_describe', [text: 'class A {}', line: 1, character: 100001]).structuredContent.error.contains('between')
+        assert tool('groovy_describe', [text: 'class A {}', line: 1000001, character: 1]).structuredContent.error.contains('between')
         assert tool('groovy_format', [text: 'class A {}', tabSize: 17]).isError == true
         assert tool('groovy_format', [text: 'class A {}']).isError == false
         assert tool('groovy_format', [text: 'class A {}', insertSpaces: null]).structuredContent.error.contains('boolean')
-        assert tool('groovy_references', [text: 'class A {}', line: 0, character: 6, maxResults: null]).isError == true
-        assert tool('groovy_references', [text: 'class A {}', line: 0, character: 6, maxResults: 201]).isError == true
-        assert tool('groovy_rename', [text: 'class A {}', line: 0, character: 6]).structuredContent.error.contains('required')
+        assert tool('groovy_references', [text: 'class A {}', line: 1, character: 7, maxResults: null]).isError == true
+        assert tool('groovy_references', [text: 'class A {}', line: 1, character: 7, maxResults: 201]).isError == true
+        assert tool('groovy_rename', [text: 'class A {}', line: 1, character: 7]).structuredContent.error.contains('required')
         assert tool('groovy_symbols', [query: 1]).isError == true
         assert tool('groovy_diagnostics', [text: null]).structuredContent.error.contains('required')
         assert tool('groovy_diagnostics', [text: 1]).structuredContent.error.contains('string')
@@ -576,6 +576,34 @@ final class GroovyMcpServerTest {
     }
 
     @Test
+    void positionsAreOneBasedInArgumentsAndResults() {
+        server = new GroovyMcpServer()
+        ready(server)
+
+        def tokens = tool('groovy_tokens', [text: SAMPLE]).structuredContent.tokens
+        def sample = tokens.find { it.line == 1 && it.character == 7 }
+        assert sample && sample.length == 'Sample'.length()
+        assert tokens.every { it.line >= 1 && it.character >= 1 }
+
+        int callColumn = SAMPLE.readLines()[1].lastIndexOf('ping') + 1
+        def definitions = tool('groovy_definition', [uri: 'groovy-buffer:snippet', line: 2, character: callColumn])
+                .structuredContent.definitions
+        assert definitions && definitions.every { it.startLine == 2 && it.startCharacter >= 1 }
+        def site = definitions[0]
+        def again = tool('groovy_definition', [uri: 'groovy-buffer:snippet', line: site.startLine,
+                character: SAMPLE.readLines()[1].indexOf('ping') + 1]).structuredContent.definitions
+        assert again*.startLine == definitions*.startLine
+        assert again*.startCharacter == definitions*.startCharacter
+
+        def broken = tool('groovy_diagnostics', [text: 'class A { def a = }']).structuredContent.diagnostics
+        assert broken && broken.every { it.startLine >= 1 && it.startCharacter >= 1 }
+
+        assert tool('groovy_describe', [text: SAMPLE, line: 0, character: 7]).structuredContent.error.contains('between')
+        assert tool('groovy_describe', [text: SAMPLE, line: 1, character: 0]).structuredContent.error.contains('between')
+        assert tool('groovy_describe', [text: SAMPLE, line: 1, character: 7]).structuredContent.markdown.contains('Sample')
+    }
+
+    @Test
     void emptyQuerySymbolsAndBlankMessagesStayWellFormed(@TempDir Path root) {
         server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
         ready(server)
@@ -595,25 +623,25 @@ final class GroovyMcpServerTest {
         def alone = new GroovyMcpServer()
         try {
             ready(alone)
-            def helped = call(alone, 'groovy_signatures', [text: sigSrc, line: sigLine, character: sigChar])
+            def helped = call(alone, 'groovy_signatures', [text: sigSrc, line: sigLine + 1, character: sigChar + 1])
             assert helped.structuredContent.signatures.size() >= 1
             assert helped.structuredContent.signatures.any { it.label }
         } finally {
             alone.close()
         }
         def member = 'class A { void m() { "hi". } }\n'
-        def completed = tool('groovy_complete', [text: member, line: 0, character: member.indexOf('.') + 1])
+        def completed = tool('groovy_complete', [text: member, line: 1, character: member.indexOf('.') + 2])
         assert completed.structuredContent.completions.size() <= 200
         if (completed.structuredContent.total > 200) {
             assert completed.structuredContent.truncated == true
         }
-        def capped = tool('groovy_references', [text: 'class Alpha {}', line: 0, character: 6, maxResults: 1])
+        def capped = tool('groovy_references', [text: 'class Alpha {}', line: 1, character: 7, maxResults: 1])
         assert capped.structuredContent.locations.size() <= 1
-        def blankName = tool('groovy_rename', [text: 'class Alpha {}', line: 0, character: 6, newName: ''])
+        def blankName = tool('groovy_rename', [text: 'class Alpha {}', line: 1, character: 7, newName: ''])
         assert blankName.isError == true
-        def longName = tool('groovy_rename', [text: 'class Alpha {}', line: 0, character: 6, newName: 'N' * 201])
+        def longName = tool('groovy_rename', [text: 'class Alpha {}', line: 1, character: 7, newName: 'N' * 201])
         assert longName.isError == true
-        def unicode = tool('groovy_rename', [text: 'class Alpha {}', line: 0, character: 6, newName: 'nämn'])
+        def unicode = tool('groovy_rename', [text: 'class Alpha {}', line: 1, character: 7, newName: 'nämn'])
         assert unicode.structuredContent.newName == 'nämn' || unicode.isError == true
     }
 
