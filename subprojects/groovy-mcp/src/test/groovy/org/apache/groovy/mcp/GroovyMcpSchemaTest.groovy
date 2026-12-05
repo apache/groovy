@@ -54,12 +54,14 @@ final class GroovyMcpSchemaTest {
         assert rename['required'].contains('newName')
         assert rename['required'].contains('line')
         assert rename['required'].contains('character')
-        assert accepts(rename, [text: 'class A {}', line: 0, character: 6, newName: 'B'])
-        assert accepts(rename, [text: 'class A {}', uri: 'groovy-buffer:other', line: 0, character: 6, newName: 'B'])
-        assert accepts(rename, [path: 'A.groovy', line: 0, character: 6, newName: 'B'])
-        assert !accepts(rename, [text: 'class A {}', line: 0, character: 6])
-        assert !accepts(rename, [line: 0, character: 6, newName: 'B'])
-        assert !accepts(rename, [text: 'class A {}', path: 'A.groovy', line: 0, character: 6, newName: 'B'])
+        assert rename['properties']['line']['minimum'] == 1
+        assert rename['properties']['character']['minimum'] == 1
+        assert accepts(rename, [text: 'class A {}', line: 1, character: 7, newName: 'B'])
+        assert accepts(rename, [text: 'class A {}', uri: 'groovy-buffer:other', line: 1, character: 7, newName: 'B'])
+        assert accepts(rename, [path: 'A.groovy', line: 1, character: 7, newName: 'B'])
+        assert !accepts(rename, [text: 'class A {}', line: 1, character: 7])
+        assert !accepts(rename, [line: 1, character: 7, newName: 'B'])
+        assert !accepts(rename, [text: 'class A {}', path: 'A.groovy', line: 1, character: 7, newName: 'B'])
 
         def symbols = byName.groovy_symbols
         assert accepts(symbols, [:])

@@ -71,7 +71,8 @@ public final class GroovyMcpServer implements AutoCloseable {
 
     private static final String INSTRUCTIONS = "groovy-mcp answers questions about Groovy source using the "
             + "Apache Groovy compiler. It does not run scripts, and it does not enable @Grab or @ASTTest. "
-            + "Positions are 0-based UTF-16. Pass source as text with a groovy-buffer URI, or as path under "
+            + "Lines and columns are 1-based; columns count UTF-16 code units. "
+            + "Pass source as text with a groovy-buffer URI, or as path under "
             + "the server --root. Rename, format and organize-imports return edits and do not write files. "
             + "An empty rename means the compiler could not prove the binding.";
 
