@@ -20,10 +20,13 @@ package org.apache.groovy.lsp.internal.compile;
 
 import groovy.lang.GroovyClassLoader;
 import org.apache.groovy.lsp.internal.intelligence.StaticTypeCheckingPass;
+import org.codehaus.groovy.GroovyBugError;
+import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.apache.groovy.lsp.internal.util.Uris;
 import org.apache.groovy.lsp.internal.workspace.TextDocument;
 import org.codehaus.groovy.control.CompilationFailedException;
+import org.codehaus.groovy.control.ClassNodeResolver;
 import org.codehaus.groovy.control.CompilationUnit;
 import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.SourceUnit;
@@ -46,6 +49,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -59,6 +63,7 @@ public final class GroovyCompiler implements AutoCloseable {
     private GroovyClassLoader groovyLoader;
     private URLClassLoader classpathLoader;
     private LoaderKey loaderKey;
+    private ClasspathTypes classpathTypes;
     private Path javacOutput;
 
     /**
@@ -134,7 +139,50 @@ public final class GroovyCompiler implements AutoCloseable {
             });
         }
         JavaSymbolIndex javaSymbols = javaCompiler == null ? JavaSymbolIndex.EMPTY : javaCompiler.index();
-        return new CompilationSnapshot(compiled, javaSymbols);
+        return new CompilationSnapshot(compiled, javaSymbols, classpathTypes(unit.getClassLoader(), configuration));
+    }
+
+    /**
+     * The classpath lookup for {@code loader}, shared by every snapshot
+     * compiled with it, so a snapshot does not keep its compilation unit.
+     */
+    private synchronized ClasspathTypes classpathTypes(final GroovyClassLoader loader,
+                                                       final CompilerConfiguration configuration) {
+        if (classpathTypes == null || classpathTypes.loader != loader) {
+            classpathTypes = new ClasspathTypes(loader, configuration);
+        }
+        return classpathTypes;
+    }
+
+    /**
+     * Resolves fully qualified names with the compiler's resolver, using an
+     * empty compilation unit over the compile's loader. The unit is created
+     * on first use and never compiles: a source file found for a name is
+     * not compiled.
+     */
+    private static final class ClasspathTypes implements Function<String, ClassNode> {
+        private final GroovyClassLoader loader;
+        private final CompilerConfiguration configuration;
+        private CompilationUnit unit;
+
+        ClasspathTypes(final GroovyClassLoader loader, final CompilerConfiguration configuration) {
+            this.loader = loader;
+            this.configuration = configuration;
+        }
+
+        @Override
+        public synchronized ClassNode apply(final String name) {
+            try {
+                if (unit == null) {
+                    unit = new CompilationUnit(configuration, null, loader);
+                }
+                ClassNodeResolver.LookupResult found = unit.getClassNodeResolver().resolveName(name, unit);
+                return found != null && found.isClassNode() ? found.getClassNode() : null;
+            } catch (GroovyBugError | RuntimeException | LinkageError ignored) {
+                // a class that cannot be read or linked is treated as absent
+                return null;
+            }
+        }
     }
 
     private CompilationUnit compilationUnit(final CompilerSettings settings, final ClassLoader parentLoader,
@@ -432,6 +480,7 @@ public final class GroovyCompiler implements AutoCloseable {
             classpathLoader = null;
         }
         loaderKey = null;
+        classpathTypes = null;
         deleteJavacOutput();
     }
 
