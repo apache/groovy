@@ -273,6 +273,11 @@ public class JavaStubGenerator {
             return;
         }
         ClassNode[] savedInterfaces = classNode.getInterfaces();
+        Set<String> savedFieldNames = new HashSet<>();
+        for (FieldNode field : classNode.getFields()) {
+            savedFieldNames.add(field.getName());
+        }
+        Set<MethodNode> savedMethods = new HashSet<>(classNode.getMethods());
         try {
             Verifier verifier = new Verifier() {
                 @Override
@@ -384,25 +389,10 @@ public class JavaStubGenerator {
                 }
             };
             int constructorCount = classNode.getDeclaredConstructors().size();
-            Set<String> savedFieldNames = new HashSet<>();
-            for (FieldNode field : classNode.getFields()) {
-                savedFieldNames.add(field.getName());
-            }
-            Set<MethodNode> savedMethods = new HashSet<>(classNode.getMethods());
             verifier.visitClass(classNode);
-            // undo unwanted side effects of Verifier on the live ClassNode
+            // undo unwanted side effect of Verifier
             if (constructorCount == 0 && classNode.getDeclaredConstructors().size() == 1) {
                 classNode.getDeclaredConstructors().clear();
-            }
-            for (FieldNode field : new ArrayList<>(classNode.getFields())) {
-                if (!savedFieldNames.contains(field.getName())) {
-                    classNode.removeField(field.getName());
-                }
-            }
-            for (MethodNode method : new ArrayList<>(classNode.getMethods())) {
-                if (!savedMethods.contains(method)) {
-                    classNode.removeMethod(method);
-                }
             }
 
             boolean isEnum = classNode.isEnum();
@@ -503,7 +493,6 @@ public class JavaStubGenerator {
 
             printFields(out, classNode, isInterface, isRecordStub);
             printMethods(out, classNode, isEnum, isRecordStub);
-            classNode.setInterfaces(savedInterfaces);
 
             for (Iterator<InnerClassNode> inner = classNode.getInnerClasses(); inner.hasNext(); ) {
                 // GROOVY-4004: clear the methods from the outer class so that they don't get duplicated in inner ones
@@ -514,7 +503,18 @@ public class JavaStubGenerator {
 
             out.println("}");
         } finally {
+            // undo unwanted side effects of Verifier on the live ClassNode
             classNode.setInterfaces(savedInterfaces);
+            for (FieldNode field : new ArrayList<>(classNode.getFields())) {
+                if (!savedFieldNames.contains(field.getName())) {
+                    classNode.removeField(field.getName());
+                }
+            }
+            for (MethodNode method : new ArrayList<>(classNode.getMethods())) {
+                if (!savedMethods.contains(method)) {
+                    classNode.removeMethod(method);
+                }
+            }
             constructors.clear();
             propertyMethods.clear();
         }
