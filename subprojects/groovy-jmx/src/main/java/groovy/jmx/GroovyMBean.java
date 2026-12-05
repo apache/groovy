@@ -20,6 +20,7 @@ package groovy.jmx;
 
 import groovy.lang.GroovyObjectSupport;
 import groovy.lang.GroovyRuntimeException;
+import groovy.lang.MissingMethodException;
 
 import javax.management.Attribute;
 import javax.management.JMException;
@@ -107,8 +108,10 @@ public class GroovyMBean extends GroovyObjectSupport {
         for (MBeanOperationInfo info : operationInfos) {
             String[] signature = createSignature(info);
             String operationKey = createOperationKey(info.getName(), signature.length);
-            operations.computeIfAbsent(operationKey, key -> new ArrayList<>(1))
-                    .add(new MBeanOperationResolver.Operation(info.getName(), signature));
+            List<MBeanOperationResolver.Operation> group = operations.computeIfAbsent(operationKey, key -> new ArrayList<>(1));
+            // an operation listed twice with the same signature is one operation
+            group.removeIf(operation -> operation.matches(info.getName(), signature));
+            group.add(new MBeanOperationResolver.Operation(info.getName(), signature));
         }
     }
 
@@ -194,8 +197,13 @@ public class GroovyMBean extends GroovyObjectSupport {
      *     exact wrapper parameters are preferred over primitive parameters when
      *     both overloads exist.</li>
      * <li>Among candidates with equal distance, a strictly more specific
-     *     signature wins; any remaining tie or unmatched call falls back to the
-     *     last registered operation in {@link MBeanInfo#getOperations()} order.</li>
+     *     signature wins; if none does, the call is ambiguous and a
+     *     {@link GroovyRuntimeException} is thrown.</li>
+     * <li>If no operation is applicable, a {@link MissingMethodException}
+     *     is thrown, unless the parameter types of some operations cannot be loaded
+     *     on the client: the last such operation in
+     *     {@link MBeanInfo#getOperations()} order is then invoked, and the server
+     *     decides whether the arguments match it.</li>
      * </ul>
      * A single matching operation is dispatched directly without client-side
      * type resolution or coercion. To invoke an exact signature explicitly, call
@@ -220,18 +228,12 @@ public class GroovyMBean extends GroovyObjectSupport {
             return super.invokeMethod(method, arguments);
         }
 
+        MBeanOperationResolver.Selection selection = matches.size() == 1
+                ? new MBeanOperationResolver.Selection(matches.get(0), null)
+                : MBeanOperationResolver.select(matches, argArray, name);
         try {
-            String[] signature;
-            Object[] callArgs;
-            if (matches.size() == 1) {
-                signature = matches.get(0).signature;
-                callArgs = MBeanOperationResolver.prepareArguments(argArray, null);
-            } else {
-                MBeanOperationResolver.Selection selection = MBeanOperationResolver.select(matches, argArray);
-                signature = selection.signature;
-                callArgs = selection.arguments;
-            }
-            return server.invoke(name, method, callArgs, signature);
+            Object[] callArgs = MBeanOperationResolver.prepareArguments(argArray, selection.types);
+            return server.invoke(name, method, callArgs, selection.operation.signature);
         }
         catch (MBeanException e) {
             throwExceptionWithTarget("Could not invoke method: " + method + ". Reason: ", e);
