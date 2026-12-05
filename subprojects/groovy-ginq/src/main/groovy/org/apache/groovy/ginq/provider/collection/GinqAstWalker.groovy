@@ -1385,7 +1385,8 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
 
         if (expression instanceof PropertyExpression) {
             if (isExternalVariable(findRootObjectExpression(expression))) {
-                return transformedExpression
+                // the root may be a cast or a call wrapping an alias, e.g. `((Map) r).v` or `r.get('n').v`, so go on correcting the receiver
+                return expression
             }
         } else if (expression instanceof VariableExpression) {
             if (expression.isThisExpression()) return expression

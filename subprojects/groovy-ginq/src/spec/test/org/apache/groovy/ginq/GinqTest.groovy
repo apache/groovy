@@ -7505,6 +7505,32 @@ class GinqTest {
         '''
     }
 
+    // GROOVY-12866
+    @Test
+    void "testGinq - from groupby select - aggregate over a cast or call receiver"() {
+        assertGinqScript '''
+            def rows = [[k: 'a', v: 3, n: [v: 3]], [k: 'a', v: 1, n: [v: 1]], [k: 'b', v: 5, n: [v: 5]]]
+            assert [['a', 4], ['b', 5]] == GQ {
+                from r in rows
+                groupby r.k
+                orderby r.k
+                select r.k, sum(((Map) r).v)
+            }.toList()
+            assert [['a', 4], ['b', 5]] == GQ {
+                from r in rows
+                groupby r.k
+                orderby r.k
+                select r.k, sum(r.get('n').v)
+            }.toList()
+            def entries = [[k: 6].entrySet().first(), [k: 4].entrySet().first()]
+            assert [['k', 10]] == GQ {
+                from e in entries
+                groupby e.key
+                select e.key, sum(((Map.Entry) e).value)
+            }.toList()
+        '''
+    }
+
     private static void assertGinqScript(String script) {
         String deoptimizedScript = script.replaceAll(/\bGQ\s*[{]/, 'GQ(optimize:false) {')
         List<String> scriptList = [deoptimizedScript, script]
