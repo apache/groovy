@@ -138,9 +138,13 @@ protocol errors (`-32602`).
 ## Tools
 
 Every tool is read-only on the user's files (`readOnlyHint`,
-`destructiveHint: false`, `openWorldHint: false`). Positions are
-0-based UTF-16, the same numbers the engine already uses. They are not
-converted to code points.
+`destructiveHint: false`, `openWorldHint: false`). Lines and columns
+are 1-based, matching compiler messages and the line numbers agents
+read elsewhere. Columns count UTF-16 code units, not code points, and a
+returned end column is exclusive. The engine keeps LSP's 0-based
+numbering: `EngineBridge` subtracts one from `line` and `character` on
+the way in, and adds one to every returned span and token on the way
+out. Nothing else converts positions.
 
 | Tool | Required | Engine call |
 |---|---|---|
@@ -187,8 +191,8 @@ List caps, applied after the engine returns, keep one payload bounded:
 diagnostics 200, sites 50, completions 200, tokens 4000, edits 2000.
 `maxResults` defaults to 50 and cannot exceed 200. Symbols asks the
 engine for one extra hit so `truncated` is true only when a hit was
-actually dropped. `line` is `0..1000000` and `character` is
-`0..100000`.
+actually dropped. `line` is `1..1000000` and `character` is
+`1..100000`; the schemas publish the minimum of 1.
 
 A tool JSON text longer than `maxResultChars` is replaced with an
 `isError` payload. The replacement is `result exceeds the size limit`,

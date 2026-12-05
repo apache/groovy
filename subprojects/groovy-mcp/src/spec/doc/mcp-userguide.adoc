@@ -73,7 +73,8 @@ A session that uses `initialize` has to send `notifications/initialized` before 
 [[mcp-tools]]
 == Tools
 
-Positions are 0-based UTF-16 code units.
+Lines and columns are 1-based, the same numbers compiler messages use.
+Columns count UTF-16 code units, and a returned end column is exclusive.
 Pass source in one of three ways:
 
 * `text` — Groovy source kept in a `groovy-buffer` URI. The default URI is `groovy-buffer:snippet`. This is not a file on disk.
