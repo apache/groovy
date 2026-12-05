@@ -5696,7 +5696,7 @@ def cfg = new ConfigSlurper().parse("""
 
     // GROOVY-12788: Awaitable.all() and await(a, b) do not fail fast as documented
     @Timeout(value = 8, unit = TimeUnit.SECONDS)
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12788() {
         def future = CompletableFuture.supplyAsync {
             await Awaitable.all(
