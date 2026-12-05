@@ -51,9 +51,7 @@ final class GroovyMcpSchemaTest {
         assert !accepts(diagnostics, [text: 'class A {}', extra: 1])
 
         def rename = byName.groovy_rename
-        assert rename['required'].contains('newName')
-        assert rename['required'].contains('line')
-        assert rename['required'].contains('character')
+        assert rename['required'] == ['newName']
         assert rename['properties']['line']['minimum'] == 1
         assert rename['properties']['character']['minimum'] == 1
         assert accepts(rename, [text: 'class A {}', line: 1, character: 7, newName: 'B'])
@@ -62,6 +60,58 @@ final class GroovyMcpSchemaTest {
         assert !accepts(rename, [text: 'class A {}', line: 1, character: 7])
         assert !accepts(rename, [line: 1, character: 7, newName: 'B'])
         assert !accepts(rename, [text: 'class A {}', path: 'A.groovy', line: 1, character: 7, newName: 'B'])
+        assert !accepts(rename, [text: 'class A {}', line: 1, newName: 'B'])
+        assert !accepts(rename, [text: 'class A {}', character: 7, newName: 'B'])
+        assert accepts(rename, [symbol: 'A', newName: 'B'])
+        assert !accepts(rename, [symbol: 'A'])
+        assert !accepts(rename, [text: 'class A {}', symbol: 'A', line: 1, character: 7, newName: 'B'])
+
+        // symbol stands in for line and character, and then the source is optional
+        def named = ['groovy_describe', 'groovy_definition', 'groovy_implementations', 'groovy_references',
+                     'groovy_signatures']
+        for (name in named) {
+            def schema = byName[name]
+            assert schema['required'] == null
+            assert schema['oneOf'] == null
+            assert schema['properties']['symbol']['type'] == 'string'
+            assert schema['properties']['symbol']['maxLength'] == 1000
+            assert schema['properties']['symbol']['description'].contains('classpath')
+            assert accepts(schema, [symbol: 'demo.Order#of(String)'])
+            assert accepts(schema, [symbol: 'Order', text: 'class Order {}'])
+            assert accepts(schema, [symbol: 'Order', text: 'class Order {}', uri: 'groovy-buffer:other'])
+            assert accepts(schema, [symbol: 'Order', path: 'Order.groovy'])
+            assert accepts(schema, [symbol: 'Order', uri: 'groovy-buffer:other'])
+            assert accepts(schema, [text: 'class A {}', line: 1, character: 7])
+            assert accepts(schema, [text: 'class A {}', uri: 'groovy-buffer:other', line: 1, character: 7])
+            assert accepts(schema, [path: 'A.groovy', line: 1, character: 7])
+            assert accepts(schema, [uri: 'groovy-buffer:other', line: 1, character: 7])
+            assert !accepts(schema, [:])
+            assert !accepts(schema, [text: 'class A {}'])
+            assert !accepts(schema, [line: 1, character: 7])
+            assert !accepts(schema, [text: 'class A {}', line: 1])
+            assert !accepts(schema, [text: 'class A {}', character: 7])
+            assert !accepts(schema, [symbol: 'Order', line: 1, character: 7])
+            assert !accepts(schema, [symbol: 'Order', text: 'class A {}', line: 1, character: 7])
+            assert !accepts(schema, [symbol: 'Order', line: 1])
+            assert !accepts(schema, [symbol: 'Order', character: 7])
+            assert !accepts(schema, [symbol: 'Order', text: 'class A {}', path: 'A.groovy'])
+            assert !accepts(schema, [symbol: 'Order', path: 'A.groovy', uri: 'file:///A.groovy'])
+            assert !accepts(schema, [symbol: 'Order', extra: 1])
+        }
+        assert accepts(byName.groovy_references, [symbol: 'Order', maxResults: 5])
+        assert tools.find { it.name == 'groovy_describe' }.description.contains('classpath')
+        assert tools.find { it.name == 'groovy_signatures' }.description.contains('classpath')
+
+        // completion takes a position only
+        def complete = byName.groovy_complete
+        assert !complete['properties'].containsKey('symbol')
+        assert complete['required'] == ['line', 'character']
+        assert accepts(complete, [text: 'class A {}', line: 1, character: 7])
+        assert !accepts(complete, [symbol: 'A'])
+        assert !accepts(complete, [text: 'class A {}', symbol: 'A'])
+        assert !accepts(complete, [text: 'class A {}'])
+        assert tools.findAll { it.inputSchema['properties'].containsKey('symbol') }*.name as Set ==
+                (named + 'groovy_rename') as Set
 
         def symbols = byName.groovy_symbols
         assert accepts(symbols, [:])
@@ -136,6 +186,11 @@ final class GroovyMcpSchemaTest {
         name ==~ /[A-Za-z0-9._-]{1,128}/ && !name.startsWith('-') && !name.startsWith('.') && !name.endsWith('-') && !name.endsWith('.')
     }
 
+    /**
+     * Enough of JSON Schema to check which argument names go together:
+     * {@code additionalProperties: false}, {@code required}, {@code not},
+     * {@code allOf}, {@code anyOf} and {@code oneOf}. Value types are not checked.
+     */
     private static boolean accepts(Map schema, Map args) {
         if (schema['additionalProperties'] == false && !args.keySet().every { schema['properties'].containsKey(it) }) {
             return false
@@ -144,32 +199,15 @@ final class GroovyMcpSchemaTest {
         if (!required.every { args.containsKey(it) }) {
             return false
         }
-        def branches = schema['oneOf']
-        if (branches == null) {
-            return true
-        }
-        int matched = 0
-        for (branch in branches) {
-            if (branchMatches(branch, args)) {
-                matched++
-            }
-        }
-        return matched == 1
-    }
-
-    private static boolean branchMatches(Map branch, Map args) {
-        def required = branch['required'] ?: []
-        if (!required.every { args.containsKey(it) }) {
+        if (schema['not'] != null && accepts(schema['not'] as Map, args)) {
             return false
         }
-        return branch['not'] == null || !clause(branch['not'], args)
-    }
-
-    private static boolean clause(Map node, Map args) {
-        if (node['anyOf'] != null) {
-            return node['anyOf'].any { clause(it, args) }
+        if (schema['allOf'] != null && !schema['allOf'].every { accepts(it as Map, args) }) {
+            return false
         }
-        def required = node['required'] ?: []
-        return required.every { args.containsKey(it) }
+        if (schema['anyOf'] != null && !schema['anyOf'].any { accepts(it as Map, args) }) {
+            return false
+        }
+        return schema['oneOf'] == null || schema['oneOf'].count { accepts(it as Map, args) } == 1
     }
 }

@@ -21,6 +21,7 @@ package org.apache.groovy.mcp.internal;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Candidate;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Change;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Declaration;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Hit;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Refs;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Rename;
@@ -36,8 +37,10 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Turns MCP arguments into {@link GroovyLanguageEngine} queries.
@@ -58,6 +61,7 @@ public final class EngineBridge {
     static final int MAX_IDENTIFIER = 200;
     static final int DEFAULT_MAX_RESULTS = 50;
     static final int MAX_RESULTS = 200;
+    static final int CANDIDATE_CAP = 20;
     private static final int MAX_URI_PART = 200;
 
     private final GroovyLanguageEngine engine;
@@ -92,6 +96,9 @@ public final class EngineBridge {
      * @return hover markdown
      */
     public Map<String, Object> describe(final ArgumentMap args) {
+        if (bySymbol(args)) {
+            return ordered("markdown", engine.describeSymbol(args.requiredString("symbol")));
+        }
         URI uri = openForQuery(args, true);
         return ordered("markdown", engine.describe(uri, line(args), character(args)));
     }
@@ -101,8 +108,11 @@ public final class EngineBridge {
      * @return definition sites
      */
     public Map<String, Object> definition(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
-        return sites("definitions", engine.definition(uri, line(args), character(args)));
+        Set<Site> found = new LinkedHashSet<>();
+        for (At at : each(args)) {
+            found.addAll(engine.definition(at.uri(), at.line(), at.character()));
+        }
+        return sites("definitions", List.copyOf(found));
     }
 
     /**
@@ -110,8 +120,11 @@ public final class EngineBridge {
      * @return implementation sites
      */
     public Map<String, Object> implementations(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
-        return sites("implementations", engine.implementations(uri, line(args), character(args)));
+        Set<Site> found = new LinkedHashSet<>();
+        for (At at : each(args)) {
+            found.addAll(engine.implementations(at.uri(), at.line(), at.character()));
+        }
+        return sites("implementations", List.copyOf(found));
     }
 
     /**
@@ -119,9 +132,9 @@ public final class EngineBridge {
      * @return references, already capped by the engine
      */
     public Map<String, Object> references(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
+        At at = one(args);
         int max = args.optionalInt("maxResults", DEFAULT_MAX_RESULTS, 1, MAX_RESULTS);
-        Refs refs = engine.references(uri, line(args), character(args), max);
+        Refs refs = engine.references(at.uri(), at.line(), at.character(), max);
         List<Map<String, Object>> locations = new ArrayList<>();
         for (Site site : refs.locations()) {
             locations.add(site(site));
@@ -172,8 +185,13 @@ public final class EngineBridge {
      * @return signature help
      */
     public Map<String, Object> signatures(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
-        SignatureSet set = engine.signatures(uri, line(args), character(args));
+        SignatureSet set;
+        if (bySymbol(args)) {
+            set = engine.signaturesOf(args.requiredString("symbol"));
+        } else {
+            URI uri = openForQuery(args, true);
+            set = engine.signatures(uri, line(args), character(args));
+        }
         List<Map<String, Object>> signatures = new ArrayList<>();
         for (Signature signature : set.signatures()) {
             signatures.add(signature(signature));
@@ -222,12 +240,12 @@ public final class EngineBridge {
      * @return rename edits, empty when the binding is not proven
      */
     public Map<String, Object> rename(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
+        At at = one(args);
         String name = args.requiredString("newName");
         if (!identifier(name)) {
             throw new ToolFailure("newName must be an identifier");
         }
-        Rename rename = engine.rename(uri, line(args), character(args), name);
+        Rename rename = engine.rename(at.uri(), at.line(), at.character(), name);
         List<Map<String, Object>> changes = new ArrayList<>();
         for (Change change : rename.changes()) {
             changes.add(change(change));
@@ -311,6 +329,83 @@ public final class EngineBridge {
         throw new ToolFailure("text, path, or uri is required");
     }
 
+    /**
+     * Whether the call names a declaration. A source argument given with
+     * {@code symbol} is opened first, and the lookup then spans every open
+     * buffer.
+     */
+    private boolean bySymbol(final ArgumentMap args) {
+        boolean position = args.has("line") || args.has("character");
+        if (!args.has("symbol")) {
+            if (!position) {
+                throw new ToolFailure("symbol, or line and character, is required");
+            }
+            return false;
+        }
+        if (position) {
+            throw new ToolFailure("pass symbol or line and character, not both");
+        }
+        openForQuery(args, false);
+        return true;
+    }
+
+    /** Every position the call addresses: the one given, or each buffer declaration the symbol names. */
+    private List<At> each(final ArgumentMap args) {
+        if (!bySymbol(args)) {
+            return List.of(new At(openForQuery(args, true), line(args), character(args)));
+        }
+        List<At> places = new ArrayList<>();
+        for (Declaration declaration : inBuffers(args)) {
+            places.add(at(declaration));
+        }
+        return places;
+    }
+
+    /** The one position the call addresses. A symbol that names several declarations is refused. */
+    private At one(final ArgumentMap args) {
+        if (!bySymbol(args)) {
+            return new At(openForQuery(args, true), line(args), character(args));
+        }
+        List<Declaration> found = inBuffers(args);
+        if (found.size() == 1) {
+            return at(found.get(0));
+        }
+        // the labels are the declarations' own names, not the argument
+        StringBuilder message = new StringBuilder("symbol names ").append(found.size())
+                .append(" declarations; add parameter types or the package. Candidates: ");
+        int listed = Math.min(found.size(), CANDIDATE_CAP);
+        for (int i = 0; i < listed; i++) {
+            message.append(i == 0 ? "" : "; ").append(found.get(i).label());
+        }
+        if (found.size() > listed) {
+            message.append("; and ").append(found.size() - listed).append(" more");
+        }
+        throw new ToolFailure(message.toString());
+    }
+
+    private List<Declaration> inBuffers(final ArgumentMap args) {
+        List<Declaration> named = new ArrayList<>();
+        boolean classpath = false;
+        for (Declaration declaration : engine.locate(args.requiredString("symbol"))) {
+            if (declaration.site() != null) {
+                named.add(declaration);
+            }
+            classpath |= declaration.classpath();
+        }
+        if (named.isEmpty()) {
+            throw new ToolFailure(classpath
+                    ? "only groovy_describe and groovy_signatures accept classpath symbols"
+                    : "symbol is not named in an open buffer");
+        }
+        return named;
+    }
+
+    // a site is already in the engine's 0-based numbering
+    private static At at(final Declaration declaration) {
+        Site site = declaration.site();
+        return new At(site.uri(), site.startLine(), site.startCharacter());
+    }
+
     private URI bufferUri(final String text) {
         URI uri = parseUri(text);
         if (!"groovy-buffer".equals(uri.getScheme())) {
@@ -385,6 +480,10 @@ public final class EngineBridge {
         map.put("total", total);
         map.put("truncated", total > cap);
         return map;
+    }
+
+    /** A 0-based engine position. */
+    private record At(URI uri, int line, int character) {
     }
 
     private static Map<String, Object> ordered(final String key, final Object value) {

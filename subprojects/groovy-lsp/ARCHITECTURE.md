@@ -190,6 +190,26 @@ call. Wrong edits are worse for an agent than a refused rename.
   Completions, semantic tokens and signature help are URI queries on an
   open buffer. Semantic tokens on that path are absolute spans; the
   protocol delta-encoding stays in `SemanticTokensService.encode`.
+  Three engine queries take a declaration name and no position:
+  `locate`, `describeSymbol` and `signaturesOf`. The name is
+  `[package.]Type[.Nested | $Nested][#member][(ParamType, ...)]`, and
+  `SymbolLookup` parses and matches it. A type is looked up in the
+  snapshot's sources first, then on the classpath as written, then
+  under `ResolveVisitor.DEFAULT_IMPORTS`. `locate` returns the site of
+  each source declaration's name, which the position queries accept.
+  The other two answer from the node, so they also cover the
+  classpath. A classpath type comes from
+  `CompilationSnapshot.classpathType`, which asks the
+  `ClassNodeResolver` of the compile that built the snapshot. That
+  resolver reads the class file, and a class it has to load is loaded
+  without being initialized. A source file found for the name is not
+  compiled. Extension methods come from
+  `ExtensionCatalog.applicable`, which filters the static catalog by
+  receiver type. It does not create a metaclass for the named class,
+  because a metaclass introspects the class and can load its
+  `BeanInfo` companion. Parameter names missing from the class file's
+  `MethodParameters` are read from its `LocalVariableTable`, which
+  loads the class and does not initialize it.
   Groovy Console and groovysh dogfood this server the way a remote editor
   does. Both use `GroovyLanguageClient` in this package. It constructs
   `GroovyLanguageServer`, connects itself as the `LanguageClient`,
