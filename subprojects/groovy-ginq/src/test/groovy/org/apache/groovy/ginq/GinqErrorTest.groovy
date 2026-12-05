@@ -374,6 +374,20 @@ final class GinqErrorTest {
         assert err.message.toString().contains('`this.hello(n)` is not an aggregate function @ line 4, column 27.')
     }
 
+    // GROOVY-12847
+    @Test
+    void "testGinq - from groupby select - 7"() {
+        def err = shouldFail '''\
+            GQ {
+                from r in [[k: 'a', V: 3.0]]
+                groupby r.k
+                select r.k, r.V
+            }.toList()
+        '''
+
+        assert err.message.toString().contains('`r.V` is not in the `groupby` clause @ line 4, column 29.')
+    }
+
     @Test
     void "testGinq - from groupby into where - not yet supported"() {
         def err = shouldFail '''\
