@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796367560501,
+  "lastUpdate": 1796454065775,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -7940,6 +7940,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.hidden",
             "value": 873,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "46dc42883aa14a3d2cddefc2b10f34e9ea2d4db8",
+          "message": "GROOVY-12845: Compiler crash: early yield in a return-position arrow switch with @Ensures or a class @Invariant",
+          "timestamp": "2026-11-29T07:02:10Z",
+          "url": "https://github.com/apache/groovy/commit/46dc42883aa14a3d2cddefc2b10f34e9ea2d4db8"
+        },
+        "date": 1796454065305,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4133,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 443,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 875,
             "unit": "classes"
           },
           {
