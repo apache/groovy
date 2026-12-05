@@ -56,6 +56,23 @@ final class Groovy12852 extends StringSourcesStubTestCase {
                     String childProp
                 }
             ''',
+            'foo/PojoMid.groovy': '''
+                package foo
+
+                import groovy.transform.CompileStatic
+                import groovy.transform.stc.POJO
+
+                @CompileStatic
+                @POJO
+                class PojoMid extends Base {
+                }
+            ''',
+            'foo/Chain.groovy': '''
+                package foo
+
+                class Chain extends PojoMid {
+                }
+            ''',
             'foo/JavaUser.java': '''
                 package foo;
 
@@ -66,6 +83,10 @@ final class Groovy12852 extends StringSourcesStubTestCase {
 
                     public static groovy.lang.MetaClass metaOfPojoChild(GroovyChildOfPojo child) {
                         return child.getMetaClass();
+                    }
+
+                    public static groovy.lang.MetaClass metaOfChain(Chain chain) {
+                        return chain.getMetaClass();
                     }
                 }
             '''
@@ -93,6 +114,12 @@ final class Groovy12852 extends StringSourcesStubTestCase {
         assert pojoChildStub.contains('getMetaClass()')
         assert pojoChildStub.contains('setMetaClass(')
 
+        // Chain inherits GroovyObject from Base through the @POJO @CompileStatic PojoMid
+        String chainStub = stubJavaSourceFor('foo.Chain')
+        assert !chainStub.contains('groovy.lang.GroovyObject')
+        assert !chainStub.contains('getMetaClass()')
+        assert !chainStub.contains('setMetaClass(')
+
         // Compiled bytecode must not have duplicate $staticClassInfo$ or dead metaClass field on Child
         Class<?> baseClass = loader.loadClass('foo.Base')
         Set<String> baseFields = baseClass.declaredFields*.name as Set
@@ -106,9 +133,16 @@ final class Groovy12852 extends StringSourcesStubTestCase {
         assert !childFields.contains('$staticClassInfo$')
         assert !childFields.contains('metaClass')
 
+        Class<?> chainClass = loader.loadClass('foo.Chain')
+        Set<String> chainFields = chainClass.declaredFields*.name as Set
+        assert chainFields.contains('$staticClassInfo')
+        assert !chainFields.contains('$staticClassInfo$')
+        assert !chainFields.contains('metaClass')
+
         Class<?> javaUser = loader.loadClass('foo.JavaUser')
         assert javaUser.metaOf(childClass.getDeclaredConstructor().newInstance()) != null
         Class<?> pojoChildClass = loader.loadClass('foo.GroovyChildOfPojo')
         assert javaUser.metaOfPojoChild(pojoChildClass.getDeclaredConstructor().newInstance()) != null
+        assert javaUser.metaOfChain(chainClass.getDeclaredConstructor().newInstance()) != null
     }
 }

@@ -522,8 +522,7 @@ public class JavaStubGenerator {
 
     private static boolean inheritsGroovyObjectFromSuperClass(final ClassNode node) {
         Set<ClassNode> visited = new HashSet<>();
-        for (ClassNode sc = node.getUnresolvedSuperClass(false); sc != null && !ClassHelper.isObjectType(sc); sc = sc.getUnresolvedSuperClass(false)) {
-            ClassNode target = sc.redirect();
+        for (ClassNode target = node.getSuperClass(); target != null && !ClassHelper.isObjectType(target); target = target.getSuperClass()) {
             if (!visited.add(target)) {
                 break;
             }
