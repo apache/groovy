@@ -59,6 +59,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.callThisX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.declS;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.eqX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.equalsNullX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.findDeclaredMethod;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.getAllProperties;
@@ -75,7 +76,6 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.ifElseS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ifS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.isInstanceOfX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.isTrueX;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.isZeroX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.localVarX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.notIdenticalX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.notX;
@@ -252,7 +252,8 @@ public class EqualsAndHashCodeASTTransformation extends AbstractASTTransformatio
             markAsInternal(hashField);
             final Expression hash = varX(hashField);
             body.addStatement(ifS(
-                    isZeroX(hash),
+                    // a primitive 0, so the int field is compared without boxing
+                    eqX(hash, constX(0, true)),
                     calculateHashStatements(cNode, hash, includeFields, callSuper, excludes, includes, allNames, allProperties, pojo, useGetter)
             ));
             body.addStatement(returnS(hash));
