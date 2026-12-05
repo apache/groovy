@@ -180,4 +180,78 @@ class EqualsAndHashCodeTransformTest extends GroovyShellTestCase {
         '''
     }
 
+    // GROOVY-12863
+    void testPojoHashCodeWithMixedValueTypes() {
+        assertScript '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.EqualsAndHashCode
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO @EqualsAndHashCode
+            class Mixed {
+                String name
+                int count
+                long total
+                Integer boxed
+            }
+            @CompileStatic @POJO @EqualsAndHashCode
+            class Wide {
+                int count
+                long total
+            }
+            @EqualsAndHashCode(pojo = true)
+            class Dynamic {
+                String name
+                int count
+            }
+
+            def m = new Mixed(name: 'xyz', count: 1, total: 2L, boxed: null)
+            assert m.hashCode() == Objects.hash('xyz', 1, 2L, null)
+            assert new Mixed().hashCode() == Objects.hash(null, 0, 0L, null)
+            assert new Wide(count: 1, total: 2L).hashCode() == Objects.hash(1, 2L)
+            assert new Dynamic(name: 'xyz', count: 1).hashCode() == Objects.hash('xyz', 1)
+        '''
+    }
+
+    // GROOVY-12863
+    void testPojoHashCodeWithoutProperties() {
+        assertScript '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.EqualsAndHashCode
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO @EqualsAndHashCode
+            class Empty { }
+
+            assert new Empty().hashCode() == Objects.hash()
+        '''
+    }
+
+    // GROOVY-12863
+    void testPojoHashCodeWithCallSuper() {
+        assertScript '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.EqualsAndHashCode
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO @EqualsAndHashCode
+            class Base {
+                String base
+            }
+            @CompileStatic @POJO @EqualsAndHashCode(callSuper = true)
+            class Derived extends Base {
+                String own
+            }
+            @EqualsAndHashCode(pojo = true, callSuper = true)
+            class DynamicDerived extends Base {
+                String own
+            }
+
+            def d = new Derived(base: 'b', own: 'o')
+            assert d.hashCode() == Objects.hash('o', new Base(base: 'b').hashCode())
+            def dd = new DynamicDerived(base: 'b', own: 'o')
+            assert dd.hashCode() == Objects.hash('o', new Base(base: 'b').hashCode())
+        '''
+    }
+
 }
