@@ -40,6 +40,7 @@ public final class LanguageFeatures {
     private final SelectionRangeService selectionRanges = new SelectionRangeService();
     private final DocumentLinkService documentLinks = new DocumentLinkService();
     private final CodeActionService codeActions = new CodeActionService();
+    private final SymbolLookup symbolLookup = new SymbolLookup();
 
     /**
      * Feature for {@code textDocument/completion} and
@@ -201,5 +202,15 @@ public final class LanguageFeatures {
      */
     public CodeActionService codeActions() {
         return codeActions;
+    }
+
+    /**
+     * Finds declarations by name. This has no LSP request. The engine
+     * facade uses it.
+     *
+     * @return the symbol lookup
+     */
+    public SymbolLookup symbolLookup() {
+        return symbolLookup;
     }
 }

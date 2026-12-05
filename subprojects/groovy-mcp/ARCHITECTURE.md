@@ -138,24 +138,28 @@ protocol errors (`-32602`).
 ## Tools
 
 Every tool is read-only on the user's files (`readOnlyHint`,
-`destructiveHint: false`, `openWorldHint: false`). Positions are
-0-based UTF-16, the same numbers the engine already uses. They are not
-converted to code points.
+`destructiveHint: false`, `openWorldHint: false`). Lines and columns
+are 1-based, matching compiler messages and the line numbers agents
+read elsewhere. Columns count UTF-16 code units, not code points, and a
+returned end column is exclusive. The engine keeps LSP's 0-based
+numbering: `EngineBridge` subtracts one from `line` and `character` on
+the way in, and adds one to every returned span and token on the way
+out. Nothing else converts positions.
 
 | Tool | Required | Engine call |
 |---|---|---|
 | `groovy_diagnostics` | `text`, `path`, or `uri` | `diagnostics` |
-| `groovy_describe` | source, `line`, `character` | `describe` |
-| `groovy_definition` | source, `line`, `character` | `definition` |
-| `groovy_implementations` | source, `line`, `character` | `implementations` |
-| `groovy_references` | source, `line`, `character` | `references` |
+| `groovy_describe` | source, `line`, `character`; or `symbol` | `describe`, or `describeSymbol` |
+| `groovy_definition` | source, `line`, `character`; or `symbol` | `definition`, after `locate` for a symbol |
+| `groovy_implementations` | source, `line`, `character`; or `symbol` | `implementations`, after `locate` for a symbol |
+| `groovy_references` | source, `line`, `character`; or `symbol` | `references`, after `locate` for a symbol |
 | `groovy_symbols` | none; `query` and `maxResults` optional | `symbols` |
 | `groovy_complete` | source, `line`, `character` | `complete` |
-| `groovy_signatures` | source, `line`, `character` | `signatures` |
+| `groovy_signatures` | source, `line`, `character`; or `symbol` | `signatures`, or `signaturesOf` |
 | `groovy_tokens` | source | `tokens` |
 | `groovy_format` | source; `tabSize` 1..16, `insertSpaces` | `format` |
 | `groovy_organize_imports` | source | `organizeImports` |
-| `groovy_rename` | source, `line`, `character`, `newName` | `rename` |
+| `groovy_rename` | `newName`, and source, `line`, `character`; or `symbol` | `rename`, after `locate` for a symbol |
 | `groovy_close` | `uri` | `closeBuffer` when open |
 
 `groovy_symbols` may omit the source. It then searches buffers that are
@@ -178,6 +182,53 @@ URI that spells a symlink still finds the open file.
 `Path.startsWith` is component-wise, so a sibling directory with the
 root's name as a prefix does not match.
 
+### Symbols
+
+`symbol` names a declaration, in place of `line` and `character`:
+`[package.]Type[.Nested | $Nested][#member][(ParamType, ...)]`. The
+six tools marked above take it. `groovy_complete` does not, because
+completion at the name of a declaration has no meaning. The engine
+parses and matches the name (`SymbolLookup` in `groovy-lsp`). This
+module does not read the AST.
+
+A call passes `symbol` or a position. Both together are rejected, and
+so is a call with neither. With `symbol` the source arguments are
+optional. One that is given is opened or updated first, exactly as
+for a position, and the lookup still spans every open buffer and then
+the classpath. The input schema says this with `allOf` over two
+`oneOf`s: the first chooses between `symbol` without `line` and
+`character`, and `line` and `character` without `symbol` but with a
+source; the second is the source choice, which may match no source
+key. `groovy_rename` keeps `newName` in `required`.
+
+`groovy_describe` and `groovy_signatures` answer from the declaration
+itself (`describeSymbol`, `signaturesOf`), for a buffer declaration
+and for a classpath one. The other four call `locate`, take the site
+of each buffer declaration's name, and call the position method
+there. `EngineBridge` passes that site through unchanged, because it
+is already in the engine's 0-based numbering.
+
+| Symbol matches | `describe`, `definition`, `implementations`, `signatures` | `references`, `rename` |
+|---|---|---|
+| nothing | `symbol not found` | `symbol not found` |
+| one buffer declaration | answer | answer |
+| several buffer declarations | merged answer | error with up to 20 candidates |
+| classpath only | `describe` and `signatures` answer; the other two reject it | rejected |
+
+The rejection is `only groovy_describe and groovy_signatures accept
+classpath symbols`. A candidate is the declaration's own qualified
+name and parameter types, built by the engine from the AST, and it is
+itself a valid symbol. `symbol not found` and `malformed symbol` come
+from the engine and do not repeat the argument. The class of a script
+is in a buffer but its source does not name it, so the four position
+tools answer `symbol is not named in an open buffer` for it.
+
+A classpath symbol resolves against the loader and classpath the
+engine already compiles with. Nothing in a tool call adds to them.
+The compiler's own resolver reads the class file, so the class is not
+initialized. See the in-process engine entry of the
+[`groovy-lsp` architecture](../groovy-lsp/ARCHITECTURE.md).
+
 `newName` must be a Java identifier of at most 200 code points. An
 empty rename result means the compiler did not prove the binding. That
 is a successful tool result, not an error. `groovy_close` drops a
@@ -187,8 +238,10 @@ List caps, applied after the engine returns, keep one payload bounded:
 diagnostics 200, sites 50, completions 200, tokens 4000, edits 2000.
 `maxResults` defaults to 50 and cannot exceed 200. Symbols asks the
 engine for one extra hit so `truncated` is true only when a hit was
-actually dropped. `line` is `0..1000000` and `character` is
-`0..100000`.
+actually dropped. `line` is `1..1000000` and `character` is
+`1..100000`; the schemas publish the minimum of 1. `symbol` is at
+most 1000 UTF-16 units, published as `maxLength`. A longer one is
+`malformed symbol`. An ambiguity error lists at most 20 candidates.
 
 A tool JSON text longer than `maxResultChars` is replaced with an
 `isError` payload. The replacement is `result exceeds the size limit`,
