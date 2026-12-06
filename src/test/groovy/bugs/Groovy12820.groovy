@@ -18,12 +18,26 @@
  */
 package bugs
 
+import org.codehaus.groovy.ast.ClassHelper
+import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.ConstructorNode
+import org.codehaus.groovy.ast.MethodNode
+import org.codehaus.groovy.ast.Parameter
+import org.codehaus.groovy.control.SourceUnit
+import org.codehaus.groovy.syntax.Token
+import org.codehaus.groovy.syntax.Types
+import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 
 import static groovy.test.GroovyAssert.assertScript
 import static groovy.test.GroovyAssert.shouldFail
+import static org.codehaus.groovy.ast.tools.GeneralUtils.binX
+import static org.codehaus.groovy.ast.tools.GeneralUtils.constX
+import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX
+import static org.codehaus.groovy.ast.tools.GeneralUtils.varX
+import static org.objectweb.asm.Opcodes.ACC_PUBLIC
 
 /**
  * An operator's receiver is its operand, never an implicit this, so static type checking does not
@@ -47,6 +61,7 @@ final class Groovy12820 {
             String next() { 'x' + id }
             boolean isCase(Object o) { true }
             int compareTo(String s) { 0 }
+            Iterator<String> iterator() { ['i' + id].iterator() }
             class In {
                 MEMBER
             }
@@ -58,27 +73,28 @@ final class Groovy12820 {
     @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
     void testOperatorOnInstanceOfInnerClass(String mode) {
         [
-            'def m(In other) { other[2] }'              : 'Box$In#getAt(int)',
-            'def m(In other) { other?[2] }'             : 'Box$In#getAt(int)',
-            'def m() { this[2] }'                       : 'Box$In#getAt(int)',
-            'def m(In other) { other[2] += "w" }'       : 'Box$In#getAt(int)',
-            'def m(In other) { other[2]++ }'            : 'Box$In#getAt(int)',
-            'def m(In other) { other[2] ?= "e" }'       : 'Box$In#getAt(int)',
-            'def m(In other) { other[2] = "v" }'        : 'Box$In#getAt(int)',
-            'String getAt(int i) { "in" }; def m(In other) { other[2] = "v" }': 'Box$In#putAt(int, java.lang.String)',
-            'class Deep { def m(Deep other) { other[2] } }'                  : 'Box$In$Deep#getAt(int)',
-            'def m() { def c = { -> new Object() { def n() { this[2] } } } }': 'Box$In$1#getAt(int)',
-            'def m(In other) { other + "s" }'           : 'Box$In#plus(java.lang.String)',
-            'def m(In other) { other += "s" }'          : 'Box$In#plus(java.lang.String)',
-            'def m(In other) { other << "s" }'          : 'Box$In#leftShift(java.lang.String)',
-            'def m(In other) { other <=> "s" }'         : 'Box$In#compareTo(java.lang.String)',
-            'def m(In other) { -other }'                : 'Box$In#negative()',
-            'def m(In other) { ~other }'                : 'Box$In#bitwiseNegate()',
-            'def m(In other) { def x = other; x++ }'    : 'Box$In#next()',
-            'def m(In other) { def x = other; ++x }'    : 'Box$In#next()',
-        ].each { member, method ->
+            'def m(In other) { other[2] }'              : 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { other?[2] }'             : 'Cannot find matching method Box$In#getAt(int)',
+            'def m() { this[2] }'                       : 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { other[2] += "w" }'       : 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { other[2]++ }'            : 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { other[2] ?= "e" }'       : 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { other[2] = "v" }'        : 'Cannot find matching method Box$In#getAt(int)',
+            'String getAt(int i) { "in" }; def m(In other) { other[2] = "v" }': 'Cannot find matching method Box$In#putAt(int, java.lang.String)',
+            'class Deep { def m(Deep other) { other[2] } }'                  : 'Cannot find matching method Box$In$Deep#getAt(int)',
+            'def m() { def c = { -> new Object() { def n() { this[2] } } } }': 'Cannot find matching method Box$In$1#getAt(int)',
+            'def m(In other) { other + "s" }'           : 'Cannot find matching method Box$In#plus(java.lang.String)',
+            'def m(In other) { other += "s" }'          : 'Cannot find matching method Box$In#plus(java.lang.String)',
+            'def m(In other) { other << "s" }'          : 'Cannot find matching method Box$In#leftShift(java.lang.String)',
+            'def m(In other) { other <=> "s" }'         : 'Cannot find matching method Box$In#compareTo(java.lang.String)',
+            'def m(In other) { -other }'                : 'Cannot find matching method Box$In#negative()',
+            'def m(In other) { ~other }'                : 'Cannot find matching method Box$In#bitwiseNegate()',
+            'def m(In other) { def x = other; x++ }'    : 'Cannot find matching method Box$In#next()',
+            'def m(In other) { def x = other; ++x }'    : 'Cannot find matching method Box$In#next()',
+            'def m(In other) { other*.toUpperCase() }'  : 'Spread-dot operator can only be used on iterable types',
+        ].each { member, message ->
             def err = shouldFail BOX.replace('MODE', mode).replace('MEMBER', member) + "new Box('A')"
-            assert err.message.contains("Cannot find matching method $method")
+            assert err.message.contains(message)
         }
 
         def err = shouldFail """
@@ -110,17 +126,53 @@ final class Groovy12820 {
 
     @ParameterizedTest
     @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
-    void testOuterMethodThroughImplicitThisOrOuterReceiver(String mode) {
+    void testOuterMethodOnlyThroughImplicitThisOrOuterReceiver(String mode) {
         assertScript BOX.replace('MODE', mode).replace('MEMBER', '''
             def implicitThis() { getAt(2) }
             def outerThis() { Box.this[2] }
             def contains(In other) { 's' in other }
+            def matches(In other) { switch ('s') { case other: return true; default: return false } }
+            def matchesExpr(In other) { switch ('s') { case other -> true; default -> false } }
         ''') + '''
             def a = new Box('A'), b = new Box('B')
             assert a.inner().implicitThis() == 'gA2'
             assert a.inner().outerThis() == 'gA2'
-            assert !a.inner().contains(b.inner()) // Object#isCase, not Box#isCase
+            // Object#isCase, not Box#isCase
+            assert !a.inner().contains(b.inner())
+            assert !a.inner().matches(b.inner())
+            assert !a.inner().matchesExpr(b.inner())
         '''
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testOperatorUsesMethodsOfItsOperand(String mode) {
+        assertScript BOX.replace('MODE', mode).replace('MEMBER', '''
+            Integer getAt(Object o) { 42 }
+            def read(In other) { other[2].intValue() }
+            def destructure(In other) { def (x, y) = other; x.intValue() + y.intValue() }
+        ''') + '''
+            def a = new Box('A'), b = new Box('B')
+            assert a.inner().read(b.inner()) == 42
+            assert a.inner().destructure(b.inner()) == 84
+        '''
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testMapValueConversionWithPutAtOfOuterClass(String mode) {
+        assertScript '''
+            MODE
+            class Box {
+                void putAt(Integer key, GString value) { throw new IllegalStateException() }
+                class In extends LinkedHashMap<Integer, String> {
+                    def m(In other) { def value = "${'v'}"; other[1] = value; other[1] }
+                }
+                In inner() { new In() }
+            }
+            def value = new Box().inner().m(new Box().inner())
+            assert value instanceof String && value == 'v'
+        '''.replace('MODE', mode)
     }
 
     @Test
@@ -137,5 +189,34 @@ final class Groovy12820 {
             assert b.id == 'put(gB2w)'
             assert a.id == 'A'
         '''
+    }
+
+    @Test
+    void testOperatorAndConstructorLookupThroughFindMethod() {
+        def type = new ClassNode('Probe', ACC_PUBLIC, ClassHelper.OBJECT_TYPE)
+        def plus = new MethodNode('plus', ACC_PUBLIC, ClassHelper.STRING_TYPE,
+                [new Parameter(ClassHelper.STRING_TYPE, 's')] as Parameter[], ClassNode.EMPTY_ARRAY, null)
+        plus.declaringClass = type
+        def init = new ConstructorNode(ACC_PUBLIC, null)
+        init.declaringClass = type
+        def visitor = new Lookup(SourceUnit.create('Probe.groovy', ''), type, [plus: plus, '<init>': init])
+
+        def sum = binX(varX('probe', type), Token.newSymbol(Types.PLUS, -1, -1), constX('s'))
+        assert visitor.findMethodOrFail(sum, type, 'plus', ClassHelper.STRING_TYPE).is(plus)
+        assert visitor.findMethodOrFail(ctorX(type), type, '<init>').is(init)
+    }
+
+    private static class Lookup extends StaticTypeCheckingVisitor {
+        private final Map<String, MethodNode> methods
+
+        Lookup(SourceUnit source, ClassNode type, Map<String, MethodNode> methods) {
+            super(source, type)
+            this.methods = methods
+        }
+
+        @Override
+        protected List<MethodNode> findMethod(ClassNode receiver, String name, ClassNode... args) {
+            methods.containsKey(name) ? [methods[name]] : super.findMethod(receiver, name, args)
+        }
     }
 }
