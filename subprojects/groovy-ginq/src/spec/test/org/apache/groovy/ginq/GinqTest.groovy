@@ -7387,6 +7387,124 @@ class GinqTest {
         '''
     }
 
+    // GROOVY-12847
+    @Test
+    void "testGinq - aggregate function - capitalized property - 1"() {
+        assertGinqScript '''
+            def rows = [[k: 'a', V: 3.0, Sub: [v: 3.0]], [k: 'a', V: 1.0, Sub: [v: 1.0]], [k: 'b', V: 5.0, Sub: [v: 5.0]]]
+            assert [['a', 2, 4.0, 2.0, 1.0, 3.0], ['b', 1, 5.0, 5.0, 5.0, 5.0]] == GQ {
+                from r in rows
+                groupby r.k
+                orderby r.k
+                select r.k, count(r.V), sum(r.V), avg(r.V), min(r.V), max(r.V)
+            }.toList()
+        '''
+    }
+
+    // GROOVY-12847
+    @Test
+    void "testGinq - aggregate function - capitalized property - 2"() {
+        assertGinqScript '''
+            def rows = [[k: 'a', V: 3.0, Sub: [v: 3.0]], [k: 'a', V: 1.0, Sub: [v: 1.0]], [k: 'b', V: 5.0, Sub: [v: 5.0]]]
+            assert [9.0] == GQ { from r in rows select sum(r.V) }.toList()
+            assert [12.0] == GQ { from r in rows select sum(r.V + 1) }.toList()
+            assert [9.0] == GQ { from r in rows select sum(r.Sub.v) }.toList()
+            assert [9.0] == GQ { from r in rows select sum(r.V.abs()) }.toList()
+            String name = 'V'
+            assert [9.0] == GQ { from r in rows select sum(r."$name") }.toList()
+            assert [1] == GQ { from r in [[V: null], [V: 5]] select count(r.V) }.toList()
+        '''
+    }
+
+    // GROOVY-12847
+    @Test
+    void "testGinq - aggregate function - capitalized property - 3"() {
+        assertGinqScript '''
+            def rows = [[k: 'a', V: 3.0, Sub: [v: 3.0]], [k: 'a', V: 1.0, Sub: [v: 1.0]], [k: 'b', V: 5.0, Sub: [v: 5.0]]]
+            assert [['a', 4.0]] == GQ {
+                from r in rows
+                groupby r.k
+                having sum(r.V) < 5
+                select r.k, sum(r.V)
+            }.toList()
+            assert ['a', 'b'] == GQ {
+                from r in rows
+                groupby r.k
+                orderby sum(r.V)
+                select r.k
+            }.toList()
+        '''
+    }
+
+    // GROOVY-12847
+    @Test
+    void "testGinq - aggregate function - capitalized property - 4"() {
+        assertGinqScript '''
+            def rows = [[k: 'a', V: 3.0, Sub: [v: 3.0]], [k: 'a', V: 1.0, Sub: [v: 1.0]], [k: 'b', V: 5.0, Sub: [v: 5.0]]]
+            assert [['a', 8.0], ['b', 5.0]] == GQ {
+                from r in rows
+                innerjoin s in rows on r.k == s.k
+                groupby r.k
+                orderby r.k
+                select r.k, sum(s.V)
+            }.toList()
+        '''
+    }
+
+    // GROOVY-12847
+    @Test
+    void "testGinq - aggregate function - capitalized property - 5"() {
+        assertGinqScript '''
+            // class references and constants should be left alone
+            assert [60] == GQ { from n in [1, 2, 3] select sum(n * java.math.BigDecimal.TEN) }.toList()
+            assert [60] == GQ { from n in [1, 2, 3] select sum(n * BigDecimal.TEN) }.toList()
+            assert [['k', 6]] == GQ { from e in [k: 6].entrySet() groupby e.key select e.key, sum(((java.util.Map.Entry) e).value) }.toList()
+            // a group named like a type
+            def rows = [[BigDecimal: 'x', v: 1], [BigDecimal: 'x', v: 2]]
+            assert [['x', 30]] == GQ { from r in rows groupby r.BigDecimal select r.BigDecimal, sum(r.v * BigDecimal.TEN) }.toList()
+        '''
+    }
+
+    // GROOVY-12847
+    @Test
+    void "testGinq - aggregate function - capitalized alias"() {
+        assertGinqScript '''
+            def rows = [[k: 'a', v: 3.0, Sub: [v: 3.0]], [k: 'a', v: 1.0, Sub: [v: 1.0]], [k: 'b', v: 5.0, Sub: [v: 5.0]]]
+            assert [['a', 4.0], ['b', 5.0]] == GQ { from R in rows groupby R.k orderby R.k select R.k, sum(R.v) }.toList()
+        '''
+    }
+
+    // GROOVY-12847
+    @Test
+    void "testGinq - groupby - capitalized property as key"() {
+        assertGinqScript '''
+            def rows = [[K: 'a', v: 3], [K: 'a', v: 1], [K: 'b', v: 5]]
+            assert [['a', 4], ['b', 5]] == GQ { from r in rows groupby r.K orderby r.K select r.K, sum(r.v) }.toList()
+            assert [['a', 4], ['b', 5]] == GQ { from r in rows groupby r.K as key orderby key select key, sum(r.v) }.toList()
+        '''
+    }
+
+    // GROOVY-12867
+    @Test
+    void "testGinq - groupby - property of the grouped expression"() {
+        assertGinqScript '''
+            def rows = [[k: [u: 1, w: [x: 'p']], v: 3], [k: [u: 1, w: [x: 'p']], v: 1], [k: [u: 2, w: [x: 'q']], v: 5]]
+            assert [[1, 4], [2, 5]] == GQ { from r in rows groupby r.k orderby r.k.u select r.k.u, sum(r.v) }.toList()
+            assert [['p', 4], ['q', 5]] == GQ { from r in rows groupby r.k orderby r.k.u select r.k.w.x, sum(r.v) }.toList()
+            assert [[2, 5]] == GQ { from r in rows groupby r.k having r.k.u > 1 select r.k.u, sum(r.v) }.toList()
+            // the grouped expression and its properties are still available when it has an alias
+            assert [[1, 4], [2, 5]] == GQ { from r in rows groupby r.k as key orderby key.u select r.k.u, sum(r.v) }.toList()
+            // one of several grouped expressions
+            assert [['a', 1, 4], ['b', 2, 5]] == GQ {
+                from r in rows
+                innerjoin s in [[u: 1, name: 'a'], [u: 2, name: 'b']] on s.u == r.k.u
+                groupby s.name, r.k
+                orderby s.name
+                select s.name, r.k.u, sum(r.v)
+            }.toList()
+        '''
+    }
+
     private static void assertGinqScript(String script) {
         String deoptimizedScript = script.replaceAll(/\bGQ\s*[{]/, 'GQ(optimize:false) {')
         List<String> scriptList = [deoptimizedScript, script]

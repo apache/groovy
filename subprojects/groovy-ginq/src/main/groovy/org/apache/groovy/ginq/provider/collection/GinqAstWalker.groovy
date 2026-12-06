@@ -1137,8 +1137,7 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
                             return expr
                         }
                         if (isExpression(expr, VariableExpression, PropertyExpression)) {
-                            def text = expr instanceof PropertyExpression ? expr.propertyAsString : expr.text
-                            if (Character.isUpperCase(text.charAt(0))) {
+                            if (isUnderGroupExpression(expr instanceof CastExpression ? expr.expression : expr)) {
                                 return expr
                             }
                             def rootObjectExpression = findRootObjectExpression(expr).text
@@ -1171,6 +1170,22 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
                 })
             }
         }
+    }
+
+    /**
+     * Checks whether a property chain is a grouped expression, or a property of one, e.g. {@code r.k} or {@code r.k.u}
+     * after {@code groupby r.k}; it has one value per group whether or not the grouped expression has an alias.
+     */
+    private boolean isUnderGroupExpression(Expression expr) {
+        List<String> groupExpressionTextList =
+                ((ArgumentListExpression) currentGinqExpression.groupExpression.classifierExpr).expressions
+                        .collect { transformCol(it).v1.text }
+        for (Expression e = expr; e instanceof PropertyExpression; e = ((PropertyExpression) e).objectExpression) {
+            if (e.text in groupExpressionTextList) {
+                return true
+            }
+        }
+        false
     }
 
     private static Tuple2<Expression, Expression> transformCol(Expression e) {
@@ -1369,17 +1384,17 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
         Expression transformedExpression = null
 
         if (expression instanceof PropertyExpression) {
-            if (Character.isUpperCase(expression.propertyAsString.charAt(0))) {
-                return transformedExpression
-            }
-
             if (isExternalVariable(findRootObjectExpression(expression))) {
                 return transformedExpression
             }
         } else if (expression instanceof VariableExpression) {
             if (expression.isThisExpression()) return expression
             if (expression.text in [__SOURCE_RECORD, __GROUP]) return expression
-            if (expression.text && Character.isUpperCase(expression.text.charAt(0))) return expression // type should not be transformed
+            if (expression.text && Character.isUpperCase(expression.text.charAt(0))) {
+                // a type should not be transformed: inside an aggregate function only a data source alias is, so a
+                // group named like a type, e.g. `groupby r.BigDecimal`, leaves `BigDecimal.TEN` referring to the type
+                if (isExternalVariable(expression) || (visitingAggregateFunctionStack && expression.text !in aliasNameList)) return expression
+            }
             if (expression.text.startsWith(__META_DATA_MAP_NAME_PREFIX)) return expression
 
             if (groupByVisited) { //  groupby
