@@ -329,6 +329,23 @@ final class ClosurePackCapabilityTest {
 
     // GROOVY-12840
     @Test
+    void dynamicPackedClosuresKeepsACallWithARuntimeNameClassed() {
+        // "$name"() may name a method of the closure itself, which a hoisted body cannot reach
+        ['owner', 'name'].each { String param ->
+            String src = """class A {
+                    ANNOTATION def m(String $param) { def c = { -> "\$$param"() instanceof Closure }; [c.getClass().simpleName, c()] }
+                }"""
+            assertEquals(['_m_closure1', true], eval(src.replace('ANNOTATION', ''), 'new A().m("memoize")', false), param)
+            assertEquals(['_m_closure1', true], eval(src.replace('ANNOTATION', '@groovy.transform.PackedClosures'), 'new A().m("memoize")', false), param)
+            def e = assertThrows(MultipleCompilationErrorsException) {
+                classNames(src.replace('ANNOTATION', '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'), false)
+            }
+            assertTrue(e.message.contains('name is computed at run time'), e.message)
+        }
+    }
+
+    // GROOVY-12840
+    @Test
     void fieldNamedLikeAClosurePropertyStillDeclinesPacking() {
         // a field or property of the enclosing class does not hide the property: the bare name in a closure
         // class is read from the closure, so with the annotation the closure keeps its class and
