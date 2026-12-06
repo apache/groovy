@@ -416,51 +416,96 @@ final class Groovy12535 {
         '''
     }
 
-    // a map literal gives the variable an inferred value type; only a declared one converts
+    // GROOVY-12837: a map literal gives a variable declared raw, def or var the value type of its values;
+    // reads of an entry have that type, so a write that would turn the value into another kind is rejected
     @Test
-    void rawMapStartedFromALiteralKeepsTheValue() {
+    void mapWithAnInferredValueTypeRejectsAValueOfAnotherKind() {
+        for (write in ["Map m = [a: 'x']; m.flag = ok",
+                       "def m = [a: 'x']; m.flag = ok",
+                       "var m = [a: 'x']; m.flag = ok",
+                       "Map m = [a: 'x']; m['flag'] = ok",
+                       "Map m = [a: 'x']; m.flag ?= ok",
+                       "def m = [a: 'x']; m.count = 3",
+                       "def m = [a: 'x']; m.with { flag = ok }",
+                       "def m = [a: 'x']; [1].each { m.flag = ok }",
+                       "Map m = [:]; m = [a: 'x']; m.flag = ok",
+                       "def m = [a: true]; m.answer = 'yes'"]) {
+            def err = shouldFail """
+                @groovy.transform.CompileStatic
+                def go(boolean ok) {
+                    $write
+                }
+            """
+            assert err.message.contains('the value type inferred for the map from its values') : write
+        }
+    }
+
+    @Test
+    void mapWithAnInferredValueTypeConvertsAValueOfTheSameKind() {
         assertScript '''
             @groovy.transform.CompileStatic
-            def go(boolean ok) {
+            def go() {
                 def n = 'ab'
                 Map m = [a: 'x']
-                m.flag = ok
                 m.k = "$n"
-                [m.get('flag'), m.get('k')]
+                m['j'] = "$n"
+                def counts = [a: 1L]
+                counts.b = 2
+                [m.get('k'), m.get('j'), counts.get('b')]
             }
-            def (flag, k) = go(false)
-            assert flag == false && flag instanceof Boolean
-            assert k instanceof GString
+            def (k, j, b) = go()
+            assert k instanceof String && k == 'ab'
+            assert j instanceof String && j == 'ab'
+            assert b instanceof Long && b == 2L
         '''
     }
 
     @Test
-    void defMapStartedFromALiteralKeepsTheValue() {
-        assertScript '''
-            @groovy.transform.CompileStatic
-            def go(boolean ok) {
-                def m = [a: 'x']
-                m.flag = ok
-                m.count = 3
-                [m.get('flag'), m.get('count')]
-            }
-            def (flag, count) = go(false)
-            assert flag == false && flag instanceof Boolean
-            assert count == 3 && count instanceof Integer
+    void preemptionVetoKeepsAValueOfAnotherKindAsBefore() {
+        def config = new CompilerConfiguration()
+        config.classTagPreemptionDisabled = true
+        config.addCompilationCustomizers(new ASTTransformationCustomizer(CompileStatic))
+        def value = new GroovyShell(config).evaluate '''
+            Map m = [a: 'x']
+            m.flag = false
+            m.get('flag')
         '''
+        assert value == false && value instanceof Boolean
+    }
+
+    // the write is checked against the value type the reads of the map have
+    @Test
+    void mapWithAnInferredValueTypeRejectsAnIncompatibleValue() {
+        def err = shouldFail '''
+            class Test {}
+            @groovy.transform.CompileStatic
+            def go() {
+                Map hints = [x: new Test()]
+                Test initial = hints.x
+                hints.single = true
+            }
+        '''
+        assert err.message.contains('Cannot assign value of type boolean to variable of type Test')
     }
 
     @Test
-    void rawMapReassignedToATypedMapKeepsTheValue() {
+    void mapWithoutAValueTypeKeepsTheValue() {
         assertScript '''
             @groovy.transform.CompileStatic
-            def go(Map<String, String> typed) {
-                Map m = [:]
-                m = typed
-                m.flag = true
-                m.get('flag')
+            class C {
+                Map hints = [a: 'x']
+                def go(boolean ok) {
+                    Map<String, Object> m = [a: 'x']
+                    m.flag = ok
+                    Map e = [:]
+                    e.flag = ok
+                    hints.flag = ok
+                    [m.flag, e.get('flag'), hints.get('flag')]
+                }
             }
-            assert go([a: 'x']) == true
+            def values = new C().go(false)
+            assert values == [false, false, false]
+            assert values.every { it instanceof Boolean }
         '''
     }
 
@@ -472,22 +517,26 @@ final class Groovy12535 {
                 Map<String, String> m = [a: 'x']
                 m.flag = ok
                 m['other'] = ok
-                [m.get('flag'), m.get('other')]
+                m.with { third = ok }
+                m.with { it.fourth = ok }
+                [m.get('flag'), m.get('other'), m.get('third'), m.get('fourth')]
             }
-            assert go(false) == ['false', 'false']
+            assert go(false) == ['false', 'false', 'false', 'false']
         '''
     }
 
     @Test
-    void subscriptWriteToARawMapStartedFromALiteralIsRejectedAsBefore() {
-        def err = shouldFail '''
+    void closureParameterTypedFromADeclaredMapStillConverts() {
+        assertScript '''
             @groovy.transform.CompileStatic
             def go(boolean ok) {
-                Map m = [a: 'x']
-                m['flag'] = ok
+                List<Map<String, String>> maps = [[a: 'x']]
+                maps.each { it.flag = ok }
+                maps.each { m -> m.other = ok }
+                [maps[0].get('flag'), maps[0].get('other')]
             }
+            assert go(false) == ['false', 'false']
         '''
-        assert err.message.contains('putAt')
     }
 
     @Test

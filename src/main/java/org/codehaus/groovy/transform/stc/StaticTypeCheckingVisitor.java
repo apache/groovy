@@ -1385,7 +1385,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                         addNoMatchingMethodError(lType, "putAt", arguments, enclosingBinaryExpression);
                     } else if (methods.size() == 1
                             // GROOVY-12535: the assignment converts a value that only the tagged putAt accepts
-                            && mapValueTypeToConvertTo(writtenMapType(leftExpression), arguments[0], arguments[1]) == null) {
+                            && mapValueTypeToConvertTo(lType, arguments[0], arguments[1]) == null) {
                         typeCheckMethodsWithGenericsOrFail(lType, arguments, methods.get(0), enclosingExpressionRHS);
                     }
                 }
@@ -1419,7 +1419,14 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 // Map.put(Object, Object). A value accepted for the map's value type but not of that type,
                 // such as a GString for String, is converted to it, as putAt(Map, Object, Object, Class) does.
                 ClassNode mapValueType = mapValueTypeToConvertTo(leftExpression, rType);
-                if (mapValueType != null) {
+                if (mapValueType != null && changesKindForAnInferredValueType(leftExpression, rType, mapValueType)) {
+                    // GROOVY-12837: the map's value type is only inferred, from the values it was given, and the
+                    // value would become something else to fit it, as false becomes "false"; reads of the entry
+                    // have the inferred type, so the value cannot be stored as it is either
+                    addStaticTypeError("Cannot assign value of type " + prettyPrintType(rType) + " to a map entry of type "
+                            + prettyPrintType(mapValueType) + ", the value type inferred for the map from its values;"
+                            + " declare the map's value type to store other values, as in Map<String, Object>", rightExpression);
+                } else if (mapValueType != null) {
                     convertMapValue(expression, mapValueType);
                     resultType = mapValueType;
                 }
@@ -2823,29 +2830,71 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private ClassNode mapValueTypeToConvertTo(final Expression lhs, final ClassNode valueType) {
         ClassNode mapType = null, keyType = STRING_TYPE;
         if (lhs instanceof PropertyExpression pexp) {
-            mapType = writtenMapType(pexp.getObjectExpression());
+            mapType = getType(pexp.getObjectExpression());
         } else if (lhs instanceof VariableExpression vexp && vexp.getAccessedVariable() instanceof DynamicVariable) {
             Object owner = vexp.getNodeMetaData(StaticCompilationMetadataKeys.PROPERTY_OWNER);
             if (owner instanceof ClassNode ownerType) mapType = ownerType;
         } else if (lhs instanceof BinaryExpression subscript && isArrayOp(subscript.getOperation().getType())) {
-            mapType = writtenMapType(subscript.getLeftExpression());
+            mapType = getType(subscript.getLeftExpression());
             keyType = getType(subscript.getRightExpression());
         }
         return mapType == null ? null : mapValueTypeToConvertTo(mapType, keyType, valueType);
     }
 
     /**
-     * Returns the type of the map that a property or subscript assignment writes to. A
-     * local variable gives its declared type, not the type inferred from the value last
-     * assigned to it: {@code Map m = [a: 'x']} and {@code def m = [a: 'x']} declare no
-     * value type, so a value written to them is stored as it is.
+     * Tells whether a value converted to the map's value type for a property or subscript
+     * write would change what kind of value it is, a boolean or a number becoming a
+     * {@code String}, when that value type is not declared but inferred: the map is a
+     * variable declared raw, {@code def} or {@code var}, and its type comes from the
+     * value assigned to it ({@code Map m = [a: 'x']}). A {@code GString} written for a
+     * {@code String}, or a number for another number type, keeps its kind.
      */
-    private ClassNode writtenMapType(final Expression receiver) {
-        if (receiver instanceof VariableExpression vexp && !vexp.isThisExpression() && !vexp.isSuperExpression()
-                && findTargetVariable(vexp) instanceof VariableExpression local) {
-            return local.getOriginType();
+    private boolean changesKindForAnInferredValueType(final Expression lhs, final ClassNode valueType, final ClassNode mapValueType) {
+        if (isStringType(mapValueType) ? implementsInterfaceOrIsSubclassOf(valueType, CHAR_SEQUENCE_TYPE)
+                : implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(mapValueType), Number_TYPE)
+                    && implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(valueType), Number_TYPE)) {
+            return false;
         }
-        return getType(receiver);
+        Expression receiver = null;
+        ClassNode keyType = STRING_TYPE;
+        if (lhs instanceof PropertyExpression pexp) {
+            receiver = pexp.getObjectExpression();
+        } else if (lhs instanceof VariableExpression vexp && vexp.getAccessedVariable() instanceof DynamicVariable
+                && vexp.getNodeMetaData(StaticCompilationMetadataKeys.PROPERTY_OWNER) instanceof ClassNode owner) {
+            receiver = delegateReceiver(owner); // map.with { key = value }
+        } else if (lhs instanceof BinaryExpression subscript) {
+            receiver = subscript.getLeftExpression();
+            keyType = getType(subscript.getRightExpression());
+        }
+        if (receiver instanceof VariableExpression vexp && !vexp.isThisExpression() && !vexp.isSuperExpression()) {
+            Variable variable = findTargetVariable(vexp);
+            // a parameter declared without a type, such as the "it" of map.with { it.k = v }, has the type the call gives it
+            if (variable != null && !(variable instanceof DynamicVariable)
+                    && !(variable instanceof Parameter && variable.isDynamicTyped())) {
+                // the declared type converts the value, or it is inferred
+                return mapValueTypeToConvertTo(variable.getOriginType(), keyType, valueType) == null;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns the receiver of the call, such as {@code map.with { ... }}, whose closure
+     * argument encloses the current code and has the given type as its delegate.
+     */
+    private Expression delegateReceiver(final ClassNode delegateType) {
+        for (TypeCheckingContext.EnclosingClosure enclosing : typeCheckingContext.getEnclosingClosureStack()) {
+            ClosureExpression closure = enclosing.getClosureExpression();
+            DelegationMetadata dmd = getDelegationMetadata(closure);
+            if (dmd == null || dmd.getType() != delegateType) continue;
+            for (Expression call : typeCheckingContext.getEnclosingMethodCalls()) {
+                if (call instanceof MethodCallExpression mce && !mce.isImplicitThis()
+                        && InvocationWriter.makeArgumentList(mce.getArguments()).getExpressions().contains(closure)) {
+                    return mce.getObjectExpression();
+                }
+            }
+        }
+        return null;
     }
 
     /**
