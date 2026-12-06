@@ -403,6 +403,17 @@ final class OpenClosureTest {
         assertEquals(classed, open)
     }
 
+    // GROOVY-12840
+    @Test
+    void closurePropertyNamesStayClassed() {
+        // maximumNumberOfParameters and parameterTypes are properties of the closure itself, like
+        // owner and delegate, not free names for the resolver: the closure keeps its class
+        String src = 'class H { def run() { def c = { int x -> [maximumNumberOfParameters, parameterTypes.toList()] }; c(5) } }'
+        def names = classNamesWith(true, src)
+        assertTrue(names.any { it.contains('_closure') }, "a closure reading its own properties stays classed: $names")
+        assertEquals([[1, [Integer.TYPE]], [1, [Integer.TYPE]]], bothWays(src, 'new H().run()'))
+    }
+
     @Test
     void pureCoreIsATemplateOverResolvers() {
         // the "free variables as input" reading: the SAME hoisted body under two different
