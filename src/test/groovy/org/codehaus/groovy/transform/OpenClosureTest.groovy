@@ -407,11 +407,26 @@ final class OpenClosureTest {
     @Test
     void closurePropertyNamesStayClassed() {
         // maximumNumberOfParameters and parameterTypes are properties of the closure itself, like
-        // owner and delegate, not free names for the resolver: the closure keeps its class
-        String src = 'class H { def run() { def c = { int x -> [maximumNumberOfParameters, parameterTypes.toList()] }; c(5) } }'
-        def names = classNamesWith(true, src)
-        assertTrue(names.any { it.contains('_closure') }, "a closure reading its own properties stays classed: $names")
-        assertEquals([[1, [Integer.TYPE]], [1, [Integer.TYPE]]], bothWays(src, 'new H().run()'))
+        // owner and delegate, not free names for the resolver: a closure reading either keeps its class
+        ['maximumNumberOfParameters': 1, 'parameterTypes.toList()': [Integer.TYPE]].each { String read, Object value ->
+            String src = "class H { def run() { def c = { int x -> $read }; c(5) } }"
+            def names = classNamesWith(true, src)
+            assertTrue(names.any { it.contains('_closure') }, "a closure reading $read stays classed: $names")
+            assertEquals([value, value], bothWays(src, 'new H().run()'), read)
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void plainWriteToAClosurePropertyWithoutSetterPacksOpen() {
+        // Closure has no setter for these, so a plain write goes to the owner/delegate chain like any
+        // free name, which is what the resolver does
+        ['owner', 'thisObject', 'maximumNumberOfParameters', 'parameterTypes'].each { String name ->
+            String src = "class H { def $name = 0; def run() { def c = { int x -> $name = x }; c(5); this.@$name } }"
+            def names = classNamesWith(true, src)
+            assertTrue(names.every { !it.contains('_closure') }, "a plain write to $name should pack open: $names")
+            assertEquals([5, 5], bothWays(src, 'new H().run()'), name)
+        }
     }
 
     @Test
