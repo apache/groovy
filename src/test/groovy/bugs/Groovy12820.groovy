@@ -18,62 +18,105 @@
  */
 package bugs
 
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 
 import static groovy.test.GroovyAssert.assertScript
+import static groovy.test.GroovyAssert.shouldFail
 
 /**
- * A subscript read on an instance of an inner class that has no getAt uses the getAt of its
- * enclosing instance, as dynamic Groovy does, also in a compound assignment (GROOVY-12820).
+ * An operator's receiver is its operand, never an implicit this, so static type checking does not
+ * resolve an operator on an instance of an inner class against a method of an outer class, as it
+ * does not resolve a property of an explicit receiver against an outer property (GROOVY-12820).
  */
 final class Groovy12820 {
 
     private static final String BOX = '''
+        MODE
         class Box {
             String id
             Box(String id) { this.id = id }
             String getAt(int i) { 'g' + id + i }
             void putAt(int i, String v) { id = 'put(' + v + ')' }
-            MODE
+            String plus(String s) { 'p' + id + s }
+            String leftShift(String s) { 'l' + id + s }
+            String negative() { 'n' + id }
+            String bitwiseNegate() { 'b' + id }
+            String next() { 'x' + id }
+            boolean isCase(Object o) { true }
             class In {
-                def read(In other) { other[2] }
-                def safe(In other) { other?[2] }
-                def self() { this[2] }
-                void plusAssign(In other) { other[2] += 'w' }
-                void increment(In other) { other[2]++ }
-                void elvisAssign(In other) { other[2] ?= 'e' }
-                class Deep {
-                    def read(Deep other) { other[2] }
-                }
+                MEMBER
             }
             In inner() { new In() }
-            In.Deep deep() { new In.Deep(new In()) }
-            def anonymous() {
-                def c = { -> new Object() { def read() { this[2] } }.read() }
-                c()
-            }
         }
     '''
 
     @ParameterizedTest
+    @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testOperatorOnInstanceOfInnerClass(String mode) {
+        [
+            'def m(In other) { other[2] }'              : 'Box$In#getAt(int)',
+            'def m(In other) { other?[2] }'             : 'Box$In#getAt(int)',
+            'def m() { this[2] }'                       : 'Box$In#getAt(int)',
+            'def m(In other) { other[2] += "w" }'       : 'Box$In#getAt(int)',
+            'def m(In other) { other[2]++ }'            : 'Box$In#getAt(int)',
+            'def m(In other) { other[2] ?= "e" }'       : 'Box$In#getAt(int)',
+            'def m(In other) { other[2] = "v" }'        : 'Box$In#getAt(int)',
+            'class Deep { def m(Deep other) { other[2] } }'                  : 'Box$In$Deep#getAt(int)',
+            'def m() { def c = { -> new Object() { def n() { this[2] } } } }': 'Box$In$1#getAt(int)',
+            'def m(In other) { other + "s" }'           : 'Box$In#plus(java.lang.String)',
+            'def m(In other) { other += "s" }'          : 'Box$In#plus(java.lang.String)',
+            'def m(In other) { other << "s" }'          : 'Box$In#leftShift(java.lang.String)',
+            'def m(In other) { -other }'                : 'Box$In#negative()',
+            'def m(In other) { ~other }'                : 'Box$In#bitwiseNegate()',
+            'def m(In other) { def x = other; x++ }'    : 'Box$In#next()',
+            'def m(In other) { def x = other; ++x }'    : 'Box$In#next()',
+        ].each { member, method ->
+            def err = shouldFail BOX.replace('MODE', mode).replace('MEMBER', member) + "new Box('A')"
+            assert err.message.contains("Cannot find matching method $method")
+        }
+
+        def err = shouldFail """
+            $mode
+            class Box {
+                static String getAt(int i) { 'g' + i }
+                static class Nested {
+                    def m(Nested other) { other[2] }
+                }
+            }
+            new Box.Nested()
+        """
+        assert err.message.contains('Cannot find matching method Box$Nested#getAt(int)')
+    }
+
+    @ParameterizedTest
     @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
-    void testSubscriptOfEnclosingInstance(String mode) {
-        assertScript BOX.replace('MODE', mode) + '''
+    void testOuterMethodThroughImplicitThisOrOuterReceiver(String mode) {
+        assertScript BOX.replace('MODE', mode).replace('MEMBER', '''
+            def implicitThis() { getAt(2) }
+            def outerThis() { Box.this[2] }
+            def contains(In other) { 's' in other }
+        ''') + '''
+            def a = new Box('A'), b = new Box('B')
+            assert a.inner().implicitThis() == 'gA2'
+            assert a.inner().outerThis() == 'gA2'
+            assert !a.inner().contains(b.inner()) // Object#isCase, not Box#isCase
+        '''
+    }
+
+    @Test
+    void testDynamicOperatorOnInstanceOfInnerClass() {
+        assertScript BOX.replace('MODE', '').replace('MEMBER', '''
+            def read(In other) { other[2] }
+            def append(In other) { other + 's' }
+            void compound(In other) { other[2] += 'w' }
+        ''') + '''
             def a = new Box('A'), b = new Box('B')
             assert a.inner().read(b.inner()) == 'gB2'
-            assert a.inner().safe(b.inner()) == 'gB2'
-            assert a.inner().safe(null) == null
-            assert a.inner().self() == 'gA2'
-            assert a.deep().read(b.deep()) == 'gB2'
-            assert a.anonymous() == 'gA2'
-
-            b = new Box('B'); a.inner().plusAssign(b.inner())
+            assert a.inner().append(b.inner()) == 'pBs'
+            a.inner().compound(b.inner())
             assert b.id == 'put(gB2w)'
-            b = new Box('B'); a.inner().increment(b.inner())
-            assert b.id == 'put(gB3)'
-            b = new Box('B'); a.inner().elvisAssign(b.inner())
-            assert b.id == 'put(gB2)'
             assert a.id == 'A'
         '''
     }
