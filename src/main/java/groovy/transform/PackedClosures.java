@@ -39,11 +39,13 @@ import java.lang.annotation.Target;
  * Packing is best-effort: a closure that cannot be packed is compiled exactly as today (a generated
  * closure class), so the annotation is always safe to add. A closure is kept as a class when it:
  * <ul>
- *   <li>reads or writes a property of the closure itself — {@code owner}, {@code delegate},
- *       {@code thisObject}, {@code resolveStrategy}, {@code directive}, {@code metaClass},
- *       {@code maximumNumberOfParameters} or {@code parameterTypes} (a parameter or local variable of
- *       that name does not count; a field of the enclosing class does) — or uses {@code super}: it
- *       needs a real {@code Closure};</li>
+ *   <li>reads a property of the closure itself — {@code owner}, {@code delegate}, {@code thisObject},
+ *       {@code resolveStrategy}, {@code directive}, {@code metaClass}, {@code maximumNumberOfParameters}
+ *       or {@code parameterTypes} — or writes one that {@code Closure} has a setter for
+ *       ({@code delegate}, {@code resolveStrategy}, {@code directive}, {@code metaClass}), or uses
+ *       {@code super}: it needs a real {@code Closure}. A parameter or local variable of that name does
+ *       not count, a field of the enclosing class does; a plain assignment to one of the other
+ *       properties goes to the owner, as in a closure class;</li>
  *   <li>has default parameter values, or contains an anonymous inner class;</li>
  *   <li>is nested inside another closure, or visibly escapes its method (returned, stored to a
  *       field/property/index or a script binding variable, initialising a field, appended, or placed
