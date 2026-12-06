@@ -1564,6 +1564,38 @@ Two cases are easy to miss:
 To set the properties as before, call the no-arg constructor and then the
 setters: `new C().tap { a = 1 }`.
 
+### Groovy 6.0.2 — a packed closure takes a single `List` argument as a closure class does (GROOVY-12839)
+
+A packed closure (incubating) now adapts a single `List` argument as metaclass
+dispatch on a closure class does: where no signature accepts the list as it
+stands, its elements are the arguments, whatever the number of parameters, and
+they are passed without conversion. Before, the list was spread for every
+closure of other than one parameter and for none of one parameter. So, packed:
+
+- `{ String s -> }` called with `['x']` takes `'x'`; it threw
+  `MissingMethodException`.
+- `{ a, Object... rest -> }` called with a list binds the list to `a`; it bound
+  the list's first element.
+- `{ String a, String b -> }` called with `['a', "${x}"]` throws
+  `IllegalArgumentException`; the `GString` was converted.
+- A lone `null` that no signature accepts (for a primitive parameter, or for a
+  closure of another number of parameters) throws `NullPointerException`; it
+  threw `GroovyCastException` or `MissingMethodException`. A `null` for a
+  primitive parameter among several arguments, and `{ int i -> }()` called
+  from dynamic code, throw `MissingMethodException`; they threw
+  `GroovyCastException`.
+- A number for a `float`, `double`, `Float`, `Double` or `BigDecimal` parameter
+  is accepted and converted as on a closure class: `{ double d -> }` takes a
+  `float` infinity and `{ float f -> }` a `BigDecimal` or `BigInteger`, which
+  threw `MissingMethodException`. A value the closure class's conversion
+  rejects, such as a `float` infinity for a `BigDecimal`, throws its exception
+  (`NumberFormatException` there).
+
+**Who is affected.** Code that called packed closures with a single list, a
+lone `null`, or a number of another type than the parameter's, and relied on
+the old binding, conversion or exception type. A call whose argument the
+parameter takes as it stands is unchanged.
+
 ### Groovy 7 — Groovy Console smart highlighter and the language host
 
 `SmartDocumentFilter.getLatestTokenList()` now returns delimiter spans
