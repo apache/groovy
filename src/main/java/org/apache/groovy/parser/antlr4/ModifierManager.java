@@ -18,7 +18,6 @@
  */
 package org.apache.groovy.parser.antlr4;
 
-import org.apache.groovy.util.Maps;
 import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ConstructorNode;
@@ -28,13 +27,15 @@ import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.objectweb.asm.Opcodes;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.apache.groovy.parser.antlr4.GroovyLangParser.ABSTRACT;
@@ -47,12 +48,10 @@ import static org.apache.groovy.parser.antlr4.GroovyLangParser.VOLATILE;
  * Process modifiers for AST nodes
  */
 class ModifierManager {
-    private static final Map<Class, List<Integer>> INVALID_MODIFIERS_MAP = Maps.of(
-            ConstructorNode.class, Arrays.asList(STATIC, FINAL, ABSTRACT, NATIVE),
-            MethodNode.class, Arrays.asList(VOLATILE/*, TRANSIENT*/) // Transient is left open for properties for legacy reasons but should be removed before ClassCompletionVerifier runs (CLASSGEN)
-    );
-    private AstBuilder astBuilder;
-    private List<ModifierNode> modifierNodeList;
+    private static final int LINEAR_VALIDATE_THRESHOLD = 8;
+
+    private final AstBuilder astBuilder;
+    private final List<ModifierNode> modifierNodeList;
 
     /**
      * Checks {@code modifierNodeList} and keeps an unmodifiable copy.
@@ -80,24 +79,59 @@ class ModifierManager {
     }
 
     private void validate(List<ModifierNode> modifierNodeList) {
-        Map<ModifierNode, Integer> modifierNodeCounter = new LinkedHashMap<>(modifierNodeList.size());
+        int size = modifierNodeList.size();
+        if (size <= 1) {
+            return;
+        }
+        if (size <= LINEAR_VALIDATE_THRESHOLD) {
+            validateSmallList(modifierNodeList, size);
+            return;
+        }
+        validateLargeList(modifierNodeList, size);
+    }
+
+    private void validateSmallList(final List<ModifierNode> list, final int size) {
         int visibilityModifierCount = 0;
-
-        for (ModifierNode modifierNode : modifierNodeList) {
-            var count = modifierNodeCounter.get(modifierNode);
-            if (count == null) {
-                modifierNodeCounter.put(modifierNode, 1);
-            } else if (count == 1 && !modifierNode.isRepeatable()) {
-                throw astBuilder.createParsingFailedException("Cannot repeat modifier '" + modifierNode.getText() + "'", modifierNode);
-            }
-
-            if (modifierNode.isVisibilityModifier()) {
-                visibilityModifierCount += 1;
-                if (visibilityModifierCount > 1) {
-                    throw astBuilder.createParsingFailedException("Cannot specify modifier '" + modifierNode.getText() + "' when the access scope has already been defined", modifierNode);
+        for (int i = 0; i < size; i++) {
+            ModifierNode modifierNode = list.get(i);
+            if (!modifierNode.isRepeatable()) {
+                for (int j = 0; j < i; j++) {
+                    if (list.get(j).equals(modifierNode)) {
+                        throw duplicateModifierException(modifierNode);
+                    }
                 }
             }
+            visibilityModifierCount = checkVisibilityLimit(modifierNode, visibilityModifierCount);
         }
+    }
+
+    private void validateLargeList(final List<ModifierNode> list, final int size) {
+        Set<ModifierNode> seen = new HashSet<>(size * 2);
+        int visibilityModifierCount = 0;
+        for (ModifierNode modifierNode : list) {
+            if (!seen.add(modifierNode) && !modifierNode.isRepeatable()) {
+                throw duplicateModifierException(modifierNode);
+            }
+            visibilityModifierCount = checkVisibilityLimit(modifierNode, visibilityModifierCount);
+        }
+    }
+
+    private int checkVisibilityLimit(final ModifierNode modifierNode, int visibilityModifierCount) {
+        if (modifierNode.isVisibilityModifier()) {
+            visibilityModifierCount += 1;
+            if (visibilityModifierCount > 1) {
+                throw duplicateVisibilityException(modifierNode);
+            }
+        }
+        return visibilityModifierCount;
+    }
+
+    private RuntimeException duplicateModifierException(final ModifierNode modifierNode) {
+        return astBuilder.createParsingFailedException("Cannot repeat modifier '" + modifierNode.getText() + "'", modifierNode);
+    }
+
+    private RuntimeException duplicateVisibilityException(final ModifierNode modifierNode) {
+        return astBuilder.createParsingFailedException("Cannot specify modifier '" + modifierNode.getText() + "' when the access scope has already been defined", modifierNode);
     }
 
     /**
@@ -109,7 +143,8 @@ class ModifierManager {
      * @param methodNode method the failure is reported against
      */
     public void validate(MethodNode methodNode) {
-        validate(INVALID_MODIFIERS_MAP.get(MethodNode.class), methodNode);
+        // Transient is left open for properties for legacy reasons but should be removed before ClassCompletionVerifier runs (CLASSGEN)
+        validateDisallowed(methodNode, type -> VOLATILE == type);
     }
 
     /**
@@ -120,13 +155,18 @@ class ModifierManager {
      * @param constructorNode constructor the failure is reported against
      */
     public void validate(ConstructorNode constructorNode) {
-        validate(INVALID_MODIFIERS_MAP.get(ConstructorNode.class), constructorNode);
+        validateDisallowed(constructorNode, type -> STATIC == type || FINAL == type || ABSTRACT == type || NATIVE == type);
     }
 
-    private void validate(List<Integer> invalidModifierList, MethodNode methodNode) {
+    private void validateDisallowed(final MethodNode target, final IntPredicate disallowed) {
+        if (modifierNodeList.isEmpty()) {
+            return;
+        }
         modifierNodeList.forEach(e -> {
-            if (invalidModifierList.contains(e.getType())) {
-                throw astBuilder.createParsingFailedException("Modifier '" + e + "' is not allowed on a " + methodNode.getClass().getSimpleName().replace("Node", "").toLowerCase(Locale.ROOT), methodNode);
+            if (disallowed.test(e.getType())) {
+                throw astBuilder.createParsingFailedException(
+                        "Modifier '" + e + "' is not allowed on a " + target.getClass().getSimpleName().replace("Node", "").toLowerCase(Locale.ROOT),
+                        target);
             }
         });
     }
@@ -134,12 +174,16 @@ class ModifierManager {
     // t    1: class modifiers value; 2: class member modifiers value
     private int calcModifiersOpValue(int t) {
         int result = 0;
+        boolean hasVisibility = false;
 
         for (ModifierNode modifierNode : modifierNodeList) {
             result |= modifierNode.getOpcode();
+            if (modifierNode.isVisibilityModifier()) {
+                hasVisibility = true;
+            }
         }
 
-        if (!this.containsVisibilityModifier()) {
+        if (!hasVisibility) {
             if (1 == t) {
                 result |= Opcodes.ACC_SYNTHETIC | Opcodes.ACC_PUBLIC;
             } else if (2 == t) {
@@ -180,10 +224,22 @@ class ModifierManager {
      * @return the annotation nodes from this list
      */
     public List<AnnotationNode> getAnnotations() {
-        return modifierNodeList.stream()
-                .filter(ModifierNode::isAnnotation)
-                .map(ModifierNode::getAnnotationNode)
-                .collect(Collectors.toList());
+        return switch (modifierNodeList.size()) {
+            case 0 -> Collections.emptyList();
+            case 1 -> {
+                ModifierNode only = modifierNodeList.get(0);
+                if (!only.isAnnotation()) {
+                    yield Collections.emptyList();
+                }
+                List<AnnotationNode> single = new ArrayList<>(1);
+                single.add(only.getAnnotationNode());
+                yield single;
+            }
+            default -> modifierNodeList.stream()
+                    .filter(ModifierNode::isAnnotation)
+                    .map(ModifierNode::getAnnotationNode)
+                    .collect(Collectors.toList());
+        };
     }
 
     /**
@@ -194,15 +250,16 @@ class ModifierManager {
      * @return {@code true} when at least one held modifier has one of those types
      */
     public boolean containsAny(final int... modifierTypes) {
-        return modifierNodeList.stream().anyMatch(e -> {
-            for (int modifierType : modifierTypes) {
-                if (modifierType == e.getType()) {
-                    return true;
-                }
-            }
+        return anyModifierMatches(e -> containsType(modifierTypes, e.getType()));
+    }
 
-            return false;
-        });
+    private static boolean containsType(final int[] modifierTypes, final int targetType) {
+        for (int modifierType : modifierTypes) {
+            if (modifierType == targetType) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -212,7 +269,16 @@ class ModifierManager {
      * @return that modifier, or empty when none matches
      */
     public Optional<ModifierNode> get(int modifierType) {
-        return modifierNodeList.stream().filter(e -> modifierType == e.getType()).findFirst();
+        return switch (modifierNodeList.size()) {
+            case 0 -> Optional.empty();
+            case 1 -> {
+                ModifierNode only = modifierNodeList.get(0);
+                yield modifierType == only.getType() ? Optional.of(only) : Optional.empty();
+            }
+            default -> modifierNodeList.stream()
+                    .filter(e -> modifierType == e.getType())
+                    .findFirst();
+        };
     }
 
     /**
@@ -221,7 +287,7 @@ class ModifierManager {
      * @return {@code true} when any modifier node wraps an annotation
      */
     public boolean containsAnnotations() {
-        return modifierNodeList.stream().anyMatch(ModifierNode::isAnnotation);
+        return anyModifierMatches(ModifierNode::isAnnotation);
     }
 
     /**
@@ -231,7 +297,7 @@ class ModifierManager {
      * @return {@code true} when a visibility modifier is present
      */
     public boolean containsVisibilityModifier() {
-        return modifierNodeList.stream().anyMatch(ModifierNode::isVisibilityModifier);
+        return anyModifierMatches(ModifierNode::isVisibilityModifier);
     }
 
     /**
@@ -242,7 +308,15 @@ class ModifierManager {
      * @return {@code true} when such a modifier is present
      */
     public boolean containsNonVisibilityModifier() {
-        return modifierNodeList.stream().anyMatch(ModifierNode::isNonVisibilityModifier);
+        return anyModifierMatches(ModifierNode::isNonVisibilityModifier);
+    }
+
+    private boolean anyModifierMatches(final Predicate<ModifierNode> predicate) {
+        return switch (modifierNodeList.size()) {
+            case 0 -> false;
+            case 1 -> predicate.test(modifierNodeList.get(0));
+            default -> modifierNodeList.stream().anyMatch(predicate);
+        };
     }
 
     /**
@@ -253,6 +327,9 @@ class ModifierManager {
      * @return the same parameter, with modifiers and annotations applied
      */
     public Parameter processParameter(Parameter parameter) {
+        if (modifierNodeList.isEmpty()) {
+            return parameter;
+        }
         modifierNodeList.forEach(e -> {
             parameter.setModifiers(parameter.getModifiers() | e.getOpcode());
 
@@ -284,6 +361,9 @@ class ModifierManager {
      * @return the same method, with modifiers and annotations applied
      */
     public MethodNode processMethodNode(MethodNode mn) {
+        if (modifierNodeList.isEmpty()) {
+            return mn;
+        }
         modifierNodeList.forEach(e -> {
             mn.setModifiers((e.isVisibilityModifier() ? clearVisibilityModifiers(mn.getModifiers()) : mn.getModifiers()) | e.getOpcode());
 
@@ -303,6 +383,9 @@ class ModifierManager {
      * @return the same expression, with modifier opcodes applied
      */
     public VariableExpression processVariableExpression(VariableExpression ve) {
+        if (modifierNodeList.isEmpty()) {
+            return ve;
+        }
         modifierNodeList.forEach(e -> {
             ve.setModifiers(ve.getModifiers() | e.getOpcode());
 
@@ -321,7 +404,14 @@ class ModifierManager {
      * @return the same node, with those annotations added
      */
     public <T extends AnnotatedNode> T attachAnnotations(T node) {
-        this.getAnnotations().forEach(node::addAnnotation);
+        if (modifierNodeList.isEmpty()) {
+            return node;
+        }
+        modifierNodeList.forEach(e -> {
+            if (e.isAnnotation()) {
+                node.addAnnotation(e.getAnnotationNode());
+            }
+        });
 
         return node;
     }

@@ -22,6 +22,7 @@ import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.GroovyCodeVisitor;
+import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.expr.ConstantExpression;
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
@@ -42,12 +43,14 @@ import org.objectweb.asm.MethodVisitor;
 
 import java.util.List;
 
+import static org.apache.groovy.ast.tools.MethodNodeUtils.withDefaultArgumentMethods;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.assignX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.bytecodeX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.propX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.varX;
+import static org.codehaus.groovy.ast.tools.ParameterUtils.parametersEqual;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.DIRECT_METHOD_CALL_TARGET;
 import static org.objectweb.asm.Opcodes.ALOAD;
 import static org.objectweb.asm.Opcodes.ASTORE;
@@ -104,6 +107,11 @@ public class ConstructorCallTransformer {
                             return staticCompilationTransformer.superTransform(expr);
                         }
                     }
+                    // or to the constructors generated for default arguments, for example,
+                    // new Foo(map) and new Foo(x:1) call Foo(Map) generated from Foo(Map opts, String s = 'x')
+                    if (isDefaultArgumentVariant(declaringClass, node)) {
+                        return staticCompilationTransformer.superTransform(expr);
+                    }
                     // replace call to <init>(Map) or <init>(this, Map)
                     // with a call to <init>() or <init>(this) + appropriate setters
                     // for example, foo(x:1, y:2) is replaced with:
@@ -118,6 +126,15 @@ public class ConstructorCallTransformer {
         }
 
         return staticCompilationTransformer.superTransform(expr);
+    }
+
+    private static boolean isDefaultArgumentVariant(final ClassNode declaringClass, final ConstructorNode node) {
+        for (MethodNode method : withDefaultArgumentMethods(declaringClass.getDeclaredConstructors())) {
+            if (method.isSynthetic() && parametersEqual(method.getParameters(), node.getParameters())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private class MapStyleConstructorCall extends BytecodeExpression {

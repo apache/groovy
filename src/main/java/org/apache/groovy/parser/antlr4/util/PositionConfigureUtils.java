@@ -58,33 +58,57 @@ public class PositionConfigureUtils {
     /**
      * Returns the exclusive end line and column of {@code token}.
      * Lines are 1-based. A null token text is zero-width: the end is the token's
-     * line and its 1-based start column. With no newline, the column is
-     * {@code charPositionInLine + 1} plus the text's code-point count. With
-     * newlines, the line advances by that count and the column is the code-point
-     * count from the last newline, inclusive, through the end of the text.
+     * line and its 1-based start column. Line terminators follow Groovy's
+     * {@code LineTerminator} rule: {@code \r\n}, {@code \n}, or a standalone
+     * {@code \r} not followed by {@code \n}. With no line terminator, the column
+     * is {@code charPositionInLine + 1} plus the text's code-point count. With
+     * line terminators, the line advances by that count and the column is the
+     * code-point count from the last terminator character, inclusive, through the
+     * end of the text.
      *
      * @param token the token whose end is measured; a null text is tolerated, a null token is not
      * @return end line in {@code v1} and exclusive end column in {@code v2}
      */
     public static Tuple2<Integer, Integer> endPosition(Token token) {
+        long packed = computeEndPosition(token);
+        return tuple((int) (packed >>> 32), (int) packed);
+    }
+
+    /**
+     * Computes end line (high 32 bits) and exclusive end column (low 32 bits) without
+     * allocating {@code Tuple2} or boxed integers. Line terminators are {@code \r\n},
+     * {@code \n}, and standalone {@code \r}; code-point widths delegate to
+     * {@link String#codePointCount(int, int)}.
+     */
+    private static long computeEndPosition(final Token token) {
         String stopText = token.getText();
         // ANTLR EOF / unset tokens often have null text; treat as zero-width
         if (stopText == null) {
-            return tuple(token.getLine(), token.getCharPositionInLine() + 1);
+            return packPosition(token.getLine(), token.getCharPositionInLine() + 1);
         }
-        int stopTextLength = stopText.length();
-        int newLineCnt = (int) StringUtils.countChar(stopText, '\n');
-
-        if (0 == newLineCnt) {
+        int len = stopText.length();
+        int newLineCnt = 0;
+        int lastNewLineIdx = -1;
+        for (int i = 0; i < len; i++) {
+            char c = stopText.charAt(i);
+            if (c == '\n' || (c == '\r' && (i + 1 >= len || stopText.charAt(i + 1) != '\n'))) {
+                newLineCnt++;
+                lastNewLineIdx = i;
+            }
+        }
+        if (newLineCnt == 0) {
             // column numbers are code-point based (the lexer reads a CodePointCharStream), so
             // measure the token text in code points too -- otherwise supplementary characters
             // (e.g. emoji) make lastColumnNumber over-count by one UTF-16 unit each (GROOVY-12085)
-            return tuple(token.getLine(), token.getCharPositionInLine() + 1 + stopText.codePointCount(0, stopTextLength));
-        } else { // e.g. GStringEnd contains newlines, we should fix the location info
-            // measure the trailing line in code points too, so supplementary characters after
-            // the last newline don't make lastColumnNumber over-count by a UTF-16 unit each (GROOVY-12085)
-            return tuple(token.getLine() + newLineCnt, stopText.codePointCount(stopText.lastIndexOf('\n'), stopTextLength));
+            return packPosition(token.getLine(), token.getCharPositionInLine() + 1 + stopText.codePointCount(0, len));
         }
+        // e.g. GStringEnd / multiline literal contains line terminators (\n, \r\n, or lone \r);
+        // measure the trailing line in code points from the last terminator char inclusive (GROOVY-12085)
+        return packPosition(token.getLine() + newLineCnt, stopText.codePointCount(lastNewLineIdx, len));
+    }
+
+    private static long packPosition(final int line, final int column) {
+        return ((long) line << 32) | (column & 0xFFFFFFFFL);
     }
 
     /**
@@ -185,9 +209,9 @@ public class PositionConfigureUtils {
      * @param token the token measured by {@link #endPosition(Token)}
      */
     public static <T extends ASTNode> void configureEndPosition(T astNode, Token token) {
-        Tuple2<Integer, Integer> endPosition = endPosition(token);
-        astNode.setLastLineNumber(endPosition.getV1());
-        astNode.setLastColumnNumber(endPosition.getV2());
+        long packed = computeEndPosition(token);
+        astNode.setLastLineNumber((int) (packed >>> 32));
+        astNode.setLastColumnNumber((int) packed);
     }
 
     /**

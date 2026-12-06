@@ -23,6 +23,7 @@ import org.codehaus.groovy.tools.javac.JavaAwareCompilationUnit
 import org.junit.jupiter.api.Test
 
 final class Groovy4349 {
+
     @Test
     void testStaticImport() {
         def config = new CompilerConfiguration(
@@ -30,7 +31,7 @@ final class Groovy4349 {
             jointCompilationOptions: [memStub: true]
         )
         def parentDir = File.createTempDir()
-        try {
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
             new File(parentDir, 'p').mkdir()
 
             def a = new File(parentDir, 'p/Types.groovy')
@@ -67,7 +68,6 @@ final class Groovy4349 {
                 }
             '''
 
-            def loader = new GroovyClassLoader(this.class.classLoader)
             def cu = new JavaAwareCompilationUnit(config, loader)
             cu.addSources(a, b)
             cu.compile()

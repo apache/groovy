@@ -25,6 +25,7 @@ import org.apache.groovy.contracts.util.ExpressionUtils;
 import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
+import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.VariableScope;
@@ -35,7 +36,7 @@ import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
-import org.codehaus.groovy.ast.stmt.TryCatchStatement;
+import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.control.io.ReaderSource;
 
 import java.lang.annotation.Annotation;
@@ -51,6 +52,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.classX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.declS;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.fieldX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ifS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.localVarX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.notX;
@@ -177,17 +179,30 @@ public abstract class BaseGenerator {
                 )
         );
 
-        TryCatchStatement lockTryCatchStatement = tryCatchS(
-                ifS(
-                        boolX(callX(classX(ClassHelper.make(ContractExecutionTracker.class)), "track", args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE))),
-                        ifBlockStatement),
-                block(new VariableScope(), stmt(callX(
-                        classX(ClassHelper.make(ContractExecutionTracker.class)),
-                        "clear",
-                        args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE)
-                ))));
+        // only the check that was tracked is cleared; a nested one that was refused must leave the outer one tracked
+        Statement trackedStatement = ifS(
+                boolX(callX(classX(ClassHelper.make(ContractExecutionTracker.class)), "track", args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE))),
+                tryCatchS(
+                        ifBlockStatement,
+                        block(new VariableScope(), stmt(callX(
+                                classX(ClassHelper.make(ContractExecutionTracker.class)),
+                                "clear",
+                                args(constX(type.getName()), constX(methodNode.getTypeDescriptor()), constX(assertionType), methodNode.isStatic() ? ConstantExpression.TRUE : ConstantExpression.FALSE)
+                        )))));
 
-        return block(ifS(boolX(varX(BaseVisitor.GCONTRACTS_ENABLED_VAR, ClassHelper.boolean_TYPE)), lockTryCatchStatement));
+        return block(ifS(boolX(contractsEnabled(type)), trackedStatement));
+    }
+
+    /**
+     * Returns an expression reading the contracts-enabled flag of the given type. An interface's flag is
+     * read directly, since the name would otherwise be looked up in the class of the receiver.
+     *
+     * @param type the class or interface the check is woven into
+     * @return the flag expression
+     */
+    protected static Expression contractsEnabled(ClassNode type) {
+        FieldNode flag = type.isInterface() ? type.getDeclaredField(BaseVisitor.GCONTRACTS_ENABLED_VAR) : null;
+        return flag != null ? fieldX(flag) : varX(BaseVisitor.GCONTRACTS_ENABLED_VAR, ClassHelper.boolean_TYPE);
     }
 
     // TODO: what about constructor method nodes - does it find a constructor node in the super class?

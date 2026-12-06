@@ -249,6 +249,7 @@ public class ReturnAdder {
                 if (doAdd) {
                     statements.remove(n - 1);
                     statements.set(n - 2, returnStatement);
+                    block.removeNodeMetaData(YieldStatement.class); // returns may be added again after a transform
                 }
             }
         });

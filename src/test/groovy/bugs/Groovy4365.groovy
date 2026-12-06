@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test
 import static groovy.test.GroovyAssert.shouldFail
 
 final class Groovy4365 {
+
     @Test
     void testClassResolve() {
         def err = shouldFail '''

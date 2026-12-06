@@ -99,12 +99,26 @@ verbatim keeps the reference precise; paraphrasing tends to drift.
   `src/antlr/GroovyParser.g4`. The generated parser is regenerated
   from these sources on every build, so changes belong in the `.g4`
   files. Lexer number literals use character classes rather than
-  one-character fragment chains (optimized Java grammar style). ASCII
-  identifiers are a predicate-free DFA split (`A-Z` vs `a-z$_`);
-  supplementary-plane letters classify capitalized vs not from the
-  decoded code point, not `LA(-1)` (a low surrogate is never
-  uppercase). Annotation `elementValues` is gated so `AdaptivePredict`
-  does not also explore assignment (GROOVY-12398).
+  one-character fragment chains (optimized Java grammar style). Triple-
+  quoted string/GString bodies (`TdqBody` / `TsqBody`), bulk GString
+  segments, 2-character slashy opening (`SlashyFirstCharacter`), and
+  ASCII identifiers (`A-Z` vs `a-z$_`, and `[a-zA-Z_]` in GStrings)
+  stay predicate-free on the lexer DFA hot path; supplementary-plane
+  letters classify capitalized vs not from the decoded code point, not
+  `LA(-1)` (a low surrogate is never uppercase). `GroovyLexer` packs
+  division-operand / statement-introducer / member-selector / `in`
+  flags into a single `TOKEN_FLAGS` byte table, tracks delimiter
+  nesting inline in a 64-bit bitset (`parenBits`) with lazy overflow,
+  and remaps disabled `val` in `emit()` rather than via a lexer
+  predicate. In the parser, annotation `elementValues` is gated so
+  `AdaptivePredict` does not also explore assignment (GROOVY-12398);
+  command-expression argument elements are gated by `isNamedArg` /
+  `isNamedPropertyArg` (when `colonSensitiveLevel == 0`) to avoid
+  SLL-to-LL fallbacks on DSL chains; and `enum` bodies are split into
+  `enumClassBody` (`baseContext = classBody`) so non-enum class bodies
+  do not pay predicate-gated enum lookahead. `DescriptiveErrorStrategy`
+  overrides `isSyncRequired()` to return `false` so the runtime skips
+  no-op virtual `sync()` calls.
 - The ANTLR Gradle plugin generates `GroovyLexer`, `GroovyParser`,
   `GroovyParserVisitor`, and `GroovyParserBaseVisitor` into
   `build/generated/sources/antlr4/org/apache/groovy/parser/antlr4/`.
@@ -113,7 +127,10 @@ verbatim keeps the reference precise; paraphrasing tends to drift.
   (`Antlr4PluginFactory`, `Antlr4ParserPlugin`, `GroovyLangLexer`,
   `GroovyLangParser`, `AstBuilder`, plus support classes:
   `ModifierManager`, `GroovydocManager`, `SemanticPredicates`,
-  `PositionInfo`).
+  `PositionInfo`). `GroovyLangLexer` and `GroovyLangParser` use
+  package-private constructors on the generated base classes to install
+  their managed ATN/simulators directly without allocating throwaway
+  simulators.
 - Recognition failures share one message path
   (`DescriptiveErrorStrategy` / `RecoveringDescriptiveErrorStrategy` via
   `AbstractFriendlyErrorStrategy`). `MissingDelimiterDiagnostic` may
@@ -141,7 +158,11 @@ verbatim keeps the reference precise; paraphrasing tends to drift.
   runs only after recognition has already failed. Do not re-introduce
   grammar-level parser error alternatives for this (GROOVY-9588).
 - `AstBuilder` is the hand-off from CST to AST. It is large; almost
-  every parser-visible language change touches it.
+  every parser-visible language change touches it. Hot CST-to-AST
+  visitors pass parent context (`baseExpr`, `classNode`, `variableType`)
+  directly via private overloads rather than attaching per-node metadata
+  maps, while keeping the public visitor overrides binary- and
+  behaviour-compatible for subclasses.
 
 ### AST (phase 3 onward)
 

@@ -18,16 +18,24 @@
  */
 package bugs
 
-import groovy.transform.CompileStatic
-import org.codehaus.groovy.ast.ImportNode
 import org.junit.jupiter.api.Test
 
-@CompileStatic
+import static groovy.test.GroovyAssert.assertScript
+
 final class Groovy4193 {
+
     @Test
     void testImportNodeGetClassNameForNullType() {
-        def imp = new ImportNode('GROOVY-4193')
-        assert imp.className == null // no NPE
-        assert imp.text != null // no NPE
+        assertScript '''
+            import org.codehaus.groovy.ast.ImportNode
+            @groovy.transform.CompileStatic
+            void test() {
+                def imp = new ImportNode('GROOVY-4193')
+                assert imp.className == null // no NPE
+                assert imp.text != null // no NPE
+            }
+
+            test()
+        '''
     }
 }
