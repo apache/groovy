@@ -46,8 +46,11 @@ final class Groovy12839 {
         'one Runnable'             : "{ Runnable r -> 'R:' + (r != null) }",
         'one LinkedList'           : "{ LinkedList l -> 'LL:' + l }",
         'one Request'              : "{ Request request -> 'Q:' + request?.path }",
+        'primitive byte'           : "{ byte b -> 'b:' + b }",
+        'primitive short'          : "{ short h -> 'h:' + h }",
         'primitive int'            : "{ int i -> 'i:' + i }",
         'primitive long'           : "{ long l -> 'l:' + l }",
+        'primitive float'          : "{ float f -> 'f:' + f }",
         'primitive double'         : "{ double d -> 'd:' + d }",
         'primitive char'           : "{ char c -> 'c:' + c }",
         'primitive boolean'        : "{ boolean z -> 'z:' + z }",
@@ -85,6 +88,15 @@ final class Groovy12839 {
         '[1]'                : { [1] },
         '[1, 2]'             : { [1, 2] },
         '[1L]'               : { [1L] },
+        '[(byte) 1]'         : { [(byte) 1] },
+        '[(short) 1]'        : { [(short) 1] },
+        '[1.5f]'             : { [1.5f] },
+        '[1G]'               : { [1G] },
+        '[+infinity f]'      : { [Float.POSITIVE_INFINITY] },
+        '[-infinity f]'      : { [Float.NEGATIVE_INFINITY] },
+        'Float[] toArray'    : { new NarrowList(1.5f) },
+        'Byte[] toArray'     : { new NarrowList((byte) 1) },
+        'Character[] toArray': { new NarrowList((char) 'a') },
         '[1.5G]'             : { [1.5G] },
         '[1.5d]'             : { [1.5d] },
         "[(char) 'a']"       : { [(char) 'a'] },
@@ -103,6 +115,19 @@ final class Groovy12839 {
         'Tuple1'             : { new Tuple1('a') },
         'Tuple2'             : { new Tuple2('a', 'b') },
     ]
+
+    /** A list whose {@code toArray()} is typed by its one element, as a {@code List} may type it. */
+    static final class NarrowList extends AbstractList<Object> {
+        private final Object element
+        NarrowList(Object element) { this.element = element }
+        @Override Object get(int index) { if (index != 0) throw new IndexOutOfBoundsException(); element }
+        @Override int size() { 1 }
+        @Override Object[] toArray() {
+            Object[] array = (Object[]) java.lang.reflect.Array.newInstance(element.getClass(), 1)
+            array[0] = element
+            array
+        }
+    }
 
     private static final List<String> ROUTES = ['callObject', 'callArray', 'dynamicCall', 'dynamicParentheses', 'dynamicDoCall']
 

@@ -998,8 +998,10 @@ public abstract class PackedClosure extends Closure<Object> {
                 if (element == null || !t.isPrimitive() || !widens(element.getClass(), t)) {
                     throw new IllegalArgumentException("argument type mismatch");
                 }
-                // boxed for the dispatch table, which unboxes to the declared primitive
-                elements[i] = DefaultTypeTransformation.castToType(element, t);
+                // left as it is: the dispatch table unboxes with DefaultTypeTransformation's
+                // <type>Unbox, which takes any Number (and a Character as its code point) and so
+                // performs every widening Method.invoke would, infinities included. Nothing is
+                // written back into the array, which the list's toArray() may have typed narrower.
             }
         }
         return elements;
