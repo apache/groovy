@@ -87,7 +87,7 @@ public final class PackedClosureMetaClass extends MetaClassImpl {
      * <p>
      * Selects nothing for {@code call} or {@code doCall} without arguments on
      * {@link PackedClosure.Fixed1}, so call sites fall back to {@link #invokeMethod}, which
-     * gives the closure's own answer: see {@link #selectsNoZeroArgumentCall}.
+     * gives the closure's own answer (a primitive parameter takes no implicit null).
      */
     @Override
     public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Object[] arguments, final boolean isCallToSuper) {
