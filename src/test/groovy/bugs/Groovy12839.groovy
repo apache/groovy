@@ -19,9 +19,14 @@
 package bugs
 
 import org.codehaus.groovy.control.CompilerConfiguration
+import org.codehaus.groovy.runtime.GroovyCategorySupport
 import org.codehaus.groovy.runtime.PackedClosure
+import org.junit.jupiter.api.parallel.ResourceLock
+import org.junit.jupiter.api.parallel.Resources
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+
+import java.util.concurrent.ConcurrentHashMap
 
 import static org.junit.jupiter.api.Assertions.assertEquals
 import static org.junit.jupiter.api.Assertions.assertFalse
@@ -33,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue
  * whatever the number of parameters. Each literal is compiled both ways and called with each
  * argument on each route; the two must give the same result or the same exception.
  */
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 final class Groovy12839 {
 
     /** Name to literal; the name starts with the kind of signature the cases below key on. */
@@ -44,6 +50,7 @@ final class Groovy12839 {
         'one Integer'              : "{ Integer i -> 'I:' + i }",
         'one Map'                  : "{ Map m -> 'M:' + m }",
         'one Runnable'             : "{ Runnable r -> 'R:' + (r != null) }",
+        'one Sam'                  : "{ Sam s -> 'Sam:' + (s == null ? null : s.go()) }",
         'one LinkedList'           : "{ LinkedList l -> 'LL:' + l }",
         'one Request'              : "{ Request request -> 'Q:' + request?.path }",
         'primitive byte'           : "{ byte b -> 'b:' + b }",
@@ -73,47 +80,52 @@ final class Groovy12839 {
         'two String'               : "{ String a, String b -> 'SS:' + a + '|' + b }",
         'two int'                  : "{ int a, int b -> 'ii:' + a + '|' + b }",
         'three untyped'            : "{ a, b, c -> 'ABC:' + a + '|' + b + '|' + c }",
+        'five untyped'             : "{ a, b, c, d, e -> 'U5:' + [a, b, c, d, e].join('|') }",
+        'five String'              : "{ String a, String b, String c, String d, String e -> 'S5:' + [a, b, c, d, e].join('|') }",
         'rest untyped, Object...'  : "{ a, Object... b -> 'AV:' + a + '|' + (b == null ? null : b.toList()) }",
         'rest List, Object...'     : "{ List a, Object... b -> 'LV:' + a + '|' + (b == null ? null : b.toList()) }",
         'rest String, Object...'   : "{ String a, Object... b -> 'StV:' + a + '|' + (b == null ? null : b.toList()) }",
         'rest String, String...'   : "{ String a, String... b -> 'SSV:' + a + '|' + (b == null ? null : b.toList()) }",
     ]
 
-    /** A single {@code List} argument, by name; made anew for each call. */
+    /** A single {@code List} argument, by name; made anew for each call (see {@link #outcomes}). */
     private static final Map<String, Closure<List>> LISTS = [
-        "['four']"           : { ['four'] },
-        '[]'                 : { [] },
-        "['a', 'b']"         : { ['a', 'b'] },
-        "['a', 'b', 'c']"    : { ['a', 'b', 'c'] },
-        '[1]'                : { [1] },
-        '[1, 2]'             : { [1, 2] },
-        '[1L]'               : { [1L] },
-        '[(byte) 1]'         : { [(byte) 1] },
-        '[(short) 1]'        : { [(short) 1] },
-        '[1.5f]'             : { [1.5f] },
-        '[1G]'               : { [1G] },
-        '[+infinity f]'      : { [Float.POSITIVE_INFINITY] },
-        '[-infinity f]'      : { [Float.NEGATIVE_INFINITY] },
-        'Float[] toArray'    : { new NarrowList(1.5f) },
-        'Byte[] toArray'     : { new NarrowList((byte) 1) },
-        'Character[] toArray': { new NarrowList((char) 'a') },
-        '[1.5G]'             : { [1.5G] },
-        '[1.5d]'             : { [1.5d] },
-        "[(char) 'a']"       : { [(char) 'a'] },
-        '[true]'             : { [true] },
-        '[null]'             : { [null] },
-        '[1, null]'          : { [1, null] },
-        "[['a']]"            : { [['a']] },
-        "[['a'], 'b']"       : { [['a'], 'b'] },
-        '[[k: 1]]'           : { [[k: 1]] },
-        '[GString]'          : { ["g${1}"] },
-        "['a', GString]"     : { ['a', "g${1}"] },
-        "[String[]]"         : { [['a'] as String[]] },
-        'LinkedList'         : { new LinkedList(['a']) },
-        'unmodifiable'       : { Collections.unmodifiableList(['a']) },
-        'Tuple0'             : { new Tuple0() },
-        'Tuple1'             : { new Tuple1('a') },
-        'Tuple2'             : { new Tuple2('a', 'b') },
+        "['four']"           : { -> ['four'] },
+        '[]'                 : { -> [] },
+        "['a', 'b']"         : { -> ['a', 'b'] },
+        "['a', 'b', 'c']"    : { -> ['a', 'b', 'c'] },
+        '[1]'                : { -> [1] },
+        '[1, 2]'             : { -> [1, 2] },
+        '[1L]'               : { -> [1L] },
+        '[(byte) 1]'         : { -> [(byte) 1] },
+        '[(short) 1]'        : { -> [(short) 1] },
+        '[1.5f]'             : { -> [1.5f] },
+        '[1G]'               : { -> [1G] },
+        '[+infinity f]'      : { -> [Float.POSITIVE_INFINITY] },
+        '[-infinity f]'      : { -> [Float.NEGATIVE_INFINITY] },
+        'Float[] toArray'    : { -> new NarrowList(1.5f) },
+        'Byte[] toArray'     : { -> new NarrowList((byte) 1) },
+        'Character[] toArray': { -> new NarrowList((char) 'a') },
+        '[1.5G]'             : { -> [1.5G] },
+        '[1.5d]'             : { -> [1.5d] },
+        "[(char) 'a']"       : { -> [(char) 'a'] },
+        '[true]'             : { -> [true] },
+        '[null]'             : { -> [null] },
+        '[1, null]'          : { -> [1, null] },
+        "[['a']]"            : { -> [['a']] },
+        "[['a'], 'b']"       : { -> [['a'], 'b'] },
+        '[[k: 1]]'           : { -> [[k: 1]] },
+        '[GString]'          : { -> ["g${1}"] },
+        "['a', GString]"     : { -> ['a', "g${1}"] },
+        "[String[]]"         : { -> [['a'] as String[]] },
+        'LinkedList'         : { -> new LinkedList(['a']) },
+        'unmodifiable'       : { -> Collections.unmodifiableList(['a']) },
+        'Tuple0'             : { -> new Tuple0() },
+        'Tuple1'             : { -> new Tuple1('a') },
+        'Tuple2'             : { -> new Tuple2('a', 'b') },
+        "['a' .. 'e']"       : { -> ['a', 'b', 'c', 'd', 'e'] },
+        "['a' .. 'd', GString]": { -> ['a', 'b', 'c', 'd', "g${1}"] },
+        '[closure]'          : { -> [{ -> 'go' }] },
     ]
 
     /** A list whose {@code toArray()} is typed by its one element, as a {@code List} may type it. */
@@ -134,6 +146,11 @@ final class Groovy12839 {
     /** The same routes without an argument; each ignores the one it is given. */
     private static final List<String> NO_ARGUMENT_ROUTES = ['callNone', 'callArrayNone', 'dynamicCallNone', 'dynamicParenthesesNone', 'dynamicDoCallNone']
 
+    /** Puts a category in scope; what it adds plays no part in the calls. */
+    static final class PerturbingCategory {
+        static String shout(String self) { self.toUpperCase() }
+    }
+
     private static String source(String annotations) {
         int k = 0
         String literals = CLOSURES.collect { name, literal ->
@@ -141,6 +158,7 @@ final class Groovy12839 {
         }.join('\n                    ')
         """
             class Request { String path }
+            interface Sam { Object go() }
             $annotations
             class Literals {
                 Map<String, Closure> make() {
@@ -153,6 +171,7 @@ final class Groovy12839 {
             }
             @groovy.transform.CompileStatic
             class Static {
+                private static final java.lang.reflect.Method CALL = Closure.getMethod('call', Object[].class)
                 static Object callObject(Closure c, Object a) { c.call(a) }
                 static Object callArray(Closure c, Object a) {
                     Object[] one = new Object[1]
@@ -160,7 +179,7 @@ final class Groovy12839 {
                     Object[] varargs = new Object[1]
                     varargs[0] = one
                     try {
-                        Closure.getMethod('call', Object[].class).invoke(c, varargs)
+                        CALL.invoke(c, varargs)
                     } catch (java.lang.reflect.InvocationTargetException e) {
                         throw e.cause
                     }
@@ -170,7 +189,7 @@ final class Groovy12839 {
                     Object[] varargs = new Object[1]
                     varargs[0] = new Object[0]
                     try {
-                        Closure.getMethod('call', Object[].class).invoke(c, varargs)
+                        CALL.invoke(c, varargs)
                     } catch (java.lang.reflect.InvocationTargetException e) {
                         throw e.cause
                     }
@@ -184,11 +203,20 @@ final class Groovy12839 {
                 static Object dynamicParenthesesNone(Closure c, Object ignored) { c() }
                 static Object dynamicDoCallNone(Closure c, Object ignored) { c.doCall() }
             }
-            [new Literals().make(), Static, Dynamic, { String path -> new Request(path: path) }]
+            [Literals, Static, Dynamic, { String path -> new Request(path: path) }]
         """
     }
 
+    /** The compiled classes by mode and packing switch: each costs a compilation, so once each. */
+    private static final Map<String, List> COMPILED = new ConcurrentHashMap<>()
+
+    /** The literals, made anew from the compiled classes, and the classes that call them. */
     private static List evaluate(String annotations, boolean flag) {
+        List compiled = COMPILED.computeIfAbsent("$annotations|$flag".toString()) { compile(annotations, flag) }
+        [((Class) compiled[0]).getDeclaredConstructor().newInstance().make(), compiled[1], compiled[2], compiled[3]]
+    }
+
+    private static List compile(String annotations, boolean flag) {
         String name = CompilerConfiguration.CLOSURE_PACKING
         String previous = System.getProperty(name)
         if (flag) System.setProperty(name, 'true') else System.clearProperty(name)
@@ -200,10 +228,14 @@ final class Groovy12839 {
     }
 
     /** The outcome of every case: the value returned, or the class of the exception thrown. */
-    private static Map<String, String> outcomes(List compiled, Map<String, Closure> arguments, Closure<Boolean> applies, List<String> routes) {
+    private static Map<String, String> outcomes(List compiled, Map<String, Closure> arguments, Closure<Boolean> applies,
+                                                List<String> routes, String perturbation) {
         def (Map<String, Closure> closures, Class statics, Class dynamics, Closure request) = compiled
+        if (perturbation == 'instance') {
+            closures.each { name, closure -> closure.metaClass = new DelegatingMetaClass(closure.metaClass) }
+        }
         Map<String, String> outcomes = [:]
-        closures.each { name, closure ->
+        Closure run = { -> closures.each { name, closure ->
             arguments.each { label, make ->
                 if (!applies(name, label)) return
                 routes.each { route ->
@@ -217,19 +249,25 @@ final class Groovy12839 {
                     outcomes["$name <- $label via $route".toString()] = outcome.replaceAll(/@[0-9a-f]+/, '@')
                 }
             }
+        } }
+        if (perturbation == 'category') {
+            GroovyCategorySupport.use(PerturbingCategory) { -> assertTrue(GroovyCategorySupport.hasCategoryInCurrentThread()); run() }
+        } else {
+            run()
         }
         outcomes
     }
 
     private static void assertSameOutcomes(String mode, String how, Map<String, Closure> arguments,
-                                           Closure<Boolean> applies = { name, label -> true }, List<String> routes = ROUTES) {
+                                           Closure<Boolean> applies = { name, label -> true }, List<String> routes = ROUTES,
+                                           String perturbation = null) {
         List unpacked = evaluate(mode, false)
         List packed = how == 'annotation' ? evaluate("$mode @groovy.transform.PackedClosures", false) : evaluate(mode, true)
         unpacked[0].each { name, closure -> assertFalse(closure instanceof PackedClosure, name) }
         packed[0].each { name, closure -> assertTrue(closure instanceof PackedClosure, name) }
 
-        Map<String, String> expected = outcomes(unpacked, arguments, applies, routes)
-        Map<String, String> actual = outcomes(packed, arguments, applies, routes)
+        Map<String, String> expected = outcomes(unpacked, arguments, applies, routes, perturbation)
+        Map<String, String> actual = outcomes(packed, arguments, applies, routes, perturbation)
         assertFalse(expected.isEmpty())
         List<String> differences = expected.findResults { key, value ->
             actual[key] == value ? null : "$key: closure class gives $value, packed closure gives ${actual[key]}".toString()
@@ -266,12 +304,17 @@ final class Groovy12839 {
     @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
     void testSingleArgumentThatIsNoList(String mode, String how) {
         Map<String, Closure> scalars = [
-            "'x'"     : { 'x' },
-            '1'       : { 1 },
-            'GString' : { "g${1}" },
-            '[k: 1]'  : { [k: 1] },
+            "'x'"     : { -> 'x' },
+            '1'       : { -> 1 },
+            'GString' : { -> "g${1}" },
+            '[k: 1]'  : { -> [k: 1] },
+            'closure' : { -> { -> 'go' } },
             'Request' : { Closure request -> request('/x') },
         ]
+        // A single value that is not a list, for an array parameter, still differs between the two
+        // forms in places ({ String[] a -> } called with 1 is a MissingMethodException as a class
+        // and an IllegalArgumentException packed). That is not list destructuring and is left for
+        // a separate issue, so array parameters are not compared here.
         assertSameOutcomes(mode, how, scalars) { String name, String label -> !name.startsWith('array') }
     }
 
@@ -290,6 +333,15 @@ final class Groovy12839 {
     @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
     void testNoArgument(String mode, String how) {
         assertSameOutcomes(mode, how, [none: { -> null }], { name, label -> true }, NO_ARGUMENT_ROUTES)
+    }
+
+    // a perturbed meta-object protocol sends a packed closure's calls through its metaclass: a
+    // category in scope, or a metaclass set on the instance, leaves every outcome as it was
+    @ParameterizedTest
+    @CsvSource(["'',category", "'',instance", '@groovy.transform.CompileStatic,category', '@groovy.transform.CompileStatic,instance'])
+    void testPerturbedMetaObjectProtocol(String mode, String perturbation) {
+        assertSameOutcomes(mode, 'annotation', LISTS + [null: { -> null }], { name, label -> true }, ROUTES, perturbation)
+        assertSameOutcomes(mode, 'annotation', [none: { -> null }], { name, label -> true }, NO_ARGUMENT_ROUTES, perturbation)
     }
 
     // null among several arguments, where the lone-argument rules play no part
