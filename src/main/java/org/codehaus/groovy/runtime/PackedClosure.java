@@ -614,9 +614,11 @@ public abstract class PackedClosure extends Closure<Object> {
     // It replaces the strict guard rather than coexisting with it: OpenClosure#create, the only
     // caller of openOver, always passes strict=false, so classic and strict exclude each other.
     private OpenClosure.ClassicResolver classic;
-    // Lazy: only the adapted (arity-mismatch) path needs it, and building it in the constructor
-    // would put an allocation on every closure creation and push <init> past the JIT's inline budget.
-    private ParameterTypes paramInfo;
+    // Lazy: only the out-of-line paths need it (an arity mismatch, and an argument that is not an
+    // instance of its parameter type and may be a List to destructure), and building it in the
+    // constructor would put an allocation on every closure creation and push <init> past the JIT's
+    // inline budget. Volatile, and published only once fully initialised: see paramInfo().
+    private volatile ParameterTypes paramInfo;
 
     /**
      * @param owner        the enclosing instance the hoisted method lives on (also used as thisObject;
@@ -941,8 +943,9 @@ public abstract class PackedClosure extends Closure<Object> {
 
     private Object coerceSoleSlow(final Object arg, final Class<?> t) {
         if (arg == null) throw loneNullRefused(); // only a primitive parameter gets here with null
-        if (arg instanceof List && !paramInfo().isValidMethod(new Class<?>[]{arg.getClass()})) {
-            return destructure((List<?>) arg, new Object[]{arg})[0];
+        if (arg instanceof List) {
+            Object[] sole = {arg};
+            if (!paramInfo().isValidMethod(sole)) return destructure((List<?>) arg, sole)[0];
         }
         return coerceArgSlow(arg, t);
     }
@@ -959,9 +962,16 @@ public abstract class PackedClosure extends Closure<Object> {
     private ParameterTypes paramInfo() {
         ParameterTypes info = paramInfo;
         if (info == null) {
-            // benign race: ParameterTypes is derived from the final parameterTypes, so any winner
-            // is equivalent
-            paramInfo = info = new ParameterTypes(parameterTypes);
+            // Racing initialisations build equivalent objects from the final parameterTypes, so any
+            // winner will do, but each must be complete before another thread can see it.
+            // ParameterTypes fills its fields lazily, and setParametersTypes writes isVargsMethod
+            // after the volatile parameterTypes, so a thread reading the shared object in the middle
+            // of that could see a stale isVargsMethod. Filling it here, before the volatile write
+            // that publishes it, leaves nothing to fill later. The checks also use the
+            // isValidMethod(Object[]) form, which reads the parameter types and not the flag.
+            info = new ParameterTypes(parameterTypes);
+            info.getParameterTypes();
+            paramInfo = info;
         }
         return info;
     }
@@ -984,7 +994,7 @@ public abstract class PackedClosure extends Closure<Object> {
      */
     private Object[] destructure(final List<?> list, final Object[] original) {
         Object[] elements = list.toArray();
-        if (!paramInfo().isValidMethod(MetaClassHelper.convertToTypeArray(elements))) {
+        if (!paramInfo().isValidMethod(elements)) {
             throw new MissingMethodException("doCall", getClass(), original);
         }
         Class<?>[] types = parameterTypes;
@@ -1087,11 +1097,10 @@ public abstract class PackedClosure extends Closure<Object> {
         // does not accept the list as it stands ({ a, Object... rest -> } does, and binds it to
         // a). A one-parameter closure's single argument never gets here; its list is coerceSole's.
         // A lone null no signature accepts is not a List to look into: see loneNullRefused.
-        if (provided.length == 1 && provided[0] == null && !info.isValidMethod(new Class<?>[1])) {
+        if (provided.length == 1 && provided[0] == null && !info.isValidMethod(provided)) {
             throw loneNullRefused();
         }
-        if (provided.length == 1 && provided[0] instanceof List
-                && !info.isValidMethod(new Class<?>[]{provided[0].getClass()})) {
+        if (provided.length == 1 && provided[0] instanceof List && !info.isValidMethod(provided)) {
             provided = destructure((List<?>) provided[0], original);
             Object[] all = new Object[base + arity];
             all[0] = receiver;
