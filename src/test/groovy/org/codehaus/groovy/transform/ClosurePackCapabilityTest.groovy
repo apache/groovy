@@ -20,6 +20,7 @@ package org.codehaus.groovy.transform
 
 import org.codehaus.groovy.control.CompilationUnit
 import org.codehaus.groovy.control.CompilerConfiguration
+import org.codehaus.groovy.control.MultipleCompilationErrorsException
 import org.codehaus.groovy.control.Phases
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.ClassReader
@@ -29,6 +30,7 @@ import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 
 import static org.junit.jupiter.api.Assertions.assertEquals
+import static org.junit.jupiter.api.Assertions.assertThrows
 import static org.junit.jupiter.api.Assertions.assertTrue
 
 /**
@@ -280,6 +282,49 @@ final class ClosurePackCapabilityTest {
             }'''
         assertEquals(0, closureClassCount(classNames('@groovy.transform.PackedClosures ' + src, false)))
         assertEquals(0, closureClassCount(classNames('@groovy.transform.CompileStatic ' + src, true)))
+    }
+
+    // GROOVY-12840
+    @Test
+    void closureNestedInOneReadingItsOwnArityDoesNotKeepTheEnclosingOneClassed() {
+        // a nested closure's maximumNumberOfParameters and parameterTypes describe its own literal
+        // whoever owns it: the nested closure keeps its class, the enclosing one still packs
+        String src = '''class D {
+                @groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)
+                def m() {
+                    def c = { -> [1].collect { int x -> [maximumNumberOfParameters, parameterTypes.toList(), getParameterTypes().length] } }
+                    [c.getClass().simpleName, c()]
+                }
+            }'''
+        assertEquals(['Fixed0', [[1, [Integer.TYPE], 1]]], eval(src, 'new D().m()', false))
+        assertEquals(['_m_closure1', [[1, [Integer.TYPE], 1]]],
+                eval(src.replace('@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)', ''),
+                        'new D().m()', false))
+    }
+
+    // GROOVY-12840
+    @Test
+    void plainWriteToAClosurePropertyWithoutSetterGoesToTheOwner() {
+        // Closure has no setter for owner, thisObject, maximumNumberOfParameters or parameterTypes, so a
+        // plain write to one of them goes to the owner like any other name and the closure packs; a
+        // compound assignment reads the closure's property first and keeps the class
+        String strict = '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'
+        ['owner', 'thisObject', 'maximumNumberOfParameters', 'parameterTypes'].each { String name ->
+            ['', '@groovy.transform.CompileStatic'].each { String mode ->
+                String src = """$mode class E {
+                        public Object $name = 0
+                        ANNOTATION def m() { Closure c = { int x -> $name = x }; c(5); [c.getClass().simpleName, this.@$name] }
+                    }"""
+                String label = "${mode ?: 'dynamic'}: $name"
+                assertEquals(['_m_closure1', 5], eval(src.replace('ANNOTATION', ''), 'new E().m()', false), label)
+                assertEquals(['Fixed1', 5], eval(src.replace('ANNOTATION', '@groovy.transform.PackedClosures'), 'new E().m()', false), label)
+                assertEquals(['Fixed1', 5], eval(src.replace('ANNOTATION', strict), 'new E().m()', false), label)
+            }
+            String compound = """class E { def $name = 0
+                    $strict def m() { def c = { int x -> $name += x }; c(5) } }"""
+            def e = assertThrows(MultipleCompilationErrorsException) { classNames(compound, false) }
+            assertTrue(e.message.contains('needs a real Closure'), e.message)
+        }
     }
 
     // GROOVY-12840

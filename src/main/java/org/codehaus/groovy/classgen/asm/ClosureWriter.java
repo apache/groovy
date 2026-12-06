@@ -558,6 +558,10 @@ public class ClosureWriter {
                 }
                 super.visitMethodCallExpression(call);
             }
+            @Override public void visitBinaryExpression(final BinaryExpression be) {
+                if (writesThroughOwner(be)) be.getRightExpression().visit(this);
+                else super.visitBinaryExpression(be);
+            }
             @Override public void visitVariableExpression(final VariableExpression ve) {
                 if (depth == 0 && namesClosureProperty(ve)) closureResolved[0] = true;
             }
@@ -1009,6 +1013,16 @@ public class ClosureWriter {
      * declined.
      */
     private static boolean isPackable(final ClosureExpression expression) {
+        return isPackable(expression, false);
+    }
+
+    /**
+     * @param nested whether {@code expression} is a closure nested in the one being decided: its own
+     *        {@code maximumNumberOfParameters} and {@code parameterTypes} (read as a property or through
+     *        their getters) keep it a class, but do not depend on who owns it, so they do not keep the
+     *        enclosing closure from being hoisted
+     */
+    private static boolean isPackable(final ClosureExpression expression, final boolean nested) {
         Statement code = expression.getCode();
         if (code == null) return false;
         // Default parameter values generate arity-overloaded doCall methods on a closure class;
@@ -1026,17 +1040,24 @@ public class ClosureWriter {
                 // equivalent for owner-chain resolution, but not for a nested body that names
                 // owner/delegate/thisObject explicitly -- so the outer packs only if every nested
                 // closure is itself packable.
-                if (!isPackable(e)) ok[0] = false;
+                if (!isPackable(e, true)) ok[0] = false;
+            }
+            @Override public void visitBinaryExpression(final BinaryExpression be) {
+                if (writesThroughOwner(be)) be.getRightExpression().visit(this);
+                else super.visitBinaryExpression(be);
             }
             @Override public void visitVariableExpression(final VariableExpression ve) {
                 // NB: metaClass resolves against the closure object ITSELF (per-closure-class
                 // identity), which the shared adapter cannot reproduce, so it declines like the
                 // other properties of the closure
-                if (ve.isSuperExpression() || namesClosureProperty(ve)) ok[0] = false;
+                if (ve.isSuperExpression()
+                        || (namesClosureProperty(ve) && !(nested && OWN_ARITY_PROPERTIES.contains(ve.getName())))) ok[0] = false;
             }
             @Override public void visitMethodCallExpression(final MethodCallExpression call) {
                 // implicit-this accessor/mutator forms of the same pseudo-properties, e.g. getDelegate()
-                if (call.isImplicitThis() && FORBIDDEN_CLOSURE_CALLS.contains(call.getMethodAsString())) ok[0] = false;
+                String name = call.getMethodAsString();
+                if (call.isImplicitThis() && FORBIDDEN_CLOSURE_CALLS.contains(name)
+                        && !(nested && OWN_ARITY_GETTERS.contains(name))) ok[0] = false;
                 super.visitMethodCallExpression(call);
             }
             @Override public void visitConstructorCallExpression(final ConstructorCallExpression cce) {
@@ -1063,6 +1084,20 @@ public class ClosureWriter {
         if (!CLOSURE_PROPERTY_NAMES.contains(ve.getName())) return false;
         Variable av = ve.getAccessedVariable();
         return !(av instanceof Parameter || av instanceof VariableExpression);
+    }
+
+    /**
+     * Whether {@code be} is a plain assignment ({@code =}) to a bare name of a property that
+     * {@code Closure} has no setter for ({@code owner}, {@code thisObject},
+     * {@code maximumNumberOfParameters}, {@code parameterTypes}). {@code Closure#setProperty} hands
+     * such a write to the owner/delegate chain like any other name, so it is no use of the closure;
+     * a compound assignment reads the property first and still is.
+     */
+    private static boolean writesThroughOwner(final BinaryExpression be) {
+        return be.getOperation().getType() == Types.ASSIGN
+                && be.getLeftExpression() instanceof VariableExpression ve
+                && CLOSURE_PROPERTY_NAMES.contains(ve.getName())
+                && !CLOSURE_WRITABLE_PROPERTY_NAMES.contains(ve.getName());
     }
 
     private static Set<String> capturedNames(final ClosureExpression expression) {
@@ -1147,6 +1182,13 @@ public class ClosureWriter {
     /** Properties of {@code Closure}, named by its getters, e.g. {@code maximumNumberOfParameters}. */
     private static final Set<String> CLOSURE_PROPERTY_NAMES = new HashSet<>();
 
+    /** Properties of {@code Closure} that it also has a setter for, e.g. {@code delegate}. */
+    private static final Set<String> CLOSURE_WRITABLE_PROPERTY_NAMES = new HashSet<>();
+
+    /** Properties of a closure that describe its own literal, whoever owns it. */
+    private static final Set<String> OWN_ARITY_PROPERTIES = Set.of("maximumNumberOfParameters", "parameterTypes");
+    private static final Set<String> OWN_ARITY_GETTERS = Set.of("getMaximumNumberOfParameters", "getParameterTypes");
+
     private static final Set<String> OBJECT_METHOD_NAMES = new HashSet<>();
 
     /** GDK methods whose {@code Closure} versions call the closure's owner, so the receiver does not matter. */
@@ -1161,6 +1203,8 @@ public class ClosureWriter {
             CLOSURE_METHOD_NAMES.add(name);
             if (name.startsWith("get") && name.length() > 3 && m.getParameterCount() == 0) {
                 CLOSURE_PROPERTY_NAMES.add(BeanUtils.decapitalize(name.substring(3)));
+            } else if (name.startsWith("set") && name.length() > 3 && m.getParameterCount() == 1) {
+                CLOSURE_WRITABLE_PROPERTY_NAMES.add(BeanUtils.decapitalize(name.substring(3)));
             }
         }
         CLOSURE_METHOD_NAMES.add("doCall");
