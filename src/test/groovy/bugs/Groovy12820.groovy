@@ -79,7 +79,7 @@ final class Groovy12820 {
             'def m(In other) { other[2] += "w" }'       : 'Cannot find matching method Box$In#getAt(int)',
             'def m(In other) { other[2]++ }'            : 'Cannot find matching method Box$In#getAt(int)',
             'def m(In other) { other[2] ?= "e" }'       : 'Cannot find matching method Box$In#getAt(int)',
-            'def m(In other) { other[2] = "v" }'        : 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { other[2] = "v" }'        : 'Cannot find matching method Box$In#putAt(int, java.lang.String)',
             'String getAt(int i) { "in" }; def m(In other) { other[2] = "v" }': 'Cannot find matching method Box$In#putAt(int, java.lang.String)',
             'class Deep { def m(Deep other) { other[2] } }'                  : 'Cannot find matching method Box$In$Deep#getAt(int)',
             'def m() { def c = { -> new Object() { def n() { this[2] } } } }': 'Cannot find matching method Box$In$1#getAt(int)',
@@ -156,6 +156,26 @@ final class Groovy12820 {
             assert a.inner().read(b.inner()) == 42
             assert a.inner().destructure(b.inner()) == 84
         '''
+
+        assertScript BOX.replace('MODE', mode).replace('MEMBER', '''
+            String value
+            void putAt(int i, String s) { value = s }
+            def write(In other) { other[2] = 'w'; other.value }
+        ''') + '''
+            def a = new Box('A'), b = new Box('B')
+            assert a.inner().write(b.inner()) == 'w'
+            assert b.id == 'B'
+        '''
+
+        assertScript """
+            $mode
+            class Top {
+                String value
+                void putAt(int i, String s) { value = s }
+                static String write(Top top) { top[2] = 'w'; top.value }
+            }
+            assert Top.write(new Top()) == 'w'
+        """
     }
 
     @ParameterizedTest
