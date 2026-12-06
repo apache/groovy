@@ -48,6 +48,10 @@ final class Groovy12839 {
         'one String, two captures' : "{ String s -> cap + n + ':' + s }",
         'one String, written'      : "{ String s -> n += 1; cap + n + ':' + s }",
         'one Integer'              : "{ Integer i -> 'I:' + i }",
+        'one Long'                 : "{ Long l -> 'L:' + l }",
+        'one Float'                : "{ Float f -> 'F:' + f }",
+        'one Double'               : "{ Double d -> 'D:' + d }",
+        'one BigDecimal'           : "{ BigDecimal d -> 'BD:' + d }",
         'one Map'                  : "{ Map m -> 'M:' + m }",
         'one Runnable'             : "{ Runnable r -> 'R:' + (r != null) }",
         'one Sam'                  : "{ Sam s -> 'Sam:' + (s == null ? null : s.go()) }",
@@ -309,6 +313,17 @@ final class Groovy12839 {
             'GString' : { -> "g${1}" },
             '[k: 1]'  : { -> [k: 1] },
             'closure' : { -> { -> 'go' } },
+            '(byte) 1': { -> (byte) 1 },
+            '(short) 3': { -> (short) 3 },
+            '1L'      : { -> 1L },
+            '1.5f'    : { -> 1.5f },
+            '1.5d'    : { -> 1.5d },
+            '1.5G'    : { -> 1.5G },
+            '1G'      : { -> 1G },
+            '2G ** 70': { -> 2G ** 70 },
+            '+infinity f': { -> Float.POSITIVE_INFINITY },
+            '-infinity f': { -> Float.NEGATIVE_INFINITY },
+            "(char) 'a'": { -> (char) 'a' },
             'Request' : { Closure request -> request('/x') },
         ]
         // A single value that is not a list, for an array parameter, still differs between the two
@@ -316,6 +331,12 @@ final class Groovy12839 {
         // and an IllegalArgumentException packed). That is not list destructuring and is left for
         // a separate issue, so array parameters are not compared here.
         assertSameOutcomes(mode, how, scalars) { String name, String label -> !name.startsWith('array') }
+        // A BigDecimal out of the range of a float or double parameter is the IllegalArgumentException
+        // of the closure class's coerceArgument through Closure#call, and Infinity through a dynamic
+        // call site, which converts it otherwise. A packed closure cannot tell the routes apart, and
+        // takes the metaclass's answer.
+        assertSameOutcomes(mode, how, ['1e400G': { -> 1e400G }], { String name, String label -> !name.startsWith('array') },
+            ['callObject', 'callArray'])
     }
 
     // null binds to a parameter of a reference type and to a trailing array as the array; where

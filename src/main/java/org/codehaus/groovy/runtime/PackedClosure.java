@@ -22,7 +22,9 @@ import groovy.lang.Closure;
 import groovy.lang.MissingMethodException;
 import org.apache.groovy.internal.util.UncheckedThrow;
 import org.codehaus.groovy.classgen.asm.util.TypeUtil;
+import org.codehaus.groovy.reflection.CachedClass;
 import org.codehaus.groovy.reflection.ParameterTypes;
+import org.codehaus.groovy.reflection.ReflectionCache;
 import org.codehaus.groovy.reflection.stdclasses.CachedSAMClass;
 import org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation;
 
@@ -1089,6 +1091,20 @@ public abstract class PackedClosure extends Closure<Object> {
             Object boxed = Array.newInstance(t.getComponentType(), 1);
             Array.set(boxed, 0, arg);
             return boxed;
+        }
+        // A number for a number parameter (the wrapper of a primitive one included) is accepted
+        // and converted by the parameter's CachedClass, as the closure class's method selection
+        // (ParameterTypes#isValidMethod) and invocation (CachedClass#coerceArgument) do.
+        // MetaClassHelper.isAssignableFrom refuses a BigDecimal or BigInteger for a float, and
+        // castToType a float infinity for a double, where the closure class takes both; an
+        // infinite BigDecimal is coerceArgument's IllegalArgumentException, as it is there.
+        if (arg instanceof Number && Number.class.isAssignableFrom(t)) {
+            CachedClass parameter = ReflectionCache.getCachedClass(t);
+            if (parameter.isAssignableFrom(arg.getClass())) {
+                Object converted = parameter.coerceArgument(arg);
+                if (t.isInstance(converted)) return converted;
+            }
+            throw new MissingMethodException("doCall", getClass(), new Object[]{arg});
         }
         // a Closure argument coerces to a SAM-interface parameter (metaclass selection accepts
         // Closure for SAM params -- e.g. action.run({->}) into { Proc it -> it.doSomething() });
