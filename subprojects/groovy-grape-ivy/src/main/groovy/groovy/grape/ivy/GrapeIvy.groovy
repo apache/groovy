@@ -945,7 +945,7 @@ class GrapeIvy implements GrapeEngine {
     @Override
     Map[] listDependencies(ClassLoader classLoader) {
         List<? extends Map> results = loadedDeps[classLoader]?.collect { IvyGrabRecord grabbed ->
-            def dep = [
+            Map<String, Object> dep = [
                     group  : grabbed.mrid.getOrganisation(),
                     module : grabbed.mrid.getName(),
                     version: grabbed.mrid.getRevision()
