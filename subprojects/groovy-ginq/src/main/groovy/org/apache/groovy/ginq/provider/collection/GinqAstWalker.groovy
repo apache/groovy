@@ -1137,6 +1137,9 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
                             return expr
                         }
                         if (isExpression(expr, VariableExpression, PropertyExpression)) {
+                            if (isUnderGroupExpression(expr instanceof CastExpression ? expr.expression : expr)) {
+                                return expr
+                            }
                             def rootObjectExpression = findRootObjectExpression(expr).text
                             if (rootObjectExpression !in getGroupNameList() && rootObjectExpression in getAliasNameList()) {
                                 collectSyntaxError(new GinqSyntaxError(
@@ -1167,6 +1170,22 @@ class GinqAstWalker implements GinqAstVisitor<Expression>, SyntaxErrorReportable
                 })
             }
         }
+    }
+
+    /**
+     * Checks whether a property chain is a grouped expression, or a property of one, e.g. {@code r.k} or {@code r.k.u}
+     * after {@code groupby r.k}; it has one value per group whether or not the grouped expression has an alias.
+     */
+    private boolean isUnderGroupExpression(Expression expr) {
+        List<String> groupExpressionTextList =
+                ((ArgumentListExpression) currentGinqExpression.groupExpression.classifierExpr).expressions
+                        .collect { transformCol(it).v1.text }
+        for (Expression e = expr; e instanceof PropertyExpression; e = ((PropertyExpression) e).objectExpression) {
+            if (e.text in groupExpressionTextList) {
+                return true
+            }
+        }
+        false
     }
 
     private static Tuple2<Expression, Expression> transformCol(Expression e) {
