@@ -191,13 +191,19 @@ public abstract class PackedClosure extends Closure<Object> {
          * Coerces {@code a} to the first stored parameter type and invokes
          * the hoisted method with that one value.
          * <p>
-         * A parameter type of {@code Object}, a null argument, or an argument
-         * that is already an instance of the parameter type is passed through.
-         * A {@link List} the parameter type does not accept is destructured: its
-         * one element is the argument, as on a generated closure class. Every other
-         * value is coerced with the metaclass rules used for a
-         * generated closure, and a value that cannot be coerced raises
-         * {@link MissingMethodException}. No captured values use the
+         * A parameter type of {@code Object}, an argument that is already an
+         * instance of the parameter type, or a null argument for a reference
+         * parameter type is passed through. A null argument for a primitive
+         * parameter type raises {@link NullPointerException}, as on a generated
+         * closure class. A {@link List} the parameter type does not accept is
+         * destructured, as on a generated closure class: its one element is the
+         * argument, a list no signature accepts the elements of raises
+         * {@link MissingMethodException}, and one whose elements the closure class
+         * would select but could not be passed as they are (a {@code GString} for
+         * a {@code String}, or no element at all) raises
+         * {@link IllegalArgumentException}. Every other value is coerced with the
+         * metaclass rules used for a generated closure, and a value that cannot be
+         * coerced raises {@link MissingMethodException}. No captured values use the
          * one-value dispatch table, one captured value uses the two-value
          * table with the capture before the argument, and any further
          * captures are packed with the receiver and the argument for the
@@ -273,11 +279,11 @@ public abstract class PackedClosure extends Closure<Object> {
         /**
          * Coerces the implicit parameter and invokes the hoisted method with it.
          * <p>
-         * A parameter type of {@code Object}, a null argument, or an argument
-         * that is already an instance of the parameter type is passed through.
-         * Every other value is coerced with the metaclass rules used for a
-         * generated closure, and a value that cannot be coerced raises
-         * {@link MissingMethodException}. No captured values use the
+         * The argument goes through the same coercion as the one argument of
+         * {@link Fixed1#doCall(Object)}. The implicit parameter is stored as
+         * {@code Object}, as a generated closure class declares it, so in practice
+         * every argument, a null or a {@link List} included, is passed through as
+         * it stands. No captured values use the
          * one-value dispatch table, one captured value uses the two-value
          * table with the capture before the argument, and any further
          * captures are packed with the receiver and the argument for the
@@ -526,10 +532,15 @@ public abstract class PackedClosure extends Closure<Object> {
          * {@code Object[]} supplies that array as {@code args}, so its
          * elements are the call arguments. An exact stored parameter count
          * coerces each value and dispatches. When the argument list holds one
-         * {@link List} the signature does not accept as it stands, that list is spread.
-         * A trailing array parameter collects extra arguments, and a call one
-         * argument short of that signature supplies an empty array for it.
-         * A non-array one-parameter call with no arguments binds null.
+         * {@link List} the signature does not accept as it stands, its elements
+         * are the arguments, as on a generated closure class: elements no
+         * signature accepts raise {@link MissingMethodException}, and elements the
+         * closure class would select but could not be passed as they are (a
+         * {@code GString} for a {@code String}, a missing or extra element) raise
+         * {@link IllegalArgumentException}. A lone null argument no signature
+         * accepts raises {@link NullPointerException}, as on a generated closure
+         * class. A trailing array parameter collects extra arguments, and a call
+         * one argument short of that signature supplies an empty array for it.
          * An argument list that still does not fit, or a value that cannot
          * be coerced, raises {@link MissingMethodException}. An exception
          * thrown by the hoisted method propagates to the caller.
@@ -865,8 +876,9 @@ public abstract class PackedClosure extends Closure<Object> {
         Object[] provided = (args != null) ? args : EMPTY;
         int arity = maximumNumberOfParameters; // direct field reads: cheaper than the virtual getters
         // the caller supplied exactly the declared number of arguments (the common each()/collect()
-        // call): skip the List-destructuring, correctArguments and vararg-collection adaptation --
-        // the dispatch table's case does any primitive unboxing -- and dispatch
+        // call): skip correctArguments and vararg-collection adaptation -- the dispatch table's
+        // case does any primitive unboxing -- and dispatch. A lone argument still goes through
+        // coerceSole, whose out-of-line tail destructures a List the parameter does not accept.
         if (provided.length != arity) return doCallAdapted(provided, arity);
         if (arity == 1) return dispatchOne(coerceSole(provided[0]));
         Class<?>[] types = parameterTypes;
