@@ -926,9 +926,9 @@ public abstract class PackedClosure extends Closure<Object> {
         // hot-path shape matters: this inlines into the call lanes, so it is a few cheap tests
         // with everything rare out-of-line (a primitive parameter fails isInstance and re-checks
         // against its wrapper in the tail, exactly as metaclass selection autoboxes). null binds
-        // to any reference type; only null for a primitive parameter leaves the lane.
-        if (t == Object.class || t.isInstance(arg)) return arg;
-        if (arg == null && !t.isPrimitive()) return null;
+        // to any reference type; only null for a primitive parameter leaves the lane. One fused
+        // test keeps the method within the JIT's MaxInlineSize.
+        if (t == Object.class || t.isInstance(arg) || (arg == null && !t.isPrimitive())) return arg;
         return coerceArgSlow(arg, t);
     }
 
@@ -938,13 +938,15 @@ public abstract class PackedClosure extends Closure<Object> {
     // instance of the parameter type goes on to ask whether it is a List to destructure.
     final Object coerceSole(final Object arg) {
         Class<?> t = parameterTypes[0];
-        if (t == Object.class || t.isInstance(arg)) return arg;
-        if (arg == null && !t.isPrimitive()) return null;
+        if (t == Object.class || t.isInstance(arg) || (arg == null && !t.isPrimitive())) return arg;
         return coerceSoleSlow(arg, t);
     }
 
     private Object coerceSoleSlow(final Object arg, final Class<?> t) {
         if (arg == null) throw loneNullRefused(); // only a primitive parameter gets here with null
+        // a primitive parameter given its own wrapper ({ int x -> }.call(1)) is the common case
+        // here, and a wrapper is never a List: settle it before the List test
+        if (t.isPrimitive() && TypeUtil.autoboxType(t).isInstance(arg)) return arg;
         if (arg instanceof List) {
             Object[] sole = {arg};
             if (!paramInfo().isValidMethod(sole)) return destructure((List<?>) arg, sole)[0];
