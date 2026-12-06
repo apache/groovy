@@ -1050,12 +1050,6 @@ public class StaticInvocationWriter extends InvocationWriter {
     }
 
     /**
-     * Loads the receiver of a method of {@code Object} for the closure being generated, or for
-     * the closure that the lambda being generated captured: the closure itself when it has
-     * neither an owner nor a delegate, else its this object, or its owner when that is
-     * {@code null}, or the closure itself when both are.
-     */
-    /**
      * The this object of the closure being generated, read with {@code getThisObject()} (its type is
      * the expected one, for the expressions built on it): never a local variable, parameter or captured
      * variable of the closure that happens to be named {@code thisObject}.
@@ -1087,6 +1081,12 @@ public class StaticInvocationWriter extends InvocationWriter {
         }
     }
 
+    /**
+     * Loads the receiver of a method of {@code Object} for the closure being generated, or for
+     * the closure that the lambda being generated captured: the closure itself when it has
+     * neither an owner nor a delegate, else its this object, or its owner when that is
+     * {@code null}, or the closure itself when both are.
+     */
     private class ThisObjectOwnerOrClosureExpression extends Expression {
         private final Expression thisObject;
 
