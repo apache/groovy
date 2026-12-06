@@ -958,6 +958,32 @@ final class Jep361SwitchExpressionTest {
         }
     }
 
+    // GROOVY-12845: a transform may have added the returns already
+    @Test
+    void earlyYieldInReturnPositionWhenReturnsAreAddedTwice() {
+        def script = '''
+            def pick(boolean flag) {
+                switch (1) {
+                    case 1 -> {
+                        if (flag) yield 'first'
+                        yield 'second'
+                    }
+                }
+            }
+            assert pick(true) == 'first'
+            assert pick(false) == 'second'
+        '''
+        [new CompilerConfiguration(), staticConfig()].each { config ->
+            config.addCompilationCustomizers(new CompilationCustomizer(CompilePhase.CANONICALIZATION) {
+                @Override
+                void call(SourceUnit source, GeneratorContext context, ClassNode classNode) {
+                    classNode.methods.each { new ReturnAdder().visitMethod(it) }
+                }
+            })
+            new GroovyShell(config).evaluate(script)
+        }
+    }
+
     // stands in for a transform that adds a statement to the start of each lowered early yield
     private static CompilationCustomizer prependToEarlyYields() {
         new CompilationCustomizer(CompilePhase.CANONICALIZATION) {

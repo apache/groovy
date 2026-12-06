@@ -39,8 +39,9 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 public class ConfigurationSetup {
 
     /**
-     * Adds an instance field which allows to control whether GContract assertions
+     * Adds a static field which allows to control whether GContract assertions
      * are enabled or not. Before assertions are evaluated this field will be checked.
+     * The field of an interface is public, as the JVM requires.
      *
      * @param type the current {@link ClassNode}
      * @see Configurator
@@ -48,7 +49,8 @@ public class ConfigurationSetup {
     public void init(final ClassNode type) {
         Validate.notNull(type);
         StaticMethodCallExpression checkAssertionsEnabledMethodCall = callX(ClassHelper.makeWithoutCaching(Configurator.class), "checkAssertionsEnabled", args(constX(type.getName())));
-        final FieldNode fieldNode = type.addField(BaseVisitor.GCONTRACTS_ENABLED_VAR, Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC | Opcodes.ACC_FINAL, ClassHelper.boolean_TYPE, checkAssertionsEnabledMethodCall);
+        final int visibility = type.isInterface() ? Opcodes.ACC_PUBLIC : 0;
+        final FieldNode fieldNode = type.addField(BaseVisitor.GCONTRACTS_ENABLED_VAR, visibility | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC | Opcodes.ACC_FINAL, ClassHelper.boolean_TYPE, checkAssertionsEnabledMethodCall);
         fieldNode.setSynthetic(true);
     }
 }

@@ -18,13 +18,11 @@
  */
 package bugs
 
-import groovy.transform.CompileStatic
 import org.junit.jupiter.api.Test
 
 import static groovy.test.GroovyAssert.assertScript
 import static groovy.test.GroovyAssert.shouldFail
 
-@CompileStatic
 final class Groovy4418 {
 
     @Test
@@ -42,7 +40,8 @@ final class Groovy4418 {
         '''
     }
 
-    @Test // GROOVY-6183
+    // GROOVY-6183
+    @Test
     void testStaticAttributeAccess() {
         assertScript '''
             class A {
@@ -57,7 +56,8 @@ final class Groovy4418 {
         '''
     }
 
-    @Test // GROOVY-8385
+    // GROOVY-8385
+    @Test
     void testParentClassStaticAttributeSetAccess() {
         assertScript '''
             class A {
@@ -106,7 +106,8 @@ final class Groovy4418 {
         '''
     }
 
-    @Test // GROOVY-8385
+    // GROOVY-8385
+    @Test
     void testParentClassNonStaticAttributeSetAccess() {
         assertScript '''
             class A {
@@ -155,7 +156,8 @@ final class Groovy4418 {
         '''
     }
 
-    @Test // GROOVY-8385
+    // GROOVY-8385
+    @Test
     void testParentClassPrivateStaticAttributeSetAccess() {
         shouldFail MissingFieldException, '''
             class A {
@@ -164,7 +166,7 @@ final class Groovy4418 {
                 static void setP(value) { p = 2 }
             }
             class B extends A {
-              def m() { this.@p = 1 }
+                def m() { this.@p = 1 }
             }
             assert A.@p == null
             new B().m()
@@ -173,7 +175,8 @@ final class Groovy4418 {
         '''
     }
 
-    @Test // GROOVY-8385
+    // GROOVY-8385
+    @Test
     void testParentClassPrivateNonStaticAttributeSetAccess() {
         shouldFail MissingFieldException, '''
             class A {
@@ -182,7 +185,7 @@ final class Groovy4418 {
                 void setP(value) { p = 2 }
             }
             class B extends A {
-              def m() { this.@p = 1 }
+                def m() { this.@p = 1 }
             }
             def b = new B()
             assert b.@p == null

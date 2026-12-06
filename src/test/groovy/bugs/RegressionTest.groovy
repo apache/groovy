@@ -115,7 +115,7 @@ final class RegressionTest {
     }
 
     // GROOVY-3056: Cannot override getter of property starting with "_" using ExpandoMetaClass
-    @NotYetImplemented @Test
+    @Test
     void testGroovy3056() {
         assertScript '''
             class TestClass {
@@ -166,7 +166,7 @@ final class RegressionTest {
 
     // GROOVY-3250: StackOverflowError in List and Map formatting
     @Timeout(value = 5, unit = TimeUnit.SECONDS)
-    @NotYetImplemented @Test
+    @Test
     void testGroovy3250() {
         assertScript '''
             import org.codehaus.groovy.runtime.InvokerHelper
@@ -198,7 +198,7 @@ final class RegressionTest {
     }
 
     // GROOVY-3351: Curried MethodClosure with default parameters wont work
-    @NotYetImplemented @Test
+    @Test
     void testGroovy3351() {
         assertScript '''
             class Foo {
@@ -273,7 +273,7 @@ final class RegressionTest {
     }
 
     // GROOVY-3905: XMLNodePrinter doesn't keep namespace required for attribute value
-    @NotYetImplemented @Test
+    @Test
     void testGroovy3905() {
         def xml = '''<ns2:getTableReport xmlns:ns2="http://www.jdisc.com">
                 <ns2:genericFilters xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="ns2:containsCondition">

@@ -3479,6 +3479,15 @@
                     "deprecated-since": null,
                     "tombstone": null,
                     "type": "org.apache.groovy.contracts.util.FieldValues"
+                },
+                {
+                    "kind": "method",
+                    "name": "<init>",
+                    "descriptor": "(Ljava/lang/String;)V",
+                    "since": "6.0.2",
+                    "deprecated-since": null,
+                    "tombstone": null,
+                    "type": "org.apache.groovy.contracts.util.OldProperties"
                 }
             ]
         },

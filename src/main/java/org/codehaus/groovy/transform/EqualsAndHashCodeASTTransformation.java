@@ -361,18 +361,38 @@ public class EqualsAndHashCodeASTTransformation extends AbstractASTTransformatio
 
     private static void createCanEqual(ClassNode cNode) {
         boolean hasExistingCanEqual = hasDeclaredMethod(cNode, CAN_EQUAL, 1);
-        if (hasExistingCanEqual && hasDeclaredMethod(cNode, UNDER_CAN_EQUAL, 1)) return;
+        // GEP-21 Shape C: a stubber may have inserted a placeholder canEqual at
+        // CONVERSION so the @EqualsAndHashCode-generated method appears in the
+        // joint compilation stub. Treat that placeholder as "not yet generated"
+        // so we replace its body below.
+        MethodNode stubberCanEqualPlaceholder = null;
+        if (hasExistingCanEqual) {
+            MethodNode existing = findDeclaredMethod(cNode, CAN_EQUAL, 1);
+            if (StubberSupport.isStub(existing)) {
+                stubberCanEqualPlaceholder = existing;
+                hasExistingCanEqual = false;
+            } else if (hasDeclaredMethod(cNode, UNDER_CAN_EQUAL, 1) || AnnotatedNodeUtils.isGenerated(existing)) {
+                return;
+            }
+        }
 
         final BlockStatement body = new BlockStatement();
         VariableExpression other = varX("other");
         body.addStatement(returnS(isInstanceOfX(other, nonGeneric(cNode))));
-        MethodNode canEqual = addGeneratedMethod(cNode,
-                hasExistingCanEqual ? UNDER_CAN_EQUAL : CAN_EQUAL,
-                hasExistingCanEqual ? ACC_PRIVATE : ACC_PUBLIC,
-                ClassHelper.boolean_TYPE,
-                params(param(OBJECT_TYPE, other.getName())),
-                ClassNode.EMPTY_ARRAY,
-                body);
+        MethodNode canEqual;
+        if (stubberCanEqualPlaceholder != null) {
+            stubberCanEqualPlaceholder.setCode(body);
+            StubberSupport.clearStub(stubberCanEqualPlaceholder);
+            canEqual = stubberCanEqualPlaceholder;
+        } else {
+            canEqual = addGeneratedMethod(cNode,
+                    hasExistingCanEqual ? UNDER_CAN_EQUAL : CAN_EQUAL,
+                    hasExistingCanEqual ? ACC_PRIVATE : ACC_PUBLIC,
+                    ClassHelper.boolean_TYPE,
+                    params(param(OBJECT_TYPE, other.getName())),
+                    ClassNode.EMPTY_ARRAY,
+                    body);
+        }
         // don't null check this: prefer false to IllegalArgumentException
         NullCheckASTTransformation.markAsProcessed(canEqual);
     }

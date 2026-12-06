@@ -50,7 +50,7 @@ public class GroovyLangLexer extends GroovyLexer {
      * @param input the character stream
      */
     public GroovyLangLexer(CharStream input) {
-        super(input);
+        super(input, false);
 
         this.setInterpreter(new PositionAdjustingLexerATNSimulator(this, LexerAtnManager.INSTANCE.getATN()));
     }
@@ -80,13 +80,17 @@ public class GroovyLangLexer extends GroovyLexer {
     @Override
     public Token nextToken() {
         if (_hitEOF && isGStringDollarSelectorMode()) {
-            throw new GroovySyntaxError(
-                    illegalGStringDollarMessage(Token.EOF),
-                    GroovySyntaxError.LEXER,
-                    getLine(),
-                    getCharPositionInLine() + 1);
+            throw illegalGStringDollarAtEof();
         }
         return super.nextToken();
+    }
+
+    private GroovySyntaxError illegalGStringDollarAtEof() {
+        return new GroovySyntaxError(
+                illegalGStringDollarMessage(Token.EOF),
+                GroovySyntaxError.LEXER,
+                getLine(),
+                getCharPositionInLine() + 1);
     }
 
     /**

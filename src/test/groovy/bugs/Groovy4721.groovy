@@ -25,9 +25,10 @@ import static groovy.test.GroovyAssert.assertScript
 import static groovy.test.GroovyAssert.shouldFail
 
 final class Groovy4721 {
+
     @Test
     void testAccessingVariableInFinallyBlock_1() {
-        def err = shouldFail '''\
+        def err = shouldFail '''
             class MyClass {
                 def myMethod() {
                     try {
@@ -45,7 +46,7 @@ final class Groovy4721 {
 
     @Test
     void testAccessingVariableInFinallyBlock_2() {
-        def err = shouldFail '''\
+        def err = shouldFail '''
             class MyClass {
                 def myMethod() {
                     try {
@@ -64,7 +65,7 @@ final class Groovy4721 {
 
     @Test
     void testAccessingVariableInFinallyBlock_3() {
-        def err = shouldFail '''\
+        def err = shouldFail '''
             class MyClass {
                 def myMethod() {
                     try {
@@ -83,7 +84,7 @@ final class Groovy4721 {
 
     @Test
     void testAccessingVariableInFinallyBlock_4() {
-        assertScript '''\
+        assertScript '''
             class MyClass {
                 def myMethod() {
                     try {
@@ -100,7 +101,7 @@ final class Groovy4721 {
 
     @Test
     void testAccessingVariableInFinallyBlock_5() {
-        assertScript '''\
+        assertScript '''
             class MyClass {
                 def myMethod() {
                     try {
@@ -140,7 +141,7 @@ final class Groovy4721 {
         }
 
         JavaShell js = new JavaShell()
-        final mcn = "tests.TryFinallyJavaTest"
+        final mcn = 'tests.TryFinallyJavaTest'
         js.compile(mcn, "package tests;\n${declareClass('Java')}")
 
         new GroovyShell(js.getClassLoader()).evaluate """\
@@ -180,7 +181,7 @@ final class Groovy4721 {
         }
 
         JavaShell js = new JavaShell()
-        final mcn = "tests.TryFinallyJavaTest"
+        final mcn = 'tests.TryFinallyJavaTest'
         js.compile(mcn, "package tests;\n${declareClass('Java')}")
 
         new GroovyShell(js.getClassLoader()).evaluate """\
@@ -226,7 +227,7 @@ final class Groovy4721 {
         }
 
         JavaShell js = new JavaShell()
-        final mcn = "tests.TryFinallyJavaTest"
+        final mcn = 'tests.TryFinallyJavaTest'
         js.compile(mcn, "package tests;\n${declareClass('Java')}")
 
         new GroovyShell(js.getClassLoader()).evaluate """\
@@ -273,7 +274,7 @@ final class Groovy4721 {
         }
 
         JavaShell js = new JavaShell()
-        final mcn = "tests.TryFinallyJavaTest"
+        final mcn = 'tests.TryFinallyJavaTest'
         js.compile(mcn, "package tests;\n${declareClass('Java')}")
 
         new GroovyShell(js.getClassLoader()).evaluate """\
@@ -311,7 +312,7 @@ final class Groovy4721 {
         }
 
         JavaShell js = new JavaShell()
-        final mcn = "tests.TryFinallyJavaTest"
+        final mcn = 'tests.TryFinallyJavaTest'
         js.compile(mcn, "package tests;\n${declareClass('Java')}")
 
         new GroovyShell(js.getClassLoader()).evaluate """\
@@ -328,7 +329,7 @@ final class Groovy4721 {
 
     @Test
     void testNestedTryCatchFinally() {
-        assertScript '''\
+        assertScript '''
             class MyClass {
                 def myMethod() {
                     String result = "result: "
@@ -355,7 +356,7 @@ final class Groovy4721 {
 
     @Test
     void testFinallyExecutesWithBreak() {
-        assertScript '''\
+        assertScript '''
             class MyClass {
                 def myMethod() {
                     String result = "result: "
@@ -394,7 +395,7 @@ final class Groovy4721 {
         }
 
         JavaShell js = new JavaShell()
-        final mcn = "tests.TryFinallyJavaTest"
+        final mcn = 'tests.TryFinallyJavaTest'
         js.compile(mcn, "package tests;\n${declareClass('Java')}")
 
         new GroovyShell(js.getClassLoader()).evaluate """\
@@ -446,7 +447,7 @@ final class Groovy4721 {
         }
 
         JavaShell js = new JavaShell()
-        js.compile("tests.TryFinallyJavaTest", "package tests;\n${declareClass('Java')}")
+        js.compile('tests.TryFinallyJavaTest', "package tests;\n${declareClass('Java')}")
 
         new GroovyShell(js.getClassLoader()).evaluate """\
             package tests;
@@ -473,10 +474,10 @@ final class Groovy4721 {
     void testFinallyWithThrowExceptionInTry() {
         def err = shouldFail '''
             try {
-                def msg = "from-try"
+                def msg = 'from-try'
                 throw new RuntimeException(msg)
             } finally {
-                throw new RuntimeException("from-finally")
+                throw new RuntimeException('from-finally')
             }
         '''
         assert err.message =~ /from-finally/
