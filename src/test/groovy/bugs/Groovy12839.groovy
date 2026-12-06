@@ -131,6 +131,9 @@ final class Groovy12839 {
 
     private static final List<String> ROUTES = ['callObject', 'callArray', 'dynamicCall', 'dynamicParentheses', 'dynamicDoCall']
 
+    /** The same routes without an argument; each ignores the one it is given. */
+    private static final List<String> NO_ARGUMENT_ROUTES = ['callNone', 'callArrayNone', 'dynamicCallNone', 'dynamicParenthesesNone', 'dynamicDoCallNone']
+
     private static String source(String annotations) {
         int k = 0
         String literals = CLOSURES.collect { name, literal ->
@@ -162,11 +165,24 @@ final class Groovy12839 {
                         throw e.cause
                     }
                 }
+                static Object callNone(Closure c, Object ignored) { c.call() }
+                static Object callArrayNone(Closure c, Object ignored) {
+                    Object[] varargs = new Object[1]
+                    varargs[0] = new Object[0]
+                    try {
+                        Closure.getMethod('call', Object[].class).invoke(c, varargs)
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.cause
+                    }
+                }
             }
             class Dynamic {
                 static Object dynamicCall(Closure c, Object a) { c.call(a) }
                 static Object dynamicParentheses(Closure c, Object a) { c(a) }
                 static Object dynamicDoCall(Closure c, Object a) { c.doCall(a) }
+                static Object dynamicCallNone(Closure c, Object ignored) { c.call() }
+                static Object dynamicParenthesesNone(Closure c, Object ignored) { c() }
+                static Object dynamicDoCallNone(Closure c, Object ignored) { c.doCall() }
             }
             [new Literals().make(), Static, Dynamic, { String path -> new Request(path: path) }]
         """
@@ -184,13 +200,13 @@ final class Groovy12839 {
     }
 
     /** The outcome of every case: the value returned, or the class of the exception thrown. */
-    private static Map<String, String> outcomes(List compiled, Map<String, Closure> arguments, Closure<Boolean> applies) {
+    private static Map<String, String> outcomes(List compiled, Map<String, Closure> arguments, Closure<Boolean> applies, List<String> routes) {
         def (Map<String, Closure> closures, Class statics, Class dynamics, Closure request) = compiled
         Map<String, String> outcomes = [:]
         closures.each { name, closure ->
             arguments.each { label, make ->
                 if (!applies(name, label)) return
-                ROUTES.each { route ->
+                routes.each { route ->
                     String outcome
                     try {
                         Object argument = make.maximumNumberOfParameters == 1 ? make(request) : make()
@@ -205,14 +221,15 @@ final class Groovy12839 {
         outcomes
     }
 
-    private static void assertSameOutcomes(String mode, String how, Map<String, Closure> arguments, Closure<Boolean> applies = { name, label -> true }) {
+    private static void assertSameOutcomes(String mode, String how, Map<String, Closure> arguments,
+                                           Closure<Boolean> applies = { name, label -> true }, List<String> routes = ROUTES) {
         List unpacked = evaluate(mode, false)
         List packed = how == 'annotation' ? evaluate("$mode @groovy.transform.PackedClosures", false) : evaluate(mode, true)
         unpacked[0].each { name, closure -> assertFalse(closure instanceof PackedClosure, name) }
         packed[0].each { name, closure -> assertTrue(closure instanceof PackedClosure, name) }
 
-        Map<String, String> expected = outcomes(unpacked, arguments, applies)
-        Map<String, String> actual = outcomes(packed, arguments, applies)
+        Map<String, String> expected = outcomes(unpacked, arguments, applies, routes)
+        Map<String, String> actual = outcomes(packed, arguments, applies, routes)
         assertFalse(expected.isEmpty())
         List<String> differences = expected.findResults { key, value ->
             actual[key] == value ? null : "$key: closure class gives $value, packed closure gives ${actual[key]}".toString()
@@ -264,6 +281,15 @@ final class Groovy12839 {
     @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
     void testSingleNullArgument(String mode, String how) {
         assertSameOutcomes(mode, how, [null: { null }])
+    }
+
+    // no argument at all: a one-parameter closure binds null where its parameter takes it, and the
+    // two fail alike where it does not ({ int i -> }() is a MissingMethodException, not the
+    // NullPointerException of an explicit null)
+    @ParameterizedTest
+    @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
+    void testNoArgument(String mode, String how) {
+        assertSameOutcomes(mode, how, [none: { -> null }], { name, label -> true }, NO_ARGUMENT_ROUTES)
     }
 
     // null among several arguments, where the lone-argument rules play no part

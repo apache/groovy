@@ -82,6 +82,50 @@ public final class PackedClosureMetaClass extends MetaClassImpl {
         return super.invokeMethod(sender, object, methodName, originalArguments, isCallToSuper, fromInsideClass);
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Selects nothing for {@code call} or {@code doCall} without arguments on
+     * {@link PackedClosure.Fixed1}, so call sites fall back to {@link #invokeMethod}, which
+     * gives the closure's own answer: see {@link #selectsNoZeroArgumentCall}.
+     */
+    @Override
+    public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Object[] arguments, final boolean isCallToSuper) {
+        if (selectsNoZeroArgumentCall(methodName, arguments == null ? 0 : arguments.length)) return null;
+        return super.getMethodWithCaching(sender, methodName, arguments, isCallToSuper);
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Selects nothing for {@code call} or {@code doCall} without arguments on
+     * {@link PackedClosure.Fixed1}, as the other form does.
+     */
+    @Override
+    public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Class<?>[] params) {
+        if (selectsNoZeroArgumentCall(methodName, params == null ? 0 : params.length)) return null;
+        return super.getMethodWithCaching(sender, methodName, params);
+    }
+
+    /**
+     * {@code Fixed1} declares only {@code doCall(Object)}, so method selection accepts a call
+     * without arguments as an implicit null, for every one-parameter closure. A closure class
+     * declares {@code doCall} with the literal's own parameter type, which a primitive one does
+     * not take implicitly: {@code { int i -> }()} is a {@code MissingMethodException} there.
+     * By the time {@code doCall(Object)} runs, that implicit null cannot be told from an explicit
+     * one, which is a {@code NullPointerException} for a primitive parameter (see
+     * {@code ClosureMetaClass#invokeMethod}). Selecting nothing sends the call to
+     * {@link #invokeMethod}, whose {@code dispatchAll} receives no arguments and answers as the
+     * closure class does: null for a reference parameter, the exception for a primitive one.
+     * The metaclass is per adapter class, so this holds for every literal {@code Fixed1}
+     * serves; {@code getMethodWithoutCaching}, which {@code pickMethod} answers with, keeps the
+     * class-level view.
+     */
+    private boolean selectsNoZeroArgumentCall(final String methodName, final int argumentCount) {
+        return argumentCount == 0 && theClass == PackedClosure.Fixed1.class
+                && ("doCall".equals(methodName) || "call".equals(methodName));
+    }
+
     @Override
     public List<MetaMethod> respondsTo(final Object obj, final String name, final Object[] argTypes) {
         List<MetaMethod> answer = super.respondsTo(obj, name, argTypes);
