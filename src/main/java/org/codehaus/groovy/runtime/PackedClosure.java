@@ -958,7 +958,9 @@ public abstract class PackedClosure extends Closure<Object> {
     // another length) is a NullPointerException on a generated closure class and not the
     // MissingMethodException of any other unaccepted argument: ClosureMetaClass#invokeMethod goes
     // on to ask whether the single argument is a List to destructure, of an argument class that
-    // is null. Callers see that exception, so it is the one raised here.
+    // is null (List.class.isAssignableFrom(argClasses[0]), after pickClosureMethod finds nothing).
+    // Callers see that exception, so it is the one raised here; a comment there points back here,
+    // so the two change together.
     private static NullPointerException loneNullRefused() {
         return new NullPointerException("Cannot call a closure with a single null argument that none of its signatures accepts");
     }
