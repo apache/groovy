@@ -76,6 +76,8 @@ public abstract class PackedClosure extends Closure<Object> {
     @Serial
     private static final long serialVersionUID = 1L;
     private static final Object[] EMPTY = new Object[0];
+    // one null argument; nothing writes into an argument array once it is handed to dispatchAll
+    private static final Object[] SINGLE_NULL = {null};
 
     /**
      * Fixed-arity members of the adapter family: the compiler instantiates the member matching the
@@ -539,7 +541,7 @@ public abstract class PackedClosure extends Closure<Object> {
             // a null array is a lone null argument that method selection passed as the array
             // itself (no arguments at all arrive as an empty array): the closure class's own
             // doCall binds it as that one argument, so it stays one argument here too
-            return dispatchAll((args != null) ? args : new Object[]{null});
+            return dispatchAll((args != null) ? args : SINGLE_NULL);
         }
     }
 
@@ -1125,24 +1127,22 @@ public abstract class PackedClosure extends Closure<Object> {
         }
         // A generated closure class accepts exactly two arity adaptations beyond the vararg
         // collection above: zero arguments to a one-parameter closure ({ it -> }() and
-        // { x -> }() both bind null), and the single-List destructuring that returned above. Any
-        // other mismatch is a MissingMethodException from metaclass method selection -- callers
-        // like MockFor depend on the failure ({ -> } invoked with arguments must not run).
+        // { x -> }() both bind null, which correctArguments supplies), and the single-List
+        // destructuring that returned above. Any other mismatch is a MissingMethodException from
+        // metaclass method selection -- callers like MockFor depend on the failure ({ -> }
+        // invoked with arguments must not run).
         if (provided.length != arity) {
-            if (provided.length == 0 && arity == 1) {
-                provided = new Object[]{null};
-            } else {
-                throw new MissingMethodException("doCall", getClass(), original);
-            }
+            throw new MissingMethodException("doCall", getClass(), original);
         }
-        Class<?>[] types = parameterTypes;
-        for (int i = 0; i < provided.length && i < types.length; i++) {
-            provided[i] = coerceArg(provided[i], types[i]);
-        }
+        // coerced straight into the packed array, never back into provided: that may be the
+        // shared MetaClassHelper.ARRAY_WITH_NULL correctArguments returns for the missing argument
         Object[] all = new Object[base + arity];
         all[0] = receiver;
         System.arraycopy(captured, 0, all, 1, captured.length);
-        System.arraycopy(provided, 0, all, base, arity);
+        Class<?>[] types = parameterTypes;
+        for (int i = 0; i < arity; i++) {
+            all[base + i] = coerceArg(provided[i], types[i]);
+        }
         return dispatcher.dispatch(id, all);
     }
 }
