@@ -8583,6 +8583,18 @@ trying: for (ClassNode[] signature : signatures) {
     }
 
     /**
+     * Tells whether a subscript is the target of a plain assignment, which writes it
+     * with putAt and does not read it.
+     */
+    private boolean isTargetOfPlainAssignment(final BinaryExpression subscript) {
+        List<BinaryExpression> enclosing = typeCheckingContext.getEnclosingBinaryExpressionStack();
+        if (enclosing.size() < 2 || enclosing.get(0) != subscript) return false;
+        BinaryExpression assignment = enclosing.get(1); // null while a setter call is checked
+        return assignment != null && assignment.getLeftExpression() == subscript
+                && assignment.getOperation().getType() == EQUAL;
+    }
+
+    /**
      * Computes the result type of a binary operation.
      */
     protected ClassNode getResultType(ClassNode left, final int op, final ClassNode right, final BinaryExpression expr) {
@@ -8674,6 +8686,10 @@ trying: for (ClassNode[] signature : signatures) {
                 PropertyExpression prop = propX(leftExpression, rightExpression); // m['xx'] -> m.xx
                 return existsProperty(prop, !typeCheckingContext.isTargetOfEnclosingAssignment(expr))
                             ? getType(prop) : getTypeForMapPropertyExpression(left, prop);
+            }
+            // the target of a plain assignment is not read: its putAt is checked with the assignment
+            if (isTargetOfPlainAssignment(expr) && findOperatorMethod(left, "getAt", rightRedirect).isEmpty()) {
+                return OBJECT_TYPE;
             }
             Expression copy = binX(leftExpression, expr.getOperation(), rightExpression);
             copy.setSourcePosition(expr); // do not propagate BINARY_EXP_TARGET, etc.
