@@ -40,11 +40,13 @@ final class Groovy12820 {
             String getAt(int i) { 'g' + id + i }
             void putAt(int i, String v) { id = 'put(' + v + ')' }
             String plus(String s) { 'p' + id + s }
+            void plusAssign(String s) { id = 'pa(' + s + ')' }
             String leftShift(String s) { 'l' + id + s }
             String negative() { 'n' + id }
             String bitwiseNegate() { 'b' + id }
             String next() { 'x' + id }
             boolean isCase(Object o) { true }
+            int compareTo(String s) { 0 }
             class In {
                 MEMBER
             }
@@ -63,11 +65,13 @@ final class Groovy12820 {
             'def m(In other) { other[2]++ }'            : 'Box$In#getAt(int)',
             'def m(In other) { other[2] ?= "e" }'       : 'Box$In#getAt(int)',
             'def m(In other) { other[2] = "v" }'        : 'Box$In#getAt(int)',
+            'String getAt(int i) { "in" }; def m(In other) { other[2] = "v" }': 'Box$In#putAt(int, java.lang.String)',
             'class Deep { def m(Deep other) { other[2] } }'                  : 'Box$In$Deep#getAt(int)',
             'def m() { def c = { -> new Object() { def n() { this[2] } } } }': 'Box$In$1#getAt(int)',
             'def m(In other) { other + "s" }'           : 'Box$In#plus(java.lang.String)',
             'def m(In other) { other += "s" }'          : 'Box$In#plus(java.lang.String)',
             'def m(In other) { other << "s" }'          : 'Box$In#leftShift(java.lang.String)',
+            'def m(In other) { other <=> "s" }'         : 'Box$In#compareTo(java.lang.String)',
             'def m(In other) { -other }'                : 'Box$In#negative()',
             'def m(In other) { ~other }'                : 'Box$In#bitwiseNegate()',
             'def m(In other) { def x = other; x++ }'    : 'Box$In#next()',
@@ -88,6 +92,20 @@ final class Groovy12820 {
             new Box.Nested()
         """
         assert err.message.contains('Cannot find matching method Box$Nested#getAt(int)')
+
+        err = shouldFail """
+            class Box {
+                static String plus(String s) { 'box' + s }
+                $mode
+                static class In {
+                    def m() { def x = new In1(); def c = { -> x + 's' }; x = new In2(); c() }
+                }
+                static class In1 extends In { String plus(String s) { '1' + s } }
+                static class In2 extends In { String plus(String s) { '2' + s } }
+            }
+            new Box.In()
+        """
+        assert err.message.contains('the method plus(java.lang.String) does not exist in the lowest upper bound of those types: Box$In')
     }
 
     @ParameterizedTest
