@@ -1420,11 +1420,11 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 // such as a GString for String, is converted to it, as putAt(Map, Object, Object, Class) does.
                 ClassNode mapValueType = mapValueTypeToConvertTo(leftExpression, rType);
                 if (mapValueType != null && changesKindForAnInferredValueType(leftExpression, rType, mapValueType)) {
-                    // GROOVY-12837: the map's value type is only inferred, from the values it was given, and the
-                    // value would become something else to fit it, as false becomes "false"; reads of the entry
-                    // have the inferred type, so the value cannot be stored as it is either
+                    // GROOVY-12837: the map's value type is only inferred, as from a map literal, and the value
+                    // would become something else to fit it, as false becomes "false"; reads of the entry have
+                    // the inferred type, so the value cannot be stored as it is either
                     addStaticTypeError("Cannot assign value of type " + prettyPrintType(rType) + " to a map entry of type "
-                            + prettyPrintType(mapValueType) + ", the value type inferred for the map from its values;"
+                            + prettyPrintType(mapValueType) + ", the value type inferred for the map;"
                             + " declare the map's value type to store other values, as in Map<String, Object>", rightExpression);
                 } else if (mapValueType != null) {
                     convertMapValue(expression, mapValueType);

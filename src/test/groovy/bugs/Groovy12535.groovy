@@ -429,14 +429,15 @@ final class Groovy12535 {
                        "def m = [a: 'x']; m.with { flag = ok }",
                        "def m = [a: 'x']; [1].each { m.flag = ok }",
                        "Map m = [:]; m = [a: 'x']; m.flag = ok",
-                       "def m = [a: true]; m.answer = 'yes'"]) {
+                       "def m = [a: true]; m.answer = 'yes'",
+                       "def m = new HashMap<String, String>(); m.flag = ok"]) {
             def err = shouldFail """
                 @groovy.transform.CompileStatic
                 def go(boolean ok) {
                     $write
                 }
             """
-            assert err.message.contains('the value type inferred for the map from its values') : write
+            assert err.message.contains('the value type inferred for the map;') : write
         }
     }
 
