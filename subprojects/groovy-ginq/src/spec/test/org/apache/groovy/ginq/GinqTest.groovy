@@ -7669,6 +7669,27 @@ class GinqTest {
         '''
     }
 
+    // GROOVY-12867
+    @Test
+    void "testGinq - groupby - property of the grouped expression"() {
+        assertGinqScript '''
+            def rows = [[k: [u: 1, w: [x: 'p']], v: 3], [k: [u: 1, w: [x: 'p']], v: 1], [k: [u: 2, w: [x: 'q']], v: 5]]
+            assert [[1, 4], [2, 5]] == GQ { from r in rows groupby r.k orderby r.k.u select r.k.u, sum(r.v) }.toList()
+            assert [['p', 4], ['q', 5]] == GQ { from r in rows groupby r.k orderby r.k.u select r.k.w.x, sum(r.v) }.toList()
+            assert [[2, 5]] == GQ { from r in rows groupby r.k having r.k.u > 1 select r.k.u, sum(r.v) }.toList()
+            // the grouped expression and its properties are still available when it has an alias
+            assert [[1, 4], [2, 5]] == GQ { from r in rows groupby r.k as key orderby key.u select r.k.u, sum(r.v) }.toList()
+            // one of several grouped expressions
+            assert [['a', 1, 4], ['b', 2, 5]] == GQ {
+                from r in rows
+                innerjoin s in [[u: 1, name: 'a'], [u: 2, name: 'b']] on s.u == r.k.u
+                groupby s.name, r.k
+                orderby s.name
+                select s.name, r.k.u, sum(r.v)
+            }.toList()
+        '''
+    }
+
     private static void assertGinqScript(String script) {
         String deoptimizedScript = script.replaceAll(/\bGQ\s*[{]/, 'GQ(optimize:false) {')
         List<String> scriptList = [deoptimizedScript, script]
