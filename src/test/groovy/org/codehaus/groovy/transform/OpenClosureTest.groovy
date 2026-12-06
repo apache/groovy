@@ -429,6 +429,21 @@ final class OpenClosureTest {
         }
     }
 
+    // GROOVY-12840
+    @Test
+    void callToAClosureMethodStaysClassed() {
+        // ClosureMetaClass answers memoize() or curry(1) from the closure itself; the resolver only asks
+        // the owner and delegate, so such a closure keeps its class
+        ['memoize() instanceof Closure', 'curry(1) instanceof Closure'].each { String call ->
+            ['owner', 'name'].each { String param ->
+                String src = "class G { def m(String $param) { def c = { x -> [$param, $call] }; c(0) } }"
+                def names = classNamesWith(true, src)
+                assertTrue(names.any { it.contains('_closure') }, "$call stays classed: $names")
+                assertEquals([['o', true], ['o', true]], bothWays(src, 'new G().m("o")'), "$param: $call")
+            }
+        }
+    }
+
     @Test
     void pureCoreIsATemplateOverResolvers() {
         // the "free variables as input" reading: the SAME hoisted body under two different

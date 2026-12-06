@@ -523,6 +523,8 @@ public class ClosureWriter {
      * such as {@code maximumNumberOfParameters} not bound to a parameter or local variable
      * ({@link #namesClosureProperty}): {@code ClosureMetaClass} resolves these against the closure
      * itself, before the owner;</li>
+     * <li>in the body or a closure nested directly in it, an implicit-this call whose method name is
+     * computed at run time, such as {@code "$name"()}: it may name any of these methods;</li>
      * <li>in a closure nested directly in the body, an implicit-this call to an {@code Object} method
      * or a GDK method a closure has, such as {@code toString()} or {@code with}: such a call tries the
      * nested closure's owner, the enclosing closure, which passes it on by its own resolve strategy.
@@ -547,7 +549,10 @@ public class ClosureWriter {
             }
             @Override public void visitMethodCallExpression(final MethodCallExpression call) {
                 String name = call.getMethodAsString();
-                if (call.isImplicitThis() && name != null) {
+                if (call.isImplicitThis() && name == null) {
+                    // a name computed at run time, e.g. "$name"(), may be any of the methods below
+                    if (depth <= 1) closureResolved[0] = true;
+                } else if (call.isImplicitThis()) {
                     if (depth == 0 && CLOSURE_METHOD_NAMES.contains(name)) {
                         closureResolved[0] = true;
                     } else if (depth == 1 && !CLOSURE_METHOD_NAMES.contains(name) && !OWNER_FORWARDING_GDK_METHODS.contains(name)
@@ -571,10 +576,14 @@ public class ClosureWriter {
 
     /**
      * Whether a closure the ordinary trigger declined is packed open instead (GEP-27): open closures
-     * are enabled and every free-name use in the body is rewritable into a resolver call. The static writer overrides this to {@code false} (it proves or declines).
+     * are enabled, every free-name use in the body is rewritable into a resolver call, and no call in it
+     * resolves against the closure object ({@link #callsClosureMethod}). The static writer overrides this to {@code false} (it proves or declines).
      */
     protected boolean isOpenPackTriggered(final ClosureExpression expression) {
-        return SystemUtil.getBooleanSafe(OPEN_CLOSURE_PROPERTY) && isOpenRewritable(expression);
+        // the resolver sends a free call to the owner and delegate, never to the closure, so a body
+        // calling a method of the closure itself (memoize(), curry(1), ...) keeps its class
+        return SystemUtil.getBooleanSafe(OPEN_CLOSURE_PROPERTY) && isOpenRewritable(expression)
+                && !callsClosureMethod(expression);
     }
 
     /**
@@ -584,8 +593,9 @@ public class ClosureWriter {
      */
     protected String triggerDeclineReason(final ClosureExpression expression) {
         if (callsClosureMethod(expression)) {
-            return "it calls a method on a closure object (a Closure method such as memoize(), or an Object or GDK "
-                    + "method such as toString() in a nested closure, which asks the closure first)";
+            return "it calls a method on a closure object (a Closure method such as memoize(), an Object or GDK "
+                    + "method such as toString() in a nested closure, which asks the closure first, or a method whose "
+                    + "name is computed at run time)";
         }
         return null;
     }
