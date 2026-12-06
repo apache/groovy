@@ -1099,4 +1099,44 @@ final class ClosuresStaticCompileTest extends ClosuresSTCTest implements StaticC
             assert new C().m() == 'c2'
         '''
     }
+
+    // GROOVY-12840: a local variable, parameter or captured variable named thisObject is not the
+    // closure's this object, through which a closure calls a method of the enclosing class
+    @Test
+    void testVariableNamedThisObjectInClosure() {
+        assertScript '''
+            class C {
+                String id
+                String helper() { 'h' + id }
+                private String secret() { 's' + id }
+                def captured(String thisObject) { def c = { -> helper() + thisObject }; c() }
+                def local() { def c = { -> String thisObject = 'l'; helper() + thisObject }; c() }
+                def parameter() { def c = { String thisObject -> secret() + thisObject }; c('p') }
+                def nested(String thisObject) { def c = { -> [1].collect { helper() + thisObject }[0] }; c() }
+            }
+            def c = new C(id: '1')
+            assert c.captured('p') == 'h1p'
+            assert c.local() == 'h1l'
+            assert c.parameter() == 's1p'
+            assert c.nested('n') == 'h1n'
+        '''
+        assertScript '''
+            class O {
+                String id = 'o'
+                String helper() { 'h' + id }
+                class I { def run(String thisObject) { def c = { -> helper() + thisObject }; c() } }
+                def m() { new I().run('i') }
+            }
+            assert new O().m() == 'hoi'
+        '''
+        assertScript '''
+            trait T {
+                abstract String name()
+                String t() { 't' + name() }
+                def run(String thisObject) { def c = { -> t() + thisObject }; c() }
+            }
+            class D implements T { String name() { 'd' } }
+            assert new D().run('x') == 'tdx'
+        '''
+    }
 }

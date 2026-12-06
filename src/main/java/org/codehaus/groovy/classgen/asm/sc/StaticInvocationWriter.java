@@ -297,11 +297,11 @@ public class StaticInvocationWriter extends InvocationWriter {
         }
         Expression thisExpr;
         if (isTrait(thisType.getOuterClass())) {
-            thisExpr = varX("thisObject"); // GROOVY-7242, GROOVY-8127
+            thisExpr = new ClosureThisObjectExpression(ClassHelper.OBJECT_TYPE); // GROOVY-7242, GROOVY-8127
         } else if (controller.isStaticContext()) {
-            thisExpr = varX("thisObject", makeClassSafe0(ClassHelper.CLASS_Type, thisType.asGenericsType()));
+            thisExpr = new ClosureThisObjectExpression(makeClassSafe0(ClassHelper.CLASS_Type, thisType.asGenericsType()));
         } else {
-            thisExpr = varX("thisObject", thisType);
+            thisExpr = new ClosureThisObjectExpression(thisType);
             // adjust for multiple levels of nesting
             while (!isSubtype(target, thisType)) {
                 FieldNode thisZero = thisType.getDeclaredField("this$0");
@@ -1055,6 +1055,38 @@ public class StaticInvocationWriter extends InvocationWriter {
      * neither an owner nor a delegate, else its this object, or its owner when that is
      * {@code null}, or the closure itself when both are.
      */
+    /**
+     * The this object of the closure being generated, read with {@code getThisObject()} (its type is
+     * the expected one, for the expressions built on it): never a local variable, parameter or captured
+     * variable of the closure that happens to be named {@code thisObject}.
+     */
+    private class ClosureThisObjectExpression extends Expression {
+        ClosureThisObjectExpression(final ClassNode type) {
+            setType(type);
+        }
+
+        @Override
+        public Expression transformExpression(final ExpressionTransformer transformer) {
+            return this;
+        }
+
+        @Override
+        public String getText() {
+            return "thisObject";
+        }
+
+        @Override
+        public void visit(final GroovyCodeVisitor visitor) {
+            if (!(visitor instanceof AsmClassGenerator)) return;
+            MethodVisitor mv = controller.getMethodVisitor();
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getThisObject", "()Ljava/lang/Object;", false);
+            // as the property read did: whoever takes the value casts it; a rehydrated closure's this
+            // object may be of another type, which ThisObjectOwnerOrClosureExpression must see uncast
+            controller.getOperandStack().push(ClassHelper.OBJECT_TYPE);
+        }
+    }
+
     private class ThisObjectOwnerOrClosureExpression extends Expression {
         private final Expression thisObject;
 
