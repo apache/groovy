@@ -139,7 +139,7 @@ public final class SignatureHelpService {
             if (i > 0) {
                 label.append(", ");
             }
-            String part = parameters[i].getType().getNameWithoutPackage() + " " + parameters[i].getName();
+            String part = CompletionService.typeName(parameters[i].getType()) + " " + parameters[i].getName();
             label.append(part);
             infos.add(new ParameterInformation(part));
         }

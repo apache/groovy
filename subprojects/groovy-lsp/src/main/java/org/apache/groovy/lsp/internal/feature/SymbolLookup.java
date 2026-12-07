@@ -153,6 +153,18 @@ public final class SymbolLookup {
      * @return the qualified name, with the parameter types of a method
      */
     public String label(final Match match) {
+        return label(match, false);
+    }
+
+    /**
+     * The name of a match, in the syntax {@link #find} accepts.
+     *
+     * @param match a match
+     * @param qualified whether parameter types keep their package, which
+     *        tells apart overloads whose types share a simple name
+     * @return the qualified name, with the parameter types of a method
+     */
+    public String label(final Match match, final boolean qualified) {
         AnnotatedNode node = match.node();
         if (node instanceof ClassNode classNode) {
             return classNode.getName();
@@ -165,7 +177,7 @@ public final class SymbolLookup {
                 if (i > 0) {
                     label.append(", ");
                 }
-                label.append(dotted(erased(parameters[i].getType(), true)));
+                label.append(dotted(erased(parameters[i].getType(), !qualified)));
             }
             return label.append(')').toString();
         }
@@ -259,7 +271,7 @@ public final class SymbolLookup {
         }
         List<ClassNode> owners = supertypes(type);
         for (ClassNode owner : owners) {
-            for (MethodNode method : owner.getMethods(member)) {
+            for (MethodNode method : owner.getDeclaredMethods(member)) {
                 if (declared(method, owner, type) && !method.isScriptBody() && seen.add(key(method))
                         && accepts(method, name)) {
                     CompiledDocument document = sources.get(owner);

@@ -214,11 +214,16 @@ is already in the engine's 0-based numbering.
 | one buffer declaration | answer | answer |
 | several buffer declarations | merged answer | error with up to 20 candidates |
 | classpath only | `describe` and `signatures` answer; the other two reject it | rejected |
+| constructors only | answer | `references and rename do not accept a constructor` |
 
 The rejection is `only groovy_describe and groovy_signatures accept
 classpath symbols`. A candidate is the declaration's own qualified
 name and parameter types, built by the engine from the AST, and it is
-itself a valid symbol. `symbol not found` and `malformed symbol` come
+itself a valid symbol: parameter types are simple names unless two
+candidates would then read the same. A constructor is used through its
+class, and the class's references do not yet include every use of the
+type, so references and rename refuse it rather than return a partial
+answer. `symbol not found` and `malformed symbol` come
 from the engine and do not repeat the argument. The class of a script
 is in a buffer but its source does not name it, so the four position
 tools answer `symbol is not named in an open buffer` for it.

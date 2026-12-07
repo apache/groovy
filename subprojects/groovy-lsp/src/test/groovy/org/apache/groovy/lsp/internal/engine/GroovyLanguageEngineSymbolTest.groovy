@@ -266,6 +266,65 @@ final class GroovyLanguageEngineSymbolTest {
         assert System.getProperty(PROBE_MARK) == 'true'
     }
 
+    @Test
+    void anInheritedMethodIsDeclaredInItsSuperclassDocument() {
+        def baseUri = URI.create('groovy-buffer:base')
+        def base = '''\
+            package demo
+            class Base {
+                void shared() {}
+                private void hidden() {}
+            }
+            '''.stripIndent()
+        def childUri = URI.create('groovy-buffer:child')
+        def child = '''\
+            package demo
+            class Child extends Base {}
+            '''.stripIndent()
+        engine.openBuffer(baseUri, 'groovy', base)
+        engine.openBuffer(childUri, 'groovy', child)
+        def found = engine.locate('demo.Child#shared')
+        assert found*.label == ['demo.Base#shared()']
+        assertNamed(found[0].site, baseUri, base, 'void shared()', 'shared')
+        // a private method of a superclass is not a member of the subclass
+        assert rejected { engine.locate('demo.Child#hidden') } == 'symbol not found'
+    }
+
+    @Test
+    void candidatesWithTheSameSimpleParameterTypesAreQualified() {
+        engine.openBuffer(URI.create('groovy-buffer:dates'), 'groovy', '''\
+            package demo
+            class UsesDates {
+                void convert(java.util.Date d) {}
+                void convert(java.sql.Date d) {}
+                void convert(String s) {}
+            }
+            '''.stripIndent())
+        def labels = engine.locate('UsesDates#convert')*.label
+        assert labels == ['demo.UsesDates#convert(java.util.Date)', 'demo.UsesDates#convert(java.sql.Date)',
+                          'demo.UsesDates#convert(String)']
+        // each candidate names one declaration
+        assert engine.locate(labels[0]).size() == 1
+        assert engine.locate(labels[1]).size() == 1
+        assert engine.locate(labels[0])[0].site != engine.locate(labels[1])[0].site
+    }
+
+    @Test
+    void anArrayParameterIsShownAsWritten() {
+        def labels = engine.signaturesOf('java.lang.String#getChars(int,int,char[],int)').signatures*.label
+        assert labels == ['getChars(int srcBegin, int srcEnd, char[] dst, int dstBegin)']
+        assert engine.signaturesOf('Order#of(String,Item[])').signatures*.label == ['of(String name, Item[] items)']
+        assert engine.signaturesOf('java.lang.String#join(CharSequence,CharSequence[])').signatures*.label ==
+                ['join(CharSequence delimiter, CharSequence[] elements)']
+    }
+
+    @Test
+    void aConstructorIsMarked() {
+        assert engine.locate('Order#Order')*.constructor == [true, true]
+        assert !engine.locate('Order#of(String)')[0].constructor
+        assert !engine.locate('Order')[0].constructor
+    }
+
     private static void assertNamed(GroovyLanguageEngine.Site site, URI uri, String source, String anchor, String name) {
         assert site != null && site.uri == uri
         int offset = source.indexOf(anchor) + anchor.indexOf(name)

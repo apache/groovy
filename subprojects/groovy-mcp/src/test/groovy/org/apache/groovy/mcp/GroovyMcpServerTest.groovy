@@ -714,6 +714,29 @@ final class GroovyMcpServerTest {
     }
 
     @Test
+    void referencesAndRenameRefuseAConstructor() {
+        server = new GroovyMcpServer()
+        ready(server)
+        def source = '''\
+            package demo
+            class Order {
+                Order(String name) {}
+                Order(String name, int count) {}
+            }
+            '''.stripIndent()
+        assert tool('groovy_diagnostics', [text: source, uri: 'groovy-buffer:ctor']).isError == false
+        for (refused in [tool('groovy_references', [symbol: 'Order#Order(String)']),
+                         tool('groovy_references', [symbol: 'Order#Order']),
+                         tool('groovy_rename', [symbol: 'Order#Order(String)', newName: 'Purchase'])]) {
+            assert refused.isError == true
+            assert refused.structuredContent.error == 'references and rename do not accept a constructor'
+        }
+        // the read tools still answer for a constructor
+        assert tool('groovy_definition', [symbol: 'Order#Order(String)']).isError == false
+        assert tool('groovy_signatures', [symbol: 'Order#Order']).structuredContent.signatures.size() == 2
+    }
+
+    @Test
     void aSymbolWithSeveralMatchesIsMergedOrRefused() {
         server = new GroovyMcpServer()
         ready(server)

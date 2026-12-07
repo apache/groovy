@@ -32,6 +32,7 @@ import org.apache.groovy.lsp.internal.util.GroovyKeywords;
 import org.apache.groovy.lsp.internal.util.GroovySourceTokens;
 import org.apache.groovy.lsp.internal.util.Uris;
 import org.apache.groovy.lsp.internal.workspace.TextDocument;
+import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.ResolveVisitor;
 import org.eclipse.lsp4j.CompletionItem;
@@ -58,6 +59,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -628,11 +630,21 @@ public final class GroovyLanguageEngine implements AutoCloseable {
      */
     public List<Declaration> locate(final String symbol) {
         SymbolLookup lookup = features.symbolLookup();
+        List<SymbolLookup.Match> matches = matches(symbol);
+        Map<String, Integer> labels = new HashMap<>();
+        for (SymbolLookup.Match match : matches) {
+            labels.merge(lookup.label(match), 1, Integer::sum);
+        }
         List<Declaration> found = new ArrayList<>();
-        for (SymbolLookup.Match match : matches(symbol)) {
+        for (SymbolLookup.Match match : matches) {
+            String label = lookup.label(match);
+            // overloads whose parameter types share a simple name keep the packages
+            if (labels.get(label) > 1) {
+                label = lookup.label(match, true);
+            }
             Range range = lookup.nameRange(match, encoding());
             Site site = range == null ? null : toSite(match.document().getUri(), range);
-            found.add(new Declaration(lookup.label(match), !match.inSource(), site));
+            found.add(new Declaration(label, !match.inSource(), site, match.node() instanceof ConstructorNode));
         }
         return List.copyOf(found);
     }
@@ -1031,9 +1043,10 @@ public final class GroovyLanguageEngine implements AutoCloseable {
      * A declaration found by name. {@code label} is its qualified name.
      * {@code site} is where a buffer names it, and is {@code null} for a
      * classpath declaration and for a class the source does not name,
-     * such as the class of a script.
+     * such as the class of a script. {@code constructor} marks a
+     * constructor, which is called by the name of its class.
      */
-    public record Declaration(String label, boolean classpath, Site site) {
+    public record Declaration(String label, boolean classpath, Site site, boolean constructor) {
     }
 
     /**
