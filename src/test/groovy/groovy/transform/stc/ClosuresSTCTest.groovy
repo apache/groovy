@@ -815,6 +815,104 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12821: every use in a closure goes through the common type of the assignments, but
+    // the type that an instanceof check in the closure gives the variable stays
+    @Test
+    void testClosureSharedVariable14() {
+        assertScript '''
+            interface HasV { String getV() }
+            class Base {
+                Object getValue() { 'base' }
+                Base next() { new Sub2() }
+            }
+            class Sub1 extends Base implements HasV { String getValue() { 'sub1' }; String getV() { 'v1' }; Sub1 next() { this } }
+            class Sub2 extends Base implements HasV { String getV() { 'v2' } }
+            class Box {
+                String r = ''
+                Box() { }
+                Box(Sub1 x) { r = 'Box(Sub1)' }
+                Box(Base x) { r = 'Box(Base)' }
+                String take(Sub1 x) { 'take(Sub1)' }
+                String take(Base x) { 'take(Base)' }
+                static String only1(Sub1 x) { 'only1' }
+                Box multiply(Sub1 x) { r += '*Sub1'; this }
+                Box multiply(Base x) { r += '*Base'; this }
+            }
+            class Acc {
+                String r = ''
+                void plusAssign(Sub1 x) { r += 'Sub1' }
+                void plusAssign(Base x) { r += 'Base' }
+            }
+            class Grid { int v; void putAt(int i, int x) { v = x } }
+            class Grid1 extends Grid { int getAt(int i) { 1 } }
+            class Grid2 extends Grid { }
+
+            def test(Base p) {
+                def s = new Sub1()
+                Base n = new Sub1()
+                Grid g = new Grid1()
+                Box box = new Box()
+                Acc acc = new Acc()
+                p = new Sub1()
+                def construct = { -> new Box(s).r }
+                def spread = { -> [new Box()]*.take(s) }
+                def parameter = { -> box.take(p) }
+                def getter = { -> s.value }
+                def interfaceGetter = { -> s.v }
+                def multiply = { -> box *= s; box.r }
+                def plusAssign = { -> acc += s; acc.r }
+                def increment = { -> ++n; n.getClass().simpleName }
+                def put = { -> g[0] = 7; g.v }
+                def narrowed = { -> s instanceof Sub1 ? Box.only1(s) : 'not Sub1' }
+                s = new Sub2(); p = new Sub2(); n = new Sub2(); g = new Grid2()
+                [construct(), spread(), parameter(), getter(), interfaceGetter(), multiply(), plusAssign(), increment(), put(), narrowed()]
+            }
+            assert test(null) == ['Box(Base)', ['take(Base)'], 'take(Base)', 'base', 'v2', '*Base', 'Base', 'Sub2', 7, 'not Sub1']
+        '''
+    }
+
+    // GROOVY-12821: what no single method or property of the common type of the assignments takes
+    @Test
+    void testClosureSharedVariable15() {
+        String types = '''
+            interface I { }
+            interface J { }
+            class Base implements I, J { }
+            class Sub1 extends Base { }
+            class Sub2 extends Base { }
+        '''
+        [
+            'class Box { static String take(Sub1 x) { }; static String take(I x) { }; static String take(J x) { } }; def c = { -> Box.take(s) }':
+                'the method take(Base) is ambiguous for',
+            'class Box { String multiply(Sub1 x) { }; String multiply(I x) { }; String multiply(J x) { } }; def c = { -> new Box() * s }':
+                'the method multiply(Base) is ambiguous for',
+            'class Box { static String take(Sub1 x) { }; String take(Base x) { } }; def c = { -> Box.take(s) }':
+                'the method take(Base) does not accept',
+            'class Sub3 extends Sub1 { String getValue() { } }; s = new Sub3(); def c = { -> s.value }':
+                'the property value does not exist in',
+            'class Sub3 extends Sub1 { int getAt(int i) { }; void putAt(int i, int v) { } }; s = new Sub3(); def c = { -> s[0] = 7 }':
+                'the method putAt(int, int) does not exist in',
+            'class Sub3 extends Sub1 { Sub3 next() { } }; s = new Sub3(); def c = { -> ++s }':
+                'the method next() does not exist in',
+        ].each { code, error ->
+            shouldFailWithMessages types + """
+                Base s = new Sub1()
+                $code
+                s = new Sub2()
+            """,
+            "The closure shared variable \"s\" has been assigned with various types and $error the lowest upper bound of those types: Base"
+        }
+
+        shouldFailWithMessages types + '''
+            class Box { static String take(Sub1 x, List<Integer> l) { }; static String take(Base x, Collection<String> l) { } }
+            Base s = new Sub1()
+            List<Integer> integers = [1]
+            def c = { -> Box.take(s, integers) }
+            s = new Sub2()
+        ''',
+        'Cannot call Box#take(Base, java.util.Collection<java.lang.String>) with arguments [Base, java.util.ArrayList<java.lang.Integer>]'
+    }
+
     // GROOVY-10052
     @Test
     void testNotClosureSharedVariable() {
