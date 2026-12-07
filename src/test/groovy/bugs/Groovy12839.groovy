@@ -384,6 +384,28 @@ final class Groovy12839 {
         assertSameOutcomes(mode, how, SCALARS) { String name, String label -> !name.startsWith('array') }
     }
 
+    // A closure class converts a number by the route: through Closure#call by its CachedClass
+    // (coerceArgument), and through a dynamic call site, which links to its doCall directly, by the
+    // call site's own conversions. So a BigDecimal out of the range of a float or double is an
+    // IllegalArgumentException through Closure#call and Infinity through a dynamic call site, and a
+    // double for a BigDecimal is new BigDecimal('0.1') through one and new BigDecimal(0.1d) through
+    // the other. A packed closure converts by the CachedClass on every route: it agrees with the
+    // closure class through Closure#call, and gives that same answer from dynamic code.
+    @ParameterizedTest
+    @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
+    void testNumberConversionIsTheSameOnEveryRoute(String mode, String how) {
+        Map<String, Closure> numbers = ['1e400G': { -> 1e400G }, '0.1d': { -> 0.1d }, '1.5f': { -> 1.5f }, '2G ** 70': { -> 2G ** 70 }]
+        Closure<Boolean> numeric = { String name, String label -> name.startsWith('primitive') || name in ['one Float', 'one Double', 'one BigDecimal'] }
+        assertSameOutcomes(mode, how, numbers, numeric, ['callObject', 'callArray'])
+        Map<String, String> packed = outcomes(packed(mode, how), numbers, numeric, ROUTES, null)
+        List<String> differences = packed.findResults { key, value ->
+            String viaCall = packed[key.replaceFirst(/ via \w+$/, ' via callObject')]
+            value == viaCall ? null : "$key gives $value, through Closure#call $viaCall".toString()
+        }
+        assertEquals([], differences)
+        assertEquals('BD:0.1', packed['one BigDecimal <- 0.1d via dynamicCall'])
+    }
+
     // null binds to a parameter of a reference type and to a trailing array as the array; where
     // no signature accepts it, the two fail alike
     @ParameterizedTest
