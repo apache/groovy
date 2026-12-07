@@ -21,10 +21,13 @@ package org.codehaus.groovy.runtime.metaclass;
 import groovy.lang.MetaClassImpl;
 import groovy.lang.MetaClassRegistry;
 import groovy.lang.MetaMethod;
+import groovy.lang.MissingMethodException;
 import org.codehaus.groovy.reflection.ParameterTypes;
 import org.codehaus.groovy.runtime.MetaClassHelper;
 import org.codehaus.groovy.runtime.PackedClosure;
+import org.codehaus.groovy.runtime.wrappers.Wrapper;
 
+import java.lang.reflect.Array;
 import java.util.Collections;
 import java.util.List;
 
@@ -38,7 +41,8 @@ import java.util.List;
  * anywhere on the path, and, matching {@link ClosureMetaClass#invokeMethod}, without consulting
  * categories for the closure-invocation names. (A dynamic call site selects with
  * {@code getMethodWithCaching} first, which finds a category method for either kind of
- * closure.) Each fixed-arity family member class gets its own instance of
+ * closure.) An argument cast at a dynamic call site is checked by its cast type, as
+ * {@code ClosureMetaClass} selects by it. Each fixed-arity family member class gets its own instance of
  * this metaclass from the registry (a per-class registry can only be per-adapter-class),
  * so class-level metaclass changes affect every packed closure of that member's arity;
  * per-instance {@code setMetaClass} is honoured as usual — the adapter's dispatch guard
@@ -77,13 +81,76 @@ public final class PackedClosureMetaClass extends MetaClassImpl {
             // Closure.call's fallback expects. dispatchAll receives the argument array INTACT
             // (a single Object[] argument stays one argument, as on a generated closure class),
             // where MetaMethod selection on a varargs doCall would spread it.
-            return closure.dispatchAll((originalArguments != null) ? originalArguments : NO_ARGS);
+            Object[] arguments = (originalArguments != null) ? originalArguments : NO_ARGS;
+            return closure.dispatchAll(hasCast(arguments) ? uncast(closure, arguments) : arguments);
         }
         return super.invokeMethod(sender, object, methodName, originalArguments, isCallToSuper, fromInsideClass);
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Selects nothing for {@code call} or {@code doCall} when an argument was cast at the call
+     * site, so the call falls back to {@link #invokeMethod}, which decides by the cast types.
+     */
+    @Override
+    public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Object[] arguments, final boolean isCallToSuper) {
+        if (!isCallToSuper && isClosureCall(methodName) && hasCast(arguments)) return null;
+        return super.getMethodWithCaching(sender, methodName, arguments, isCallToSuper);
+    }
+
     private static boolean isClosureCall(final String methodName) {
         return "call".equals(methodName) || "doCall".equals(methodName);
+    }
+
+    private static boolean hasCast(final Object[] arguments) {
+        if (arguments != null) {
+            for (Object argument : arguments) {
+                if (argument instanceof Wrapper) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The values of a call some of whose arguments were cast at the call site. A dynamic call
+     * site passes such an argument as a {@link Wrapper} that carries the cast type, and
+     * {@link ClosureMetaClass} selects {@code doCall} by that type, not by the value's class:
+     * {@code { String s -> }.call((Object) 'x')} is a {@link MissingMethodException} on a
+     * generated closure class, and {@code (Object) ['x']} is not a {@code List} to destructure.
+     * The adapter's {@code doCall} is erased to {@code Object} parameters, so the cast types are
+     * checked here against the literal's declared ones before they are dropped.
+     * <p>
+     * The cast type also decides whether the value for a trailing array parameter is the array
+     * or one element of it: cast to a type the array type is not ({@code (Object) null} for
+     * {@code Object... a}), it is one element, as {@code ParameterTypes#correctArguments} wraps it
+     * by the cast type.
+     * <p>
+     * A single argument cast to a {@code List} type is left for the adapter to destructure.
+     * {@code ClosureMetaClass} casts the {@code Wrapper} itself to {@code List} at that point
+     * and fails with a {@code ClassCastException}; that is not mirrored.
+     */
+    private static Object[] uncast(final PackedClosure closure, final Object[] arguments) {
+        Class<?>[] castTypes = MetaClassHelper.convertToTypeArray(arguments);
+        Object[] values = arguments.clone();
+        MetaClassHelper.unwrap(values);
+        Class<?>[] parameters = closure.getParameterTypes();
+        if (!new ParameterTypes(parameters).isValidMethod(castTypes)
+                && !(values.length == 1 && List.class.isAssignableFrom(castTypes[0]))) {
+            throw new MissingMethodException("doCall", closure.getClass(), values);
+        }
+        int last = values.length - 1;
+        if (last >= 0 && last == parameters.length - 1 && parameters[last].isArray()
+                && arguments[last] instanceof Wrapper && !parameters[last].isAssignableFrom(castTypes[last])) {
+            Class<?> component = parameters[last].getComponentType();
+            Object value = values[last];
+            if (value == null ? !component.isPrimitive() : component.isInstance(value)) {
+                Object element = Array.newInstance(component, 1);
+                Array.set(element, 0, value);
+                values[last] = element;
+            }
+        }
+        return values;
     }
 
     @Override

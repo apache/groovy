@@ -151,6 +151,9 @@ final class Groovy12839 {
     /** The same routes without an argument; each ignores the one it is given. */
     private static final List<String> NO_ARGUMENT_ROUTES = ['callNone', 'callArrayNone', 'dynamicCallNone', 'dynamicParenthesesNone', 'dynamicDoCallNone']
 
+    /** The dynamic routes with the argument cast to {@code Object} at the call site. */
+    private static final List<String> OBJECT_CAST_ROUTES = ['dynamicCallAsObject', 'dynamicParenthesesAsObject', 'dynamicDoCallAsObject']
+
     /** A single argument that is no {@code List}, by name. */
     private static final Map<String, Closure> SCALARS = [
         "'x'"     : { -> 'x' },
@@ -171,6 +174,10 @@ final class Groovy12839 {
         "(char) 'a'": { -> (char) 'a' },
         'Request' : { Closure request -> request('/x') },
     ]
+
+    /** Names of the closures whose signature takes a {@code List} argument as it stands. */
+    private static final List<String> TAKE_A_LIST = ['one Object', 'one untyped', 'one implicit', 'one List', 'one Collection',
+                                                     'one Iterable', 'rest untyped, Object...', 'rest List, Object...']
 
     /** The fixed-arity adapter family, whose metaclasses the registry keeps. */
     private static final List<Class> FAMILY = [PackedClosure.Fixed0, PackedClosure.Fixed1, PackedClosure.FixedIt, PackedClosure.Fixed2,
@@ -237,6 +244,10 @@ final class Groovy12839 {
                 static Object dynamicCallNone(Closure c, Object ignored) { c.call() }
                 static Object dynamicParenthesesNone(Closure c, Object ignored) { c() }
                 static Object dynamicDoCallNone(Closure c, Object ignored) { c.doCall() }
+                static Object dynamicCallAsObject(Closure c, Object a) { c.call((Object) a) }
+                static Object dynamicParenthesesAsObject(Closure c, Object a) { c((Object) a) }
+                static Object dynamicDoCallAsObject(Closure c, Object a) { c.doCall((Object) a) }
+                static Object dynamicDoCallAsList(Closure c, Object a) { c.doCall((List) a) }
             }
             [Literals, Static, Dynamic, { String path -> new Request(path: path) }]
         """
@@ -432,6 +443,24 @@ final class Groovy12839 {
         Map<String, String> packed = outcomes(packed(mode, 'annotation'), [none: { -> null }], { name, label -> name == 'primitive int' },
             ['dynamicDoCallNone'], 'doCall category')
         assertEquals(['primitive int <- none via dynamicDoCallNone': 'category'], packed)
+    }
+
+    // an argument cast at a dynamic call site is selected for by its cast type on a closure class:
+    // (Object) 'x' is no String, and (Object) ['x'] is no List to destructure
+    @ParameterizedTest
+    @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
+    void testArgumentCastAtTheCallSite(String mode, String how) {
+        assertSameOutcomes(mode, how, LISTS + [null: { -> null }], { name, label -> true }, OBJECT_CAST_ROUTES)
+        assertSameOutcomes(mode, how, SCALARS, { String name, String label -> !name.startsWith('array') }, OBJECT_CAST_ROUTES)
+        // cast to List, a list is the argument where the signature takes a List
+        assertSameOutcomes(mode, how, LISTS, { String name, String label -> name in TAKE_A_LIST }, ['dynamicDoCallAsList'])
+        // and is destructured where it does not; a closure class throws a ClassCastException there,
+        // casting the call site's wrapper of the argument, not the argument, to List
+        def (Map<String, Closure> closures, Class statics, Class dynamics) = packed(mode, how)
+        assertEquals('S:four', dynamics.dynamicDoCallAsList(closures['one String'], ['four']))
+        assertEquals('AB:a|b', dynamics.dynamicDoCallAsList(closures['two untyped'], ['a', 'b']))
+        assertEquals("${MissingMethodException.name}ArrayList[ArrayList[String:four]]".toString(),
+            outcome { -> dynamics.dynamicDoCallAsObject(closures['one String'], ['four']) })
     }
 
     // with ExpandoMetaClass enabled globally every closure has one, in place of ClosureMetaClass or
