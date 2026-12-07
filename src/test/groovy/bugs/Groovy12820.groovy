@@ -23,10 +23,15 @@ import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.ConstructorNode
 import org.codehaus.groovy.ast.MethodNode
 import org.codehaus.groovy.ast.Parameter
+import org.codehaus.groovy.ast.expr.MethodCall
+import org.codehaus.groovy.ast.expr.MethodCallExpression
+import org.codehaus.groovy.ast.expr.VariableExpression
 import org.codehaus.groovy.control.SourceUnit
 import org.codehaus.groovy.syntax.Token
 import org.codehaus.groovy.syntax.Types
+import org.codehaus.groovy.transform.stc.AbstractTypeCheckingExtension
 import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor
+import org.codehaus.groovy.transform.stc.StaticTypesMarker
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -34,6 +39,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import static groovy.test.GroovyAssert.assertScript
 import static groovy.test.GroovyAssert.shouldFail
 import static org.codehaus.groovy.ast.tools.GeneralUtils.binX
+import static org.codehaus.groovy.ast.tools.GeneralUtils.callX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.varX
@@ -92,6 +98,9 @@ final class Groovy12820 {
             'def m(In other) { def x = other; x++ }'    : 'Cannot find matching method Box$In#next()',
             'def m(In other) { def x = other; ++x }'    : 'Cannot find matching method Box$In#next()',
             'def m(In other) { other*.toUpperCase() }'  : 'Spread-dot operator can only be used on iterable types',
+            'def m(In other) { other[getAt(2).size()] }': 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { plus(other[2]) }'        : 'Cannot find matching method Box$In#getAt(int)',
+            'def m(In other) { switch ("s") { case other[2]: return 1 } }': 'Cannot find matching method Box$In#getAt(int)',
         ].each { member, message ->
             def err = shouldFail BOX.replace('MODE', mode).replace('MEMBER', member) + "new Box('A')"
             assert err.message.contains(message)
@@ -141,6 +150,56 @@ final class Groovy12820 {
             assert !a.inner().contains(b.inner())
             assert !a.inner().matches(b.inner())
             assert !a.inner().matchesExpr(b.inner())
+        '''
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testOperatorAndImplicitThisCallNestedInEachOther(String mode) {
+        assertScript BOX.replace('MODE', mode).replace('MEMBER', '''
+            String getAt(String s) { 'in' + s }
+            def callInOperator(In other) { other[getAt(2)] }
+            def closureCallInOperator(In other) { other[{ -> getAt(2) }()] }
+            def operatorInCall(In other) { plus(other['x']) }
+            def operatorInClosureInCall(In other) { plus({ -> other['x'] }()) }
+            def operatorInOperator(In other) { other[other['x']] }
+            def outerOperatorInOperator(In other) { other[Box.this[2]] }
+            def callInCaseLabel() { switch ('gA2') { case getAt(2): return true; default: return false } }
+            def operatorInCaseLabel(In other) { switch ('inx') { case other['x']: return true; default: return false } }
+        ''') + '''
+            def a = new Box('A'), b = new Box('B')
+            assert a.inner().callInOperator(b.inner()) == 'ingA2'
+            assert a.inner().closureCallInOperator(b.inner()) == 'ingA2'
+            assert a.inner().operatorInCall(b.inner()) == 'pAinx'
+            assert a.inner().operatorInClosureInCall(b.inner()) == 'pAinx'
+            assert a.inner().operatorInOperator(b.inner()) == 'ininx'
+            assert a.inner().outerOperatorInOperator(b.inner()) == 'ingA2'
+            assert a.inner().callInCaseLabel()
+            assert a.inner().operatorInCaseLabel(b.inner())
+        '''
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['TypeChecked', 'CompileStatic'])
+    void testExtensionLooksUpMethodWhileOperatorIsTyped(String mode) {
+        String extended = "@groovy.transform.$mode(extensions='bugs.Groovy12820\$OuterLookupProbe')"
+        assertScript BOX.replace('MODE', extended).replace('MEMBER', '''
+            def matches(In other) { switch ('s') { case other: return true; default: return false } }
+        ''') + '''
+            assert !new Box('A').inner().matches(new Box('B').inner())
+        '''
+
+        assertScript BOX.replace('MODE', extended).replace('MEMBER', '''
+            Integer getAt(Object o) { 42 }
+            def read(In other) { other[2].intValue() }
+        ''') + '''
+            assert new Box('A').inner().read(new Box('B').inner()) == 42
+        '''
+
+        assertScript BOX.replace('MODE', extended).replace('MEMBER', '''
+            def loop(In other) { int n = 0; for (x in other) n++; n }
+        ''') + '''
+            assert new Box('A').inner().loop(new Box('B').inner()) == 1
         '''
     }
 
@@ -237,6 +296,46 @@ final class Groovy12820 {
         @Override
         protected List<MethodNode> findMethod(ClassNode receiver, String name, ClassNode... args) {
             methods.containsKey(name) ? [methods[name]] : super.findMethod(receiver, name, args)
+        }
+    }
+
+    /**
+     * When the type checker types an operator with a call on the operand, such as the isCase of
+     * a case label or the getAt of a subscript, checks from the hook after that call that an
+     * implicit-this call of a method that only the outer class declares still finds it. Some of
+     * those calls are checked with their errors discarded, so the method reports what it missed.
+     */
+    static class OuterLookupProbe extends AbstractTypeCheckingExtension {
+        private final List<String> missed = []
+
+        OuterLookupProbe(StaticTypeCheckingVisitor visitor) {
+            super(visitor)
+        }
+
+        @Override
+        void afterMethodCall(MethodCall call) {
+            if (call instanceof MethodCallExpression && call.objectExpression instanceof VariableExpression
+                    && call.objectExpression.name.startsWith('#')) {
+                def outerCall = callX(varX('this'), 'leftShift', constX('s'))
+                outerCall.implicitThis = true
+                context.pushErrorCollector()
+                try {
+                    typeCheckingVisitor.visitMethodCallExpression(outerCall)
+                } finally {
+                    context.popErrorCollector()
+                }
+                if (outerCall.getNodeMetaData(StaticTypesMarker.DIRECT_METHOD_CALL_TARGET)?.declaringClass?.name != 'Box') {
+                    missed << call.methodAsString
+                }
+            }
+        }
+
+        @Override
+        void afterVisitMethod(MethodNode node) {
+            if (missed) {
+                addStaticTypeError("leftShift('s') does not find Box#leftShift from the hook of ${missed.unique().join(', ')}", node)
+                missed.clear()
+            }
         }
     }
 }

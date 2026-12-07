@@ -582,11 +582,18 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      */
     private Set<Expression> instanceOfGuards = Collections.newSetFromMap(new IdentityHashMap<>());
     /**
-     * Whether the methods of an operator are being looked up. An operator's receiver is its
-     * operand, never an implicit this, so then a receiver whose class encloses the code does
-     * not find the methods of its outer classes.
+     * Whether {@link #findMethod(ClassNode, String, ClassNode...)} is looking up the methods of
+     * an operator. An operator's receiver is its operand, never an implicit this, so then a
+     * receiver whose class encloses the code does not find the methods of its outer classes.
+     * Only {@link #findOperatorMethod} sets it, for its call of findMethod, which visits no
+     * expression and calls no extension, so no other lookup runs while it is set.
      */
     private boolean operatorLookup;
+    /**
+     * The call on an operand that {@link #visitOperatorCall} visits. Only the lookup of its
+     * own method is an operator's lookup.
+     */
+    private MethodCallExpression operatorCall;
 
     /**
      * Creates a static type-checking visitor for the supplied source and class.
@@ -6848,7 +6855,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     for (Receiver<String> currentReceiver : receivers) {
                         ClassNode receiverType = currentReceiver.getType();
                         if (isClassType(receiverType)) receiverType = receiverType.getPlainNodeReference();
-                        mn = findMethod(receiverType, name, args);
+                        mn = call == operatorCall ? findOperatorMethod(receiverType, name, args) : findMethod(receiverType, name, args);
                         if (!mn.isEmpty()) {
                             first = mn.get(0); // capture for error reporting
                             chosenReceiver = currentReceiver;
@@ -6878,7 +6885,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                             ClassNode[] taggedArgs = tagged.expandArgumentTypes(args);
                             ClassNode taggedReceiverType = tagged.receiver.getType();
                             if (isClassType(taggedReceiverType)) taggedReceiverType = taggedReceiverType.getPlainNodeReference();
-                            List<MethodNode> taggedMn = findMethod(taggedReceiverType, name, taggedArgs);
+                            List<MethodNode> taggedMn = call == operatorCall
+                                    ? findOperatorMethod(taggedReceiverType, name, taggedArgs) : findMethod(taggedReceiverType, name, taggedArgs);
                             // the tagged overload must accept the call with its generics, else the call stays as written
                             taggedMn.removeIf(taggedMethod -> !typeCheckMethodsWithGenerics(tagged.receiver.getType(), taggedArgs, taggedMethod));
                             if (!taggedMn.isEmpty()) {
@@ -9031,15 +9039,16 @@ trying: for (ClassNode[] signature : signatures) {
 
     /**
      * Visits a call made on an operand for an operator, such as the getAt that types a
-     * subscript or the isCase of a case label, with the operand as its only receiver.
+     * subscript or the isCase of a case label, with the operand as its only receiver. The
+     * hooks of an extension, and any other call visited meanwhile, look up methods as usual.
      */
     private void visitOperatorCall(final MethodCallExpression call) {
-        boolean operator = operatorLookup;
-        operatorLookup = true;
+        MethodCallExpression enclosing = operatorCall;
+        operatorCall = call;
         try {
             visitMethodCallExpression(call);
         } finally {
-            operatorLookup = operator;
+            operatorCall = enclosing;
         }
     }
 
