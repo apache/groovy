@@ -49,6 +49,7 @@ import org.codehaus.groovy.runtime.InvokerHelper;
 import org.codehaus.groovy.runtime.InvokerInvocationException;
 import org.codehaus.groovy.runtime.MetaClassHelper;
 import org.codehaus.groovy.runtime.MethodClosure;
+import org.codehaus.groovy.runtime.PackedClosure;
 import org.codehaus.groovy.runtime.metaclass.ClosureMetaMethod;
 import org.codehaus.groovy.runtime.metaclass.MetaClassRegistryImpl;
 import org.codehaus.groovy.runtime.metaclass.MetaMethodIndex;
@@ -1349,6 +1350,17 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                 } else if (closureClass == CurriedClosure.class) {
                     MetaClass ownerMetaClass = registry.getMetaClass(owner instanceof Class ? (Class) owner : owner.getClass());
                     return ownerMetaClass.invokeMethod(owner, methodName, ((CurriedClosure) closure).getUncurriedArguments(arguments));
+                } else if (closure instanceof PackedClosure packed && !isCallToSuper && (method == null || isPackedDoCall(method))) {
+                    // nothing but the adapter's own doCall, whose parameters are erased: the
+                    // literal's declared signature decides, as on a generated closure class. One
+                    // exception: this selection refuses a lone null that no doCall takes with a
+                    // MissingMethodException, where ClosureMetaClass, whose rule the adapter follows,
+                    // raises a NullPointerException.
+                    if (arguments.length == 1 && arguments[0] == null
+                            && !new ParameterTypes(packed.getParameterTypes()).isValidMethod(arguments)) {
+                        return invokeMissingMethod(object, methodName, arguments);
+                    }
+                    return packed.dispatchAll(arguments);
                 }
                 if (method == null) invokeMissingMethod(object, methodName, arguments);
             }
@@ -1560,9 +1572,48 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         MetaMethod method = null;
         if (arguments.length == 1 && arguments[0] instanceof List) {
             Object[] newArguments = ((List) arguments[0]).toArray();
-            method = createTransformMetaMethod(getMethodWithCaching(sender, methodName, newArguments, isCallToSuper));
+            method = getMethodWithCaching(sender, methodName, newArguments, isCallToSuper);
+            // the elements of a list for a packed closure's erased doCall: PackedClosure destructures
+            // by the literal's declared signature when invokeMethod hands it the list
+            if (method != null && isPackedDoCall(method)) return null;
+            method = createTransformMetaMethod(method);
         }
         return method;
+    }
+
+    /**
+     * Indicates whether a method is a {@code doCall} that a {@link PackedClosure} adapter class
+     * declares: one of the fixed-arity family's erased signatures ({@code Object} parameters),
+     * which accept arguments the literal's declared parameter types may not.
+     */
+    private static boolean isPackedDoCall(final MetaMethod method) {
+        return method instanceof CachedMethod cm && DO_CALL_METHOD.equals(cm.getName())
+                && PackedClosure.class.isAssignableFrom(cm.getDeclaringClass().getTheClass());
+    }
+
+    /**
+     * Whether this metaclass is that of {@link PackedClosure.Fixed1} or {@link PackedClosure.FixedN},
+     * whose erased {@code doCall(Object)} and {@code doCall(Object...)} take a null, or no argument,
+     * for every literal they serve.
+     */
+    private boolean isPackedForNull() {
+        return theClass == PackedClosure.Fixed1.class || theClass == PackedClosure.FixedN.class;
+    }
+
+    /**
+     * Drops the selection of a packed adapter's erased {@code doCall} for a call without arguments
+     * or with a lone null. {@code Fixed1.doCall(Object)} takes no argument as an implicit null, and
+     * it and {@code FixedN.doCall(Object...)} take a lone null, for every literal they serve. A
+     * generated closure class declares {@code doCall} with the literal's own parameter types,
+     * which may take neither: {@code { int i -> }()} and {@code { int i -> }(null)} are each a
+     * {@code MissingMethodException} for this selection. Once the adapter's {@code doCall} runs, an
+     * implicit null cannot be told from an explicit one, nor this selection's refusal from
+     * {@code ClosureMetaClass}'s. Selecting nothing sends the call to
+     * {@link #invokeMethod(Class, Object, String, Object[], boolean, boolean)}, which decides by the
+     * literal's signature. Anything else the selection finds, such as a category method, stands.
+     */
+    private MetaMethod withoutNullSelection(final String methodName, final boolean noneOrLoneNull, final MetaMethod method) {
+        return (noneOrLoneNull && method != null && DO_CALL_METHOD.equals(methodName) && isPackedDoCall(method)) ? null : method;
     }
 
     /**
@@ -1664,6 +1715,12 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      * @return the selected meta method, or {@code null} if none matches
      */
     public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Object[] arguments, final boolean isCallToSuper) {
+        MetaMethod method = selectMethodWithCaching(sender, methodName, arguments, isCallToSuper);
+        if (!isPackedForNull()) return method;
+        return withoutNullSelection(methodName, arguments == null || arguments.length == 0 || arguments.length == 1 && arguments[0] == null, method);
+    }
+
+    private MetaMethod selectMethodWithCaching(final Class sender, final String methodName, final Object[] arguments, final boolean isCallToSuper) {
         if (!isCallToSuper && GroovyCategorySupport.hasCategoryInCurrentThread()) {
             return getMethodWithoutCaching(sender, methodName, MetaClassHelper.convertToTypeArray(arguments), isCallToSuper);
         }
@@ -1717,6 +1774,12 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      * @since 6.0.0
      */
     public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Class<?>[] params) {
+        MetaMethod method = selectMethodWithCaching(sender, methodName, params);
+        if (!isPackedForNull()) return method;
+        return withoutNullSelection(methodName, params == null || params.length == 0 || params.length == 1 && params[0] == null, method);
+    }
+
+    private MetaMethod selectMethodWithCaching(final Class sender, final String methodName, final Class<?>[] params) {
         if (GroovyCategorySupport.hasCategoryInCurrentThread())
             return getMethodWithoutCaching(sender, methodName, params, false);
 

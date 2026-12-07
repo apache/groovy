@@ -172,9 +172,18 @@ final class Groovy12839 {
         'Request' : { Closure request -> request('/x') },
     ]
 
+    /** The fixed-arity adapter family, whose metaclasses the registry keeps. */
+    private static final List<Class> FAMILY = [PackedClosure.Fixed0, PackedClosure.Fixed1, PackedClosure.FixedIt, PackedClosure.Fixed2,
+                                               PackedClosure.Fixed3, PackedClosure.Fixed4, PackedClosure.FixedN]
+
     /** Puts a category in scope; what it adds plays no part in the calls. */
     static final class PerturbingCategory {
         static String shout(String self) { self.toUpperCase() }
+    }
+
+    /** A category whose method answers a call of {@code doCall} without arguments on any closure. */
+    static final class DoCallCategory {
+        static Object doCall(Closure self) { 'category' }
     }
 
     private static String source(String annotations) {
@@ -301,8 +310,9 @@ final class Groovy12839 {
                 }
             }
         } }
-        if (perturbation == 'category') {
-            GroovyCategorySupport.use(PerturbingCategory) { -> assertTrue(GroovyCategorySupport.hasCategoryInCurrentThread()); run() }
+        if (perturbation in ['category', 'doCall category']) {
+            Class category = perturbation == 'category' ? PerturbingCategory : DoCallCategory
+            GroovyCategorySupport.use(category) { -> assertTrue(GroovyCategorySupport.hasCategoryInCurrentThread()); run() }
         } else {
             run()
         }
@@ -410,5 +420,40 @@ final class Groovy12839 {
                       'StV:null|null', 'ABC:null|null|null', "$refused[Float:Infinity, null]", NumberFormatException.name,
                       "$refused[String:a, String:b, String:c, String:d, Integer:1]"]*.toString(), outcomes[0])
         assertEquals(outcomes[0], outcomes[1])
+    }
+
+    // a category method answers a call of doCall without arguments from dynamic code on a closure
+    // class; it does on a packed closure too, and leaves every other call as it was
+    @ParameterizedTest
+    @CsvSource(["''", '@groovy.transform.CompileStatic'])
+    void testCategoryDoCallMethod(String mode) {
+        assertSameOutcomes(mode, 'annotation', [none: { -> null }], { name, label -> true }, NO_ARGUMENT_ROUTES, 'doCall category')
+        assertSameOutcomes(mode, 'annotation', ["['four']": LISTS["['four']"], null: { -> null }], { name, label -> true }, ROUTES, 'doCall category')
+        Map<String, String> packed = outcomes(packed(mode, 'annotation'), [none: { -> null }], { name, label -> name == 'primitive int' },
+            ['dynamicDoCallNone'], 'doCall category')
+        assertEquals(['primitive int <- none via dynamicDoCallNone': 'category'], packed)
+    }
+
+    // with ExpandoMetaClass enabled globally every closure has one, in place of ClosureMetaClass or
+    // PackedClosureMetaClass; its method selection sees a packed closure's erased doCall, and the
+    // outcomes are still those of the closure class
+    @ParameterizedTest
+    @CsvSource(["''", '@groovy.transform.CompileStatic'])
+    void testExpandoMetaClassEnabledGlobally(String mode) {
+        ExpandoMetaClass.enableGlobally()
+        try {
+            FAMILY.each { GroovySystem.metaClassRegistry.removeMetaClass(it) }
+            List unpacked = instantiate(compile(mode, false))
+            List packed = instantiate(compile("$mode @groovy.transform.PackedClosures", false))
+            assertTrue(GroovySystem.metaClassRegistry.getMetaClass(PackedClosure.Fixed1) instanceof ExpandoMetaClass)
+            assertTrue(unpacked[0]['primitive int'].metaClass instanceof ExpandoMetaClass)
+            Closure<Boolean> all = { name, label -> true }
+            assertSameOutcomes(unpacked, packed, LISTS + [null: { -> null }], all, ROUTES)
+            assertSameOutcomes(unpacked, packed, SCALARS, { String name, String label -> !name.startsWith('array') }, ROUTES)
+            assertSameOutcomes(unpacked, packed, [none: { -> null }], all, NO_ARGUMENT_ROUTES)
+        } finally {
+            ExpandoMetaClass.disableGlobally()
+            FAMILY.each { GroovySystem.metaClassRegistry.removeMetaClass(it) }
+        }
     }
 }
