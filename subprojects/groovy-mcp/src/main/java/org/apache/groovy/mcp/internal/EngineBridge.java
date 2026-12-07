@@ -367,6 +367,10 @@ public final class EngineBridge {
             return new At(openForQuery(args, true), line(args), character(args));
         }
         List<Declaration> found = inBuffers(args);
+        if (found.stream().allMatch(Declaration::constructor)) {
+            // a constructor is used through its class, whose references are not proven complete
+            throw new ToolFailure("references and rename do not accept a constructor");
+        }
         if (found.size() == 1) {
             return at(found.get(0));
         }

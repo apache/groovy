@@ -119,7 +119,8 @@ The class of a script has no name in its source, so those four tools take its me
 
 When a symbol matches several declarations, `groovy_describe`, `groovy_definition`, `groovy_implementations`, and `groovy_signatures` answer for all of them.
 `groovy_references` and `groovy_rename` need exactly one. Otherwise the error lists up to 20 candidates, and each candidate is a symbol that can be sent back.
-A constructor's name is the name of its class, so a navigation tool given `Order#Order` answers as it does at that position.
+A candidate whose parameter types share a simple name with another's, such as `java.util.Date` and `java.sql.Date`, keeps their packages.
+`groovy_references` and `groovy_rename` do not accept a constructor; the other tools do.
 
 `groovy_complete` takes a position only. Completion at the name of a declaration has no meaning.
 A symbol is at most 1000 characters. A name that does not parse is `malformed symbol`, and a name that matches nothing is `symbol not found`. Neither error repeats the name.
