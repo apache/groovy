@@ -758,6 +758,63 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
         'The closure shared variable "s" has been assigned with various types and the method pm() does not exist in the lowest upper bound of those types: Sub'
     }
 
+    // GROOVY-12821: an operator in a closure uses the variable through the common type of its assignments
+    @Test
+    void testClosureSharedVariable12() {
+        assertScript '''
+            class Box {
+                String id = 'box'
+                String plus(String x) { 'plus:' + id + x }
+                String getAt(int i) { 'getAt:' + id + i }
+                boolean isCase(String x) { id == 'sub2' }
+                String multiply(Sub1 x) { 'multiply(Sub1)' }
+                String multiply(Box x) { 'multiply(Box)' }
+            }
+            class Sub extends Box { }
+            class Sub1 extends Sub { Sub1() { id = 'sub1' } }
+            class Sub2 extends Sub { Sub2() { id = 'sub2' } }
+
+            Sub s = new Sub1()
+            def plus = { -> s + '!' }
+            def getAt = { -> s[0] }
+            def isCase = { -> 'x' in s }
+            def argument = { -> new Box() * s }
+            s = new Sub2()
+            assert [plus(), getAt(), isCase(), argument()] == ['plus:sub2!', 'getAt:sub20', true, 'multiply(Box)']
+
+            List list = new ArrayList(['a'])
+            def first = { -> list[0] }
+            list = new LinkedList(['b'])
+            assert first() == 'b'
+        '''
+    }
+
+    // GROOVY-12821: no operator method takes every value the variable may hold when the closure runs
+    @Test
+    void testClosureSharedVariable13() {
+        String types = '''
+            class Box { String multiply(Sub1 x) { 'multiply(Sub1)' } }
+            class Sub extends Box { }
+            class Sub1 extends Sub { String getAt(int i) { 'getAt' }; boolean isCase(String x) { true } }
+            class Sub2 extends Sub { }
+        '''
+        ['s[0]': 'getAt(int) does not exist in', 'new Box() * s': 'multiply(Sub) does not accept', 't * s': 'multiply(Sub) does not accept'].each { operation, error ->
+            shouldFailWithMessages types + """
+                Sub s = new Sub1(), t = new Sub1()
+                def c = { -> $operation }
+                s = new Sub2(); t = new Sub2()
+            """,
+            "The closure shared variable \"s\" has been assigned with various types and the method $error the lowest upper bound of those types: Sub"
+        }
+
+        assertScript types + '''
+            Sub s = new Sub1()
+            def c = { -> 'x' in s } // isCase(Object) of every object
+            s = new Sub2()
+            assert !c()
+        '''
+    }
+
     // GROOVY-10052
     @Test
     void testNotClosureSharedVariable() {

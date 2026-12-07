@@ -592,6 +592,12 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * {@link #performSecondPass()}.
      */
     private final Map<MethodCallExpression, SharedVariableArguments> sharedVariableArgumentCalls = new IdentityHashMap<>();
+    /**
+     * The operators that a closure or lambda applies to a closure shared variable, as receiver or
+     * argument of the operator method, each with the class whose code applies it, see
+     * {@link #performSecondPass()}.
+     */
+    private final Map<BinaryExpression, ClassNode> sharedVariableOperatorsInClosures = new IdentityHashMap<>();
 
     /**
      * The receiver type and argument types a call was selected for, and the class whose code makes it.
@@ -1530,6 +1536,10 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
             // GROOVY-5874: if left expression is a closure shared variable, a second pass should be done
             if (leftExpression instanceof VariableExpression vexp && vexp.isClosureSharedVariable()) {
                 typeCheckingContext.secondPassExpressions.add(new SecondPassExpression<>(expression));
+            }
+            if (typeCheckingContext.getEnclosingClosure() != null && !isAssignment(op)
+                    && (isClosureSharedVariable(leftExpression) || isClosureSharedVariable(rightExpression))) {
+                sharedVariableOperatorsInClosures.put(expression, typeCheckingContext.getEnclosingClassNode());
             }
         } finally {
             typeCheckingContext.popEnclosingBinaryExpression();
@@ -10490,8 +10500,7 @@ trying: for (ClassNode[] signature : signatures) {
                                 MethodNode method = methods.get(0);
                                 call.putNodeMetaData(DIRECT_METHOD_CALL_TARGET, method);
                                 if (call.getMethodTarget() != null) call.setMethodTarget(method); // statically compiled
-                                objectExpression.putNodeMetaData(INFERRED_TYPE, method instanceof ExtensionMethodNode emn
-                                        ? emn.getExtensionMethodNode().getParameters()[0].getType() : method.getDeclaringClass());
+                                objectExpression.putNodeMetaData(INFERRED_TYPE, receiverTypeOf(method));
                             }
                         }
                     }
@@ -10499,6 +10508,7 @@ trying: for (ClassNode[] signature : signatures) {
             }
         }
         sharedVariableArgumentCalls.forEach(this::checkSharedVariableArguments);
+        sharedVariableOperatorsInClosures.forEach(this::checkSharedVariableOperator);
         // give a chance to type checker extensions to throw errors based on information gathered afterwards
         extension.finish();
     }
@@ -10551,6 +10561,80 @@ trying: for (ClassNode[] signature : signatures) {
                     variable.getName(), toMethodParametersString(name, types), prettyPrintTypeName(types[shared.get(variable)]));
             addStaticTypeError(stcError + ". In general, this style of variable reuse is a bad practice because the compiler cannot determine safely what is the type of the variable at the moment of the call in a multi-threaded context.", call);
         }
+    }
+
+    /**
+     * Selects the operator method again for an operator that a closure or lambda applies to a
+     * closure shared variable (GROOVY-12821), as {@link #checkSharedVariableArguments} does for a
+     * call: when the closure runs, the variable may hold a value of any type it is assigned, so the
+     * operator takes the method for their common type, with the receiver typed as its declaring class.
+     */
+    private void checkSharedVariableOperator(final BinaryExpression expression, final ClassNode enclosingClass) {
+        int op = expression.getOperation().getType();
+        boolean in = (op == KEYWORD_IN || op == COMPARE_NOT_IN); // "a in b" is "b.isCase(a)"
+        Expression receiverOperand = in ? expression.getRightExpression() : expression.getLeftExpression();
+        Expression argumentOperand = in ? expression.getLeftExpression() : expression.getRightExpression();
+        MethodNode target = expression.getNodeMetaData(DIRECT_METHOD_CALL_TARGET);
+        String name;
+        if (isArrayOp(op)) {
+            name = "getAt"; // static compilation selects it from the type of the receiver
+        } else if (target != null) {
+            name = target.getName();
+        } else {
+            return; // a built-in or dynamically dispatched operator
+        }
+        ClassNode receiverType = commonTypeOfSharedVariable(receiverOperand);
+        ClassNode argumentType = commonTypeOfSharedVariable(argumentOperand);
+        if (receiverType == null && argumentType == null) return;
+
+        List<MethodNode> methods;
+        typeCheckingContext.pushEnclosingClassNode(enclosingClass);
+        try {
+            methods = findMethod(receiverType != null ? receiverType : getType(receiverOperand), name,
+                    argumentType != null ? argumentType : getType(argumentOperand));
+        } finally {
+            typeCheckingContext.popEnclosingClassNode();
+        }
+        if (methods.size() == 1) {
+            MethodNode method = methods.get(0);
+            if (target != null) {
+                expression.putNodeMetaData(DIRECT_METHOD_CALL_TARGET, method);
+                if (expression.getNodeMetaData(StaticCompilationMetadataKeys.BINARY_EXP_TARGET) instanceof Object[] binaryTarget) {
+                    expression.putNodeMetaData(StaticCompilationMetadataKeys.BINARY_EXP_TARGET, new Object[]{method, binaryTarget[1]}); // statically compiled
+                }
+            }
+            if (receiverType != null) receiverOperand.putNodeMetaData(INFERRED_TYPE, receiverTypeOf(method));
+            if (argumentType != null) {
+                ClassNode type = argumentType;
+                if (type instanceof WideningCategories.LowestUpperBoundClassNode) { // a class or interface, not an intersection
+                    Parameter[] parameters = (method instanceof ExtensionMethodNode emn ? emn.getExtensionMethodNode() : method).getParameters();
+                    ClassNode parameterType = parameters[parameters.length - 1].getType();
+                    type = parameterType.isArray() ? type.getUnresolvedSuperClass() : parameterType;
+                }
+                argumentOperand.putNodeMetaData(INFERRED_TYPE, type);
+            }
+        } else if (methods.isEmpty()) {
+            ClassNode otherType = getType(argumentOperand);
+            // the second pass already reports a named operator whose left operand is such a variable, for the type of the other operand
+            if (!in && receiverType != null && getOperationName(op) != null && (argumentType == null || findMethod(receiverType, name, otherType).isEmpty())) return;
+            VariableExpression variable = (VariableExpression) (argumentType != null ? argumentOperand : receiverOperand);
+            String stcError = String.format("The closure shared variable \"%s\" has been assigned with various types and the method %s does not %s the lowest upper bound of those types: %s",
+                    variable.getName(), toMethodParametersString(name, argumentType != null ? argumentType : otherType),
+                    argumentType != null ? "accept" : "exist in", prettyPrintTypeName(argumentType != null ? argumentType : receiverType));
+            addStaticTypeError(stcError + ". In general, this style of variable reuse is a bad practice because the compiler cannot determine safely what is the type of the variable at the moment of the call in a multi-threaded context.", expression);
+        }
+    }
+
+    private static boolean isClosureSharedVariable(final Expression expression) {
+        return expression instanceof VariableExpression variable && variable.isClosureSharedVariable();
+    }
+
+    /**
+     * Returns the type a receiver has for a call of the method: its declaring class, or the type it
+     * extends for an extension method.
+     */
+    private static ClassNode receiverTypeOf(final MethodNode method) {
+        return method instanceof ExtensionMethodNode emn ? emn.getExtensionMethodNode().getParameters()[0].getType() : method.getDeclaringClass();
     }
 
     /**
