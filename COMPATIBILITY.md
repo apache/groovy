@@ -1580,20 +1580,44 @@ closure of other than one parameter and for none of one parameter. So, packed:
   `IllegalArgumentException`; the `GString` was converted.
 - A lone `null` that no signature accepts (for a primitive parameter, or for a
   closure of another number of parameters) throws `NullPointerException`; it
-  threw `GroovyCastException` or `MissingMethodException`. A `null` for a
+  threw `GroovyCastException` or `MissingMethodException`, or, for a `boolean`,
+  `float` or `double` parameter, bound `false` or `NaN`. A `null` for a
   primitive parameter among several arguments, and `{ int i -> }()` called
   from dynamic code, throw `MissingMethodException`; they threw
-  `GroovyCastException`.
+  `GroovyCastException` or bound `false` or `NaN` in the same way. A
+  `MissingMethodException` for a call reports all the call's arguments.
 - A number for a `float`, `double`, `Float`, `Double` or `BigDecimal` parameter
   is accepted and converted as on a closure class: `{ double d -> }` takes a
   `float` infinity and `{ float f -> }` a `BigDecimal` or `BigInteger`, which
   threw `MissingMethodException`. A value the closure class's conversion
   rejects, such as a `float` infinity for a `BigDecimal`, throws its exception
-  (`NumberFormatException` there).
+  (`NumberFormatException` there), unless another argument of the call is one
+  no signature takes, which makes it a `MissingMethodException`.
+- The conversion is the one a closure class applies when called through
+  `Closure.call` (`CachedClass#coerceArgument`), on every route. A dynamic call
+  site that links straight to a closure class's `doCall` converts by its own
+  rules, so there the two differ: `{ double d -> }(1e400G)` is `Infinity` on a
+  closure class and `IllegalArgumentException` packed, and
+  `{ BigDecimal d -> }(0.1d)` is `new BigDecimal(0.1d)` on a closure class and
+  `0.1` packed.
+- From dynamic code, an argument cast at the call site is checked by its cast
+  type, as on a closure class: `{ String s -> }.call((Object) 'x')` throws
+  `MissingMethodException`, and `(Object) null` for a trailing array parameter
+  binds as one element (`{ Object... a -> }((Object) null)` binds `[null]`).
+  Both were taken as the value alone. A single list cast to `List` for a
+  signature that does not take one is destructured; a closure class throws
+  `ClassCastException` there.
+- With `ExpandoMetaClass.enableGlobally()`, a packed closure has an
+  `ExpandoMetaClass` and now follows the same rules as a closure class with
+  one. There a lone `null` no signature takes is a `MissingMethodException`,
+  not a `NullPointerException`. Before, `{ int i -> }()` and
+  `{ int i -> }(null)` from dynamic code threw `GroovyCastException`, and the
+  `GString` of `{ String a, String b -> }(['a', "${x}"])` was converted.
 
 **Who is affected.** Code that called packed closures with a single list, a
-lone `null`, or a number of another type than the parameter's, and relied on
-the old binding, conversion or exception type. A call whose argument the
+lone `null`, a number of another type than the parameter's, or an argument
+cast at a dynamic call site, and relied on the old binding, conversion or
+exception type. A call whose argument the
 parameter takes as it stands is unchanged.
 
 ### Groovy 7 — Groovy Console smart highlighter and the language host
