@@ -461,8 +461,7 @@ final class Groovy12839 {
     }
 
     // no argument at all: a one-parameter closure binds null where its parameter takes it, and the
-    // two fail alike where it does not ({ int i -> }() is a MissingMethodException, not the
-    // NullPointerException of an explicit null)
+    // two fail alike where it does not ({ int i -> }() is a MissingMethodException)
     @ParameterizedTest
     @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
     void testNoArgument(String mode, String how) {

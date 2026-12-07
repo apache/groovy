@@ -197,7 +197,7 @@ final class StaticCompileClosureSamTest extends AbstractBytecodeTestCase {
         '''
         assert c.boxedParameter().applyAsInt(41) == 42
         assert c.primitiveParameter().apply(21) == 42
-        shouldFail(NullPointerException) { c.primitiveParameter().apply(null) }
+        shouldFail(MissingMethodException) { c.primitiveParameter().apply(null) }
         shouldFail(MissingMethodException) { c.primitiveParameter().apply(21L) }
         assert c.longResult().applyAsLong('abc') == 3L
         assert c.doubles().applyAsDouble(1d, 4d) == 0.25d
