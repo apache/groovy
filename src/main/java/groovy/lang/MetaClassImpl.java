@@ -1332,9 +1332,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                     // nothing but the adapter's own doCall, whose parameters are erased: the
                     // literal's declared signature decides, as on a generated closure class. A call
                     // it does not take, as it stands or as the elements of a single List, is a
-                    // missing method for this selection, which a methodMissing answers (and which
-                    // refuses a lone null with a MissingMethodException, where ClosureMetaClass,
-                    // whose rule the adapter follows, raises a NullPointerException). An argument cast
+                    // missing method for this selection, which a methodMissing answers. An argument cast
                     // at the call site is taken as the cast types say where the literal takes them;
                     // where it does not, this selection goes on to the values, as it does for a
                     // closure class through its missing-method fallback.
@@ -1639,8 +1637,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      * generated closure class declares {@code doCall} with the literal's own parameter types,
      * which may take neither: {@code { int i -> }()} and {@code { int i -> }(null)} are each a
      * {@code MissingMethodException} for this selection. Once the adapter's {@code doCall} runs, an
-     * implicit null cannot be told from an explicit one, nor this selection's refusal from
-     * {@code ClosureMetaClass}'s. Selecting nothing sends the call to
+     * implicit null cannot be told from an explicit one. Selecting nothing sends the call to
      * {@link #invokeMethod(Class, Object, String, Object[], boolean, boolean)}, which decides by the
      * literal's signature. Anything else the selection finds, such as a category method, stands.
      */

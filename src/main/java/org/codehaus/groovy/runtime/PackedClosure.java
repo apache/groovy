@@ -196,7 +196,7 @@ public abstract class PackedClosure extends Closure<Object> {
          * A parameter type of {@code Object}, an argument that is already an
          * instance of the parameter type, or a null argument for a reference
          * parameter type is passed through. A null argument for a primitive
-         * parameter type raises {@link NullPointerException}, as on a generated
+         * parameter type raises {@link MissingMethodException}, as on a generated
          * closure class. A {@link List} the parameter type does not accept is
          * destructured, as on a generated closure class: its one element is the
          * argument, a list no signature accepts the elements of raises
@@ -540,7 +540,7 @@ public abstract class PackedClosure extends Closure<Object> {
          * closure class would select but could not be passed as they are (a
          * {@code GString} for a {@code String}, a missing or extra element) raise
          * {@link IllegalArgumentException}. A lone null argument no signature
-         * accepts raises {@link NullPointerException}, as on a generated closure
+         * accepts raises {@link MissingMethodException}, as on a generated closure
          * class. A trailing array parameter collects extra arguments, and a call
          * one argument short of that signature supplies an empty array for it.
          * An argument list that still does not fit, or a value that cannot
@@ -985,7 +985,6 @@ public abstract class PackedClosure extends Closure<Object> {
     }
 
     private Object coerceSoleSlow(final Object arg, final Class<?> t) {
-        if (arg == null) throw loneNullRefused(); // only a primitive parameter gets here with null
         // a primitive parameter given its own wrapper ({ int x -> }.call(1)) is the common case
         // here, and a wrapper is never a List: settle it before the List test
         if (t.isPrimitive() && TypeUtil.autoboxType(t).isInstance(arg)) return arg;
@@ -994,17 +993,6 @@ public abstract class PackedClosure extends Closure<Object> {
             if (!paramInfo().isValidMethod(sole)) return destructure((List<?>) arg, sole)[0];
         }
         return coerceArgSlow(arg, t);
-    }
-
-    // A lone null that no doCall accepts (null for a primitive parameter, or for a signature of
-    // another length) is a NullPointerException on a generated closure class and not the
-    // MissingMethodException of any other unaccepted argument: ClosureMetaClass#invokeMethod goes
-    // on to ask whether the single argument is a List to destructure, of an argument class that
-    // is null (List.class.isAssignableFrom(argClasses[0]), after pickClosureMethod finds nothing).
-    // Callers see that exception, so it is the one raised here; a comment there points back here,
-    // so the two change together.
-    private static NullPointerException loneNullRefused() {
-        return new NullPointerException("Cannot call a closure with a single null argument that none of its signatures accepts");
     }
 
     private ParameterTypes paramInfo() {
@@ -1086,8 +1074,7 @@ public abstract class PackedClosure extends Closure<Object> {
 
     private Object coerceArgSlow(final Object arg, final Class<?> t) {
         if (t.isPrimitive()) {
-            // no doCall applies to null for a primitive parameter; a call with one is refused
-            // before any argument is converted (see converted), so this only guards the path
+            // no doCall applies to null for a primitive parameter
             if (arg == null) throw new MissingMethodException("doCall", getClass(), new Object[]{null});
             Class<?> ct = TypeUtil.autoboxType(t);
             return ct.isInstance(arg) ? arg : coerce(arg, ct);
@@ -1159,10 +1146,6 @@ public abstract class PackedClosure extends Closure<Object> {
         // ({ a, b -> } called with one Tuple2; { -> } driven with a Tuple0) when its signature
         // does not accept the list as it stands ({ a, Object... rest -> } does, and binds it to
         // a). A one-parameter closure's single argument never gets here; its list is coerceSole's.
-        // A lone null no signature accepts is not a List to look into: see loneNullRefused.
-        if (provided.length == 1 && provided[0] == null && !info.isValidMethod(provided)) {
-            throw loneNullRefused();
-        }
         if (provided.length == 1 && provided[0] instanceof List && !info.isValidMethod(provided)) {
             provided = destructure((List<?>) provided[0], original);
             Object[] all = new Object[base + arity];
