@@ -742,6 +742,22 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
         'The closure shared variable "s" has been assigned with various types and the method only1(Sub) does not accept the lowest upper bound of those types: Sub'
     }
 
+    // GROOVY-12821: only the types assigned declare the method, not their common type
+    @Test
+    void testClosureSharedVariable11() {
+        shouldFailWithMessages '''
+            class Box { }
+            class Sub extends Box { }
+            class Sub1 extends Sub { String pm() { 'sub1' } }
+            class Sub2 extends Sub { String pm() { 'sub2' } }
+
+            Sub s = new Sub1()
+            def c = { -> s.pm() }
+            s = new Sub2()
+        ''',
+        'The closure shared variable "s" has been assigned with various types and the method pm() does not exist in the lowest upper bound of those types: Sub'
+    }
+
     // GROOVY-10052
     @Test
     void testNotClosureSharedVariable() {
