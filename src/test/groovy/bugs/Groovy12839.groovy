@@ -83,6 +83,7 @@ final class Groovy12839 {
         'two untyped'              : "{ a, b -> 'AB:' + a + '|' + b }",
         'two String'               : "{ String a, String b -> 'SS:' + a + '|' + b }",
         'two int'                  : "{ int a, int b -> 'ii:' + a + '|' + b }",
+        'two BigDecimal, int'      : "{ BigDecimal d, int i -> 'BDi:' + d + '|' + i }",
         'three untyped'            : "{ a, b, c -> 'ABC:' + a + '|' + b + '|' + c }",
         'five untyped'             : "{ a, b, c, d, e -> 'U5:' + [a, b, c, d, e].join('|') }",
         'five String'              : "{ String a, String b, String c, String d, String e -> 'S5:' + [a, b, c, d, e].join('|') }",
@@ -150,6 +151,27 @@ final class Groovy12839 {
     /** The same routes without an argument; each ignores the one it is given. */
     private static final List<String> NO_ARGUMENT_ROUTES = ['callNone', 'callArrayNone', 'dynamicCallNone', 'dynamicParenthesesNone', 'dynamicDoCallNone']
 
+    /** A single argument that is no {@code List}, by name. */
+    private static final Map<String, Closure> SCALARS = [
+        "'x'"     : { -> 'x' },
+        '1'       : { -> 1 },
+        'GString' : { -> "g${1}" },
+        '[k: 1]'  : { -> [k: 1] },
+        'closure' : { -> { -> 'go' } },
+        '(byte) 1': { -> (byte) 1 },
+        '(short) 3': { -> (short) 3 },
+        '1L'      : { -> 1L },
+        '1.5f'    : { -> 1.5f },
+        '1.5d'    : { -> 1.5d },
+        '1.5G'    : { -> 1.5G },
+        '1G'      : { -> 1G },
+        '2G ** 70': { -> 2G ** 70 },
+        '+infinity f': { -> Float.POSITIVE_INFINITY },
+        '-infinity f': { -> Float.NEGATIVE_INFINITY },
+        "(char) 'a'": { -> (char) 'a' },
+        'Request' : { Closure request -> request('/x') },
+    ]
+
     /** Puts a category in scope; what it adds plays no part in the calls. */
     static final class PerturbingCategory {
         static String shout(String self) { self.toUpperCase() }
@@ -216,8 +238,15 @@ final class Groovy12839 {
 
     /** The literals, made anew from the compiled classes, and the classes that call them. */
     private static List evaluate(String annotations, boolean flag) {
-        List compiled = COMPILED.computeIfAbsent("$annotations|$flag".toString()) { compile(annotations, flag) }
+        instantiate(COMPILED.computeIfAbsent("$annotations|$flag".toString()) { compile(annotations, flag) })
+    }
+
+    private static List instantiate(List compiled) {
         [((Class) compiled[0]).getDeclaredConstructor().newInstance().make(), compiled[1], compiled[2], compiled[3]]
+    }
+
+    private static List packed(String mode, String how) {
+        how == 'annotation' ? evaluate("$mode @groovy.transform.PackedClosures", false) : evaluate(mode, true)
     }
 
     private static List compile(String annotations, boolean flag) {
@@ -231,7 +260,28 @@ final class Groovy12839 {
         }
     }
 
-    /** The outcome of every case: the value returned, or the class of the exception thrown. */
+    /**
+     * The value returned, or the class of the exception thrown; for a {@code MissingMethodException}
+     * also the arguments it reports. (Not the method: a closure class reports the name called,
+     * {@code call} or {@code doCall}, and a packed closure {@code doCall}.)
+     */
+    private static String outcome(Closure call) {
+        try {
+            String.valueOf(call())
+        } catch (Throwable t) {
+            t instanceof MissingMethodException ? t.class.name + described(((MissingMethodException) t).arguments as List) : t.class.name
+        }
+    }
+
+    /** A value as the outcomes compare it: a closure is any closure, whatever its class. */
+    private static String described(Object value) {
+        if (value instanceof Closure) return 'closure'
+        if (value instanceof Object[]) return value.getClass().componentType.simpleName + '[]' + value.collect { described(it) }
+        if (value instanceof List) return value.getClass().simpleName + value.collect { described(it) }
+        value == null ? 'null' : "${value.getClass().simpleName}:${value}"
+    }
+
+    /** The outcome of every case. */
     private static Map<String, String> outcomes(List compiled, Map<String, Closure> arguments, Closure<Boolean> applies,
                                                 List<String> routes, String perturbation) {
         def (Map<String, Closure> closures, Class statics, Class dynamics, Closure request) = compiled
@@ -243,14 +293,11 @@ final class Groovy12839 {
             arguments.each { label, make ->
                 if (!applies(name, label)) return
                 routes.each { route ->
-                    String outcome
-                    try {
+                    String result = outcome { ->
                         Object argument = make.maximumNumberOfParameters == 1 ? make(request) : make()
-                        outcome = String.valueOf((route.startsWith('call') ? statics : dynamics)."$route"(closure, argument))
-                    } catch (Throwable t) {
-                        outcome = t.class.name
+                        (route.startsWith('call') ? statics : dynamics)."$route"(closure, argument)
                     }
-                    outcomes["$name <- $label via $route".toString()] = outcome.replaceAll(/@[0-9a-f]+/, '@')
+                    outcomes["$name <- $label via $route".toString()] = result.replaceAll(/@[0-9a-f]+/, '@')
                 }
             }
         } }
@@ -265,8 +312,11 @@ final class Groovy12839 {
     private static void assertSameOutcomes(String mode, String how, Map<String, Closure> arguments,
                                            Closure<Boolean> applies = { name, label -> true }, List<String> routes = ROUTES,
                                            String perturbation = null) {
-        List unpacked = evaluate(mode, false)
-        List packed = how == 'annotation' ? evaluate("$mode @groovy.transform.PackedClosures", false) : evaluate(mode, true)
+        assertSameOutcomes(evaluate(mode, false), packed(mode, how), arguments, applies, routes, perturbation)
+    }
+
+    private static void assertSameOutcomes(List unpacked, List packed, Map<String, Closure> arguments, Closure<Boolean> applies,
+                                           List<String> routes, String perturbation = null) {
         unpacked[0].each { name, closure -> assertFalse(closure instanceof PackedClosure, name) }
         packed[0].each { name, closure -> assertTrue(closure instanceof PackedClosure, name) }
 
@@ -289,8 +339,7 @@ final class Groovy12839 {
     @ParameterizedTest
     @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
     void testOneElementListForOneTypedParameter(String mode, String how) {
-        List packed = how == 'annotation' ? evaluate("$mode @groovy.transform.PackedClosures", false) : evaluate(mode, true)
-        def (Map<String, Closure> closures, Class statics, Class dynamics, Closure request) = packed
+        def (Map<String, Closure> closures, Class statics, Class dynamics, Closure request) = packed(mode, how)
         Closure response = closures['one Request']
         assertTrue(response instanceof PackedClosure)
         assertEquals('Q:/orders', response.call([request('/orders')]))
@@ -307,36 +356,11 @@ final class Groovy12839 {
     @ParameterizedTest
     @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
     void testSingleArgumentThatIsNoList(String mode, String how) {
-        Map<String, Closure> scalars = [
-            "'x'"     : { -> 'x' },
-            '1'       : { -> 1 },
-            'GString' : { -> "g${1}" },
-            '[k: 1]'  : { -> [k: 1] },
-            'closure' : { -> { -> 'go' } },
-            '(byte) 1': { -> (byte) 1 },
-            '(short) 3': { -> (short) 3 },
-            '1L'      : { -> 1L },
-            '1.5f'    : { -> 1.5f },
-            '1.5d'    : { -> 1.5d },
-            '1.5G'    : { -> 1.5G },
-            '1G'      : { -> 1G },
-            '2G ** 70': { -> 2G ** 70 },
-            '+infinity f': { -> Float.POSITIVE_INFINITY },
-            '-infinity f': { -> Float.NEGATIVE_INFINITY },
-            "(char) 'a'": { -> (char) 'a' },
-            'Request' : { Closure request -> request('/x') },
-        ]
         // A single value that is not a list, for an array parameter, still differs between the two
         // forms in places ({ String[] a -> } called with 1 is a MissingMethodException as a class
         // and an IllegalArgumentException packed). That is not list destructuring and is left for
         // a separate issue, so array parameters are not compared here.
-        assertSameOutcomes(mode, how, scalars) { String name, String label -> !name.startsWith('array') }
-        // A BigDecimal out of the range of a float or double parameter is the IllegalArgumentException
-        // of the closure class's coerceArgument through Closure#call, and Infinity through a dynamic
-        // call site, which converts it otherwise. A packed closure cannot tell the routes apart, and
-        // takes the metaclass's answer.
-        assertSameOutcomes(mode, how, ['1e400G': { -> 1e400G }], { String name, String label -> !name.startsWith('array') },
-            ['callObject', 'callArray'])
+        assertSameOutcomes(mode, how, SCALARS) { String name, String label -> !name.startsWith('array') }
     }
 
     // null binds to a parameter of a reference type and to a trailing array as the array; where
@@ -374,16 +398,17 @@ final class Groovy12839 {
         List<List<String>> outcomes = both.collect { Map<String, Closure> closures ->
             [{ closures['two int'].call(null, 1) }, { closures['two int'].call(1, null) }, { closures['two int'].call(1, 2) },
              { closures['two String'].call(null, null) }, { closures['two String'].call("g${1}", null) },
-             { closures['rest String, Object...'].call(null, null) }, { closures['three untyped'].call(null, null, null) }].collect { Closure call ->
-                try {
-                    String.valueOf(call())
-                } catch (Throwable t) {
-                    t.class.name
-                }
-            }
+             { closures['rest String, Object...'].call(null, null) }, { closures['three untyped'].call(null, null, null) },
+             // no doCall takes the null, so the call is refused before the infinity is converted
+             // (which would be a NumberFormatException); the exception reports both arguments
+             { closures['two BigDecimal, int'].call(Float.POSITIVE_INFINITY, null) },
+             { closures['two BigDecimal, int'].call(Float.POSITIVE_INFINITY, 1) },
+             { closures['five String'].call('a', 'b', 'c', 'd', 1) }].collect { Closure call -> outcome(call) }
         }
-        assertEquals([MissingMethodException.name, MissingMethodException.name, 'ii:1|2', 'SS:null|null', 'SS:g1|null',
-                      'StV:null|null', 'ABC:null|null|null'], outcomes[0])
+        String refused = "${MissingMethodException.name}ArrayList"
+        assertEquals(["$refused[null, Integer:1]", "$refused[Integer:1, null]", 'ii:1|2', 'SS:null|null', 'SS:g1|null',
+                      'StV:null|null', 'ABC:null|null|null', "$refused[Float:Infinity, null]", NumberFormatException.name,
+                      "$refused[String:a, String:b, String:c, String:d, Integer:1]"]*.toString(), outcomes[0])
         assertEquals(outcomes[0], outcomes[1])
     }
 }

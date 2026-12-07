@@ -885,7 +885,14 @@ public abstract class PackedClosure extends Closure<Object> {
         if (arity == 1) return dispatchOne(coerceSole(provided[0]));
         Class<?>[] types = parameterTypes;
         if (arity == 2 && captured.length == 0) {
-            return arity2.dispatch2(id, receiver, coerceArg(provided[0], types[0]), coerceArg(provided[1], types[1]));
+            Object a, b;
+            try {
+                a = coerceArg(provided[0], types[0]);
+                b = coerceArg(provided[1], types[1]);
+            } catch (RuntimeException e) {
+                throw refused(e, provided);
+            }
+            return arity2.dispatch2(id, receiver, a, b);
         }
         return dispatchArray(provided, arity);
     }
@@ -911,9 +918,16 @@ public abstract class PackedClosure extends Closure<Object> {
 
     /** Two values: the array-free table when nothing is captured, else the general array table. */
     final Object dispatchTwo(final Object a, final Object b) {
+        if (captured.length != 0) return dispatchArray(new Object[]{a, b}, 2);
         Class<?>[] types = parameterTypes;
-        if (captured.length == 0) return arity2.dispatch2(id, receiver, coerceArg(a, types[0]), coerceArg(b, types[1]));
-        return dispatchArray(new Object[]{a, b}, 2);
+        Object ca, cb;
+        try {
+            ca = coerceArg(a, types[0]);
+            cb = coerceArg(b, types[1]);
+        } catch (RuntimeException e) {
+            throw refused(e, new Object[]{a, b});
+        }
+        return arity2.dispatch2(id, receiver, ca, cb);
     }
 
     /** The general shape: coerce and pack {@code [owner, captured..., args...]} for the array table. */
@@ -924,10 +938,35 @@ public abstract class PackedClosure extends Closure<Object> {
         all[0] = receiver;
         System.arraycopy(captured, 0, all, 1, captured.length);
         Class<?>[] types = parameterTypes;
-        for (int i = 0; i < arity; i++) {
-            all[base + i] = coerceArg(provided[i], types[i]);
+        try {
+            for (int i = 0; i < arity; i++) {
+                all[base + i] = coerceArg(provided[i], types[i]);
+            }
+        } catch (RuntimeException e) {
+            throw refused(e, provided);
         }
         return dispatcher.dispatch(id, all);
+    }
+
+    /**
+     * The exception for a call whose arguments could not all be coerced. A generated closure
+     * class selects a {@code doCall} for all the arguments before it converts any of them, so an
+     * argument no {@code doCall} takes is a {@link MissingMethodException} for the whole call,
+     * reporting the caller's arguments, even where converting an earlier argument fails too
+     * (a float infinity for a {@code BigDecimal} parameter is a {@code NumberFormatException} of
+     * {@code CachedClass#coerceArgument}). Coercion here goes argument by argument, so a failure
+     * is settled afterwards, against the whole call: a conversion failure stands only when every
+     * argument is one a {@code doCall} takes.
+     *
+     * @param failure  what coercing one of the arguments threw
+     * @param original the caller's arguments
+     */
+    private RuntimeException refused(final RuntimeException failure, final Object[] original) {
+        if (failure instanceof MissingMethodException mme && mme.getType() == getClass() && "doCall".equals(mme.getMethod())
+                || !paramInfo().isValidMethod(original)) {
+            return new MissingMethodException("doCall", getClass(), original);
+        }
+        return failure;
     }
 
     // The dispatch table's case checkcasts/unboxes to the declared types; only a reference type
@@ -1059,7 +1098,8 @@ public abstract class PackedClosure extends Closure<Object> {
     private Object coerceArgSlow(final Object arg, final Class<?> t) {
         if (t.isPrimitive()) {
             // no doCall applies to null for a primitive parameter (one argument among several,
-            // or the null a one-parameter closure called without arguments would default to)
+            // or the null a one-parameter closure called without arguments would default to);
+            // refused reports the caller's arguments in its place
             if (arg == null) throw new MissingMethodException("doCall", getClass(), new Object[]{null});
             Class<?> ct = TypeUtil.autoboxType(t);
             return ct.isInstance(arg) ? arg : coerce(arg, ct);
@@ -1172,8 +1212,12 @@ public abstract class PackedClosure extends Closure<Object> {
         all[0] = receiver;
         System.arraycopy(captured, 0, all, 1, captured.length);
         Class<?>[] types = parameterTypes;
-        for (int i = 0; i < arity; i++) {
-            all[base + i] = coerceArg(provided[i], types[i]);
+        try {
+            for (int i = 0; i < arity; i++) {
+                all[base + i] = coerceArg(provided[i], types[i]);
+            }
+        } catch (RuntimeException e) {
+            throw refused(e, original);
         }
         return dispatcher.dispatch(id, all);
     }
