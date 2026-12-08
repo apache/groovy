@@ -32,7 +32,6 @@ import java.security.CodeSource
 import java.security.PermissionCollection
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.tools.ToolProvider
@@ -5695,24 +5694,17 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12788: Awaitable.all() and await(a, b) do not fail fast as documented
-    @Timeout(value = 8, unit = TimeUnit.SECONDS)
     @Test
     void testGroovy12788() {
-        def future = CompletableFuture.supplyAsync {
-            await Awaitable.all(
-                async { Thread.sleep(3000) },
-                async { throw new RuntimeException('fail') }
-            )
-        }
+        def pending = new CompletableFuture()
+        def all = Awaitable.all(pending, Awaitable.failed(new RuntimeException('early')))
+        assert all.isCompletedExceptionally()
+        assert !pending.isDone()
         try {
-            future.get(400, TimeUnit.MILLISECONDS)
-            assert false: 'Awaitable.all should fail fast'
-        } catch (ExecutionException e) {
-            def cause = e.cause
-            assert cause instanceof RuntimeException
-            assert cause.message == 'fail'
-        } finally {
-            future.cancel(true)
+            await all
+            assert false : 'should have thrown'
+        } catch (RuntimeException e) {
+            assert e.message == 'early'
         }
 
     }
