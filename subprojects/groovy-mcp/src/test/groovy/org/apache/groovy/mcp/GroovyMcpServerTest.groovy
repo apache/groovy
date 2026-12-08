@@ -180,7 +180,7 @@ final class GroovyMcpServerTest {
 
         def limits = read('groovy://server/limits')
         def limitsJson = new JsonSlurper().parseText(limits.contents[0].text) as Map
-        assert limitsJson.execution == false
+        assert limitsJson.runsSource == false
         assert limitsJson.grapeEnabled == false
         assert limitsJson.astTestEnabled == false
         assert limitsJson.classpathEntries == 1
@@ -1142,6 +1142,43 @@ final class GroovyMcpServerTest {
 
     private static int count(List nodes) {
         nodes.sum(0) { 1 + count(it.children ?: []) } as int
+    }
+
+    @Test
+    void aGlobalTransformationOnTheClasspathRunsWhenTheServerCompiles(@TempDir Path root) {
+        String mark = 'groovy.mcp.test.Recorder.ran'
+        def libs = Files.createDirectories(root.resolve('libs'))
+        def compiler = new CompilationUnit(new CompilerConfiguration(targetDirectory: libs.toFile()))
+        compiler.addSource('Recorder.groovy', """\
+            package lib
+            import org.codehaus.groovy.ast.ASTNode
+            import org.codehaus.groovy.control.CompilePhase
+            import org.codehaus.groovy.control.SourceUnit
+            import org.codehaus.groovy.transform.ASTTransformation
+            import org.codehaus.groovy.transform.GroovyASTTransformation
+
+            @GroovyASTTransformation(phase = CompilePhase.CONVERSION)
+            class Recorder implements ASTTransformation {
+                void visit(ASTNode[] nodes, SourceUnit source) { System.setProperty('$mark', source.name) }
+            }
+            """.stripIndent())
+        compiler.compile()
+        def services = Files.createDirectories(libs.resolve('META-INF/services'))
+        Files.writeString(services.resolve('org.codehaus.groovy.transform.ASTTransformation'), 'lib.Recorder\n')
+
+        server = new GroovyMcpServer(new McpServerConfig(root, [libs.toString()]))
+        ready(server)
+        try {
+            // runsSource is about the source; the classpath's transformations run when it compiles
+            def limits = new JsonSlurper().parseText(read('groovy://server/limits').contents[0].text) as Map
+            assert limits.runsSource == false
+            assert System.getProperty(mark) == null
+            def result = tool('groovy_diagnostics', [text: 'class Plain { }\n'])
+            assert result.isError == false
+            assert System.getProperty(mark) == 'groovy-buffer:snippet'
+        } finally {
+            System.clearProperty(mark)
+        }
     }
 
     private Map tool(String name, Map arguments) {
