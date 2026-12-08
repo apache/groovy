@@ -1138,5 +1138,21 @@ final class ClosuresStaticCompileTest extends ClosuresSTCTest implements StaticC
             class D implements T { String name() { 'd' } }
             assert new D().run('x') == 'tdx'
         '''
+        // a method of Object goes to the this object too, or to the owner when there is none
+        assertScript '''
+            class C {
+                def parameter() { def c = { String thisObject -> getClass().simpleName }; c('x') }
+                def captured(String thisObject) { def c = { -> getClass().simpleName }; c() }
+                def local() { def c = { -> String thisObject = 'l'; toString() }; c() }
+                def rehydrated() { def c = { String thisObject -> getClass().simpleName }; c.rehydrate(null, new O(), null)('x') }
+                String toString() { 'C!' }
+            }
+            class O {}
+            def c = new C()
+            assert c.parameter() == 'C'
+            assert c.captured('p') == 'C'
+            assert c.local() == 'C!'
+            assert c.rehydrated() == 'O'
+        '''
     }
 }
