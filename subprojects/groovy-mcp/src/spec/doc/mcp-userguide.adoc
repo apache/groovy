@@ -35,6 +35,9 @@ The model cannot change either one through a tool.
 The server keeps the buffers the client opened, compiles them with `GroovyLanguageEngine`, and reads that snapshot.
 The Groovy compile stops at semantic analysis and does not emit classes.
 `@Grab` and `@ASTTest` stay disabled, so a query compile does not download dependencies or run an `ASTTest` closure.
+Compiling still runs code: the AST transformations on the compile classpath run in the server process on every query.
+Those are Groovy's own, and those in the `--classpath` entries: a global transformation runs on every compile, and a local one wherever the source uses its annotation.
+Pass only jars and directories you trust to `--classpath`.
 Rename, format, and organize-imports return edits. They do not write files.
 ****
 
@@ -50,6 +53,7 @@ groovymcp [--stdio] [--root <dir>] [--classpath <path>] [--version] [--help]
 `--root` confines every `path` argument to that directory. The directory is not scanned.
 Without `--root`, `path` is rejected and in-memory `text` still works.
 `--classpath` is a compile classpath, separated by the platform path separator. It is not a list of sources.
+The AST transformations it contains run in the server process whenever the server compiles.
 `--help` prints usage and exits 0, including when other arguments are present.
 `--version` prints `groovy-mcp` and the implementation version.
 
@@ -182,7 +186,8 @@ A failed call's `structuredContent` is an `error` string. A successful call matc
 
 * `groovy://language/keywords` — lexer keywords and primitive type names, from the compiler.
 * `groovy://language/default-imports` — default import prefixes, each with a trailing dot.
-* `groovy://server/limits` — the caps for this process, the classpath size (not the paths), and confirmation that execution, `@Grab`, and `@ASTTest` are off.
+* `groovy://server/limits` — the caps for this process, the classpath size (not the paths), and confirmation that the server does not run the source (`runsSource`) and that `@Grab` and `@ASTTest` are off.
+`runsSource: false` does not mean no code runs: the classpath's AST transformations do.
 
 `resources/templates/list` is empty.
 List methods reject a cursor other than empty or null.
