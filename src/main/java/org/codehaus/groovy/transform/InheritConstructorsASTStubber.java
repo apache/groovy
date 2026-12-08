@@ -87,10 +87,10 @@ public class InheritConstructorsASTStubber extends AbstractASTTransformation {
         if (!MY_TYPE.equals(annotation.getClassNode())) return;
         if (!(parent instanceof ClassNode classNode) || classNode.isInterface()) return;
 
-        processClass(classNode);
+        processClass(classNode, annotation);
     }
 
-    private void processClass(final ClassNode cNode) {
+    private void processClass(final ClassNode cNode, final AnnotationNode annotation) {
         ClassNode sNode = cNode.getSuperClass();
         if (sNode == null || ClassHelper.isObjectType(sNode)) return;
 
@@ -98,8 +98,9 @@ public class InheritConstructorsASTStubber extends AbstractASTTransformation {
         // so its inherited surface is in place before we copy from it. Mirrors the
         // runtime transform's processClass; the parametersEqual guard below makes
         // re-application benign.
-        if (!sNode.getAnnotations(MY_TYPE).isEmpty()) {
-            processClass(sNode);
+        List<AnnotationNode> inherited = sNode.getAnnotations(MY_TYPE);
+        if (!inherited.isEmpty()) {
+            processClass(sNode, inherited.get(0));
         }
 
         Map<String, ClassNode> genericsSpec = createGenericsSpec(cNode.getUnresolvedSuperClass());
@@ -119,7 +120,7 @@ public class InheritConstructorsASTStubber extends AbstractASTTransformation {
             // Skip if any constructor with this signature already exists
             // (hand-written, stubber-tagged, or added by a sibling stubber).
             if (cNode.getDeclaredConstructors().stream().anyMatch(c -> parametersEqual(newParams, c.getParameters()))) continue;
-            addStubConstructor(cNode, cn.getModifiers(), newParams, cn.getExceptions(),
+            addStubConstructor(annotation, cNode, cn.getModifiers(), newParams, cn.getExceptions(),
                     block(ctorSuperS(args(theArgs))));
         }
     }

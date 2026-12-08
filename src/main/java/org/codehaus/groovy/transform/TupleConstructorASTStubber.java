@@ -107,14 +107,14 @@ public class TupleConstructorASTStubber extends AbstractASTTransformation {
             // Mirror the prefix-overload chain Verifier will emit at runtime —
             // no-arg, one-arg, ..., full.
             for (int i = 0; i <= params.size(); i++) {
-                emit(classNode, params.subList(0, i).toArray(Parameter.EMPTY_ARRAY));
+                emit(annotation, classNode, params.subList(0, i).toArray(Parameter.EMPTY_ARRAY));
             }
         } else {
             // OFF or AUTO: emit only the maximal form. AUTO produces a partial
             // chain at runtime based on per-property initialisers; the stubber
             // can't predict which, so it stays a strict subset by emitting the
             // single guaranteed signature.
-            emit(classNode, params.toArray(Parameter.EMPTY_ARRAY));
+            emit(annotation, classNode, params.toArray(Parameter.EMPTY_ARRAY));
         }
 
         // namedVariant=true: the full transform delegates to
@@ -129,12 +129,12 @@ public class TupleConstructorASTStubber extends AbstractASTTransformation {
                     MAP_TYPE.getPlainNodeReference(),
                     "namedArgs")};
             if (classNode.getDeclaredConstructor(mapParams) == null) {
-                emit(classNode, mapParams);
+                emit(annotation, classNode, mapParams);
             }
         }
     }
 
-    private static void emit(final ClassNode classNode, final Parameter[] signature) {
-        addStubConstructor(classNode, ACC_PUBLIC, signature, ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
+    private static void emit(final AnnotationNode annotation, final ClassNode classNode, final Parameter[] signature) {
+        addStubConstructor(annotation, classNode, ACC_PUBLIC, signature, ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
     }
 }

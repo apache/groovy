@@ -107,7 +107,7 @@ public class IndexedPropertyASTStubber extends AbstractASTTransformation {
         String getterName = makeName(fNode, "get");
         Parameter[] getterParams = params(param(ClassHelper.int_TYPE, "index"));
         if (cNode.getDeclaredMethod(getterName, getterParams) == null) {
-            addStubMethod(cNode, getterName, modifiers,
+            addStubMethod(annotation, cNode, getterName, modifiers,
                     componentType, getterParams, ClassNode.EMPTY_ARRAY,
                     returnS(constX(null)));
         }
@@ -120,7 +120,7 @@ public class IndexedPropertyASTStubber extends AbstractASTTransformation {
                 param(ClassHelper.int_TYPE, "index"),
                 param(componentType, "value"));
         if (cNode.getDeclaredMethod(setterName, setterParams) == null) {
-            addStubMethod(cNode, setterName, modifiers,
+            addStubMethod(annotation, cNode, setterName, modifiers,
                     ClassHelper.VOID_TYPE, setterParams, ClassNode.EMPTY_ARRAY, INSTANCE);
         }
     }

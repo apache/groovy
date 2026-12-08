@@ -91,13 +91,13 @@ public class NamedVariantASTStubber extends AbstractASTTransformation {
         if (mNode instanceof ConstructorNode) {
             // Skip if a user already wrote a Map constructor of this shape.
             if (cNode.getDeclaredConstructor(mapParams) != null) return;
-            addStubConstructor(cNode, mNode.getModifiers(),
+            addStubConstructor(annotation, cNode, mNode.getModifiers(),
                     mapParams, mNode.getExceptions(), EmptyStatement.INSTANCE);
         } else {
             // Skip if a user already wrote a Map-arg method with the same name.
             if (cNode.getDeclaredMethod(mNode.getName(), mapParams) != null) return;
             // Body returns a default value matching the declared return type.
-            addStubMethod(cNode, mNode.getName(), mNode.getModifiers(),
+            addStubMethod(annotation, cNode, mNode.getName(), mNode.getModifiers(),
                     mNode.getReturnType(), mapParams, mNode.getExceptions(),
                     ClassHelper.isPrimitiveVoid(mNode.getReturnType())
                             ? EmptyStatement.INSTANCE
