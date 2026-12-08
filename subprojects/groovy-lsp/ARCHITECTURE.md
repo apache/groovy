@@ -156,7 +156,21 @@ call. Wrong edits are worse for an agent than a refused rename.
   When `.java` files are present, the unit is a
   `JavaAwareCompilationUnit` with `memStub`: Parrot to CONVERSION,
   in-memory Java stubs, `javax.tools` javac (`-proc:none`), then Groovy
-  semantic analysis. Javac `.class` output is a private directory from
+  semantic analysis. A compile without `.java` files also runs the
+  local transforms of the CONVERSION phase, which the compiler otherwise
+  runs only in a joint compile (`GroovyCompiler.withConversionTransforms`
+  takes the steps `JavaAwareCompilationUnit` takes). Those are the
+  stubbers: each adds a placeholder for a member that its transform
+  generates in a later phase. So the `toString()` of `@ToString` or a
+  constructor of `@TupleConstructor` is in the snapshot, although the
+  compile stops before the transform runs. A placeholder has no source
+  position, and navigation, rename and symbols do not report one. A
+  stubber copies types into its placeholders, so the compiler reports
+  an unresolved type once more for each copy;
+  `DiagnosticConverter.withoutRepeats` leaves those repeats out. The
+  single-buffer compile that repairs a member access for completion
+  (`compileFragment`) runs the stubbers too.
+  Javac `.class` output is a private directory from
   `Files.createTempDirectory` with owner-only POSIX permissions when the
   filesystem supports them, deleted on the next compile. It is not
   written under the user home directory. Errors are
