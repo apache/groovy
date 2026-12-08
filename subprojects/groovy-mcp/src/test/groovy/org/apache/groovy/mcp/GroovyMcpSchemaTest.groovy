@@ -123,6 +123,21 @@ final class GroovyMcpSchemaTest {
         assert !accepts(symbols, [path: 'A.groovy', uri: 'file:///A.groovy'])
         assert !accepts(symbols, [nope: 1])
 
+        def outline = byName.groovy_outline
+        assert outline['required'] == null
+        assert outline['properties']['maxDepth']['minimum'] == 1
+        assert outline['properties']['includeGenerated']['type'] == 'boolean'
+        assert accepts(outline, [text: 'class A {}'])
+        assert accepts(outline, [text: 'class A {}', uri: 'groovy-buffer:other', maxDepth: 1, includeGenerated: false])
+        assert accepts(outline, [path: 'A.groovy', maxDepth: 2])
+        assert accepts(outline, [uri: 'groovy-buffer:other', includeGenerated: true])
+        assert !accepts(outline, [:])
+        assert !accepts(outline, [maxDepth: 1])
+        assert !accepts(outline, [text: 'class A {}', path: 'A.groovy'])
+        assert !accepts(outline, [path: 'A.groovy', uri: 'file:///A.groovy'])
+        assert !accepts(outline, [text: 'class A {}', symbol: 'A'])
+        assert !accepts(outline, [text: 'class A {}', query: 'A'])
+
         def format = byName.groovy_format
         assert accepts(format, [text: 'class A {}', tabSize: 4, insertSpaces: true])
         assert !accepts(format, [text: 'class A {}', path: 'A.groovy', tabSize: 2])
@@ -143,6 +158,23 @@ final class GroovyMcpSchemaTest {
         assert !accepts(outputs.groovy_diagnostics, [diagnostics: [], total: 0])
         assert accepts(outputs.groovy_references, [locations: [], total: 1, truncated: false])
         assert accepts(outputs.groovy_symbols, [symbols: [], truncated: false])
+        assert accepts(outputs.groovy_outline, [uri: 'groovy-buffer:snippet', outline: [], truncated: false, diagnosticCount: 0])
+        assert accepts(outputs.groovy_outline, [uri: 'groovy-buffer:snippet', package: 'demo', outline: [], truncated: true,
+                                                diagnosticCount: 2])
+        assert accepts(outputs.groovy_outline, [error: 'uri is not open'])
+        assert !accepts(outputs.groovy_outline, [uri: 'groovy-buffer:snippet', outline: []])
+        assert !accepts(outputs.groovy_outline, [uri: 'groovy-buffer:snippet', outline: [], truncated: false,
+                                                 diagnosticCount: 0, total: 0])
+        // a node refers to itself for its children
+        def node = outputs.groovy_outline['$defs']['node']
+        assert outputs.groovy_outline['properties']['outline']['items'] == ['$ref': '#/$defs/node']
+        assert node['properties']['children']['items'] == ['$ref': '#/$defs/node']
+        assert node['required'] == ['name', 'kind']
+        assert node['properties']['kind']['enum'] == ['class', 'interface', 'trait', 'enum', 'record', 'script', 'property',
+                                                      'field', 'method', 'constructor', 'recordComponent', 'variable']
+        assert node['properties']['range'].findAll { it.key != 'description' } ==
+                node['properties']['selection'].findAll { it.key != 'description' }
+        assert node['properties']['range']['required'] == ['startLine', 'startCharacter', 'endLine', 'endCharacter']
         assert accepts(outputs.groovy_describe, [markdown: null])
         assert accepts(outputs.groovy_signatures, [activeSignature: 0, activeParameter: 0, signatures: []])
         assert accepts(outputs.groovy_rename, [newName: 'B', changeCount: 0, changes: [], truncated: false])
@@ -158,6 +190,19 @@ final class GroovyMcpSchemaTest {
         def unknown = call('missing', [:])
         assert unknown.isError == true
         assert accepts(outputs.groovy_diagnostics, unknown.structuredContent as Map)
+        def outlined = call('groovy_outline', [text: '@groovy.transform.ToString class A { int a; class B {} }\ndef x = 1\n'])
+        assert outlined.isError == false
+        assert accepts(outputs.groovy_outline, outlined.structuredContent as Map)
+        def nodes = []
+        def collect
+        collect = { List level -> level.each { nodes << it; collect(it.children ?: []) } }
+        collect(outlined.structuredContent.outline as List)
+        assert nodes*.kind as Set == ['class', 'property', 'method', 'script', 'variable'] as Set
+        for (item in nodes) {
+            assert accepts(node as Map, item as Map)
+            assert node['properties']['kind']['enum'].contains(item.kind)
+            assert [item.range, item.selection].findAll().every { accepts(node['properties']['range'] as Map, it as Map) }
+        }
         def closed = call('groovy_close', [uri: 'groovy-buffer:snippet'])
         assert accepts(outputs.groovy_close, closed.structuredContent as Map)
     }

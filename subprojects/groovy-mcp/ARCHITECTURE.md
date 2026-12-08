@@ -154,6 +154,7 @@ out. Nothing else converts positions.
 | `groovy_implementations` | source, `line`, `character`; or `symbol` | `implementations`, after `locate` for a symbol |
 | `groovy_references` | source, `line`, `character`; or `symbol` | `references`, after `locate` for a symbol |
 | `groovy_symbols` | none; `query` and `maxResults` optional | `symbols` |
+| `groovy_outline` | source; `maxDepth` 1..64, `includeGenerated` | `outline`, then `diagnostics` for the count |
 | `groovy_complete` | source, `line`, `character` | `complete` |
 | `groovy_signatures` | source, `line`, `character`; or `symbol` | `signatures`, or `signaturesOf` |
 | `groovy_tokens` | source | `tokens` |
@@ -234,6 +235,36 @@ The compiler's own resolver reads the class file, so the class is not
 initialized. See the in-process engine entry of the
 [`groovy-lsp` architecture](../groovy-lsp/ARCHITECTURE.md).
 
+### Outline
+
+`groovy_outline` returns one buffer's declarations as a tree. The
+engine builds it (`OutlineService` in `groovy-lsp`), including each
+node's `symbol`, which is the label `locate` returns for the same
+declaration. This module does not read the AST. `EngineBridge` maps
+the engine's records to JSON, converts `range` and `selection` to
+1-based, and leaves out every key that is null, empty, or false.
+
+A node's `range` and `selection` carry no `uri`, because the result
+names the buffer once. `symbol` is absent for a script, a variable, a
+generated member, and a member whose name `symbol` cannot spell.
+`generated` marks a member the source does not write. `generatedBy`
+and `range` then name the annotation that produced it, when the engine
+knows it. It knows it from the placeholder the transform's stubber
+adds, which records its annotation. The outline is read from the
+session's snapshot, and no tool call compiles a buffer a second time.
+The detail is in the in-process engine entry of the
+[`groovy-lsp` architecture](../groovy-lsp/ARCHITECTURE.md).
+
+The result also carries `diagnosticCount`, the size of the buffer's
+diagnostics list, so a caller can tell a short tree from a broken
+buffer. `truncated` is true when a node was dropped. The engine stops
+at 500 nodes. `EngineBridge` then serializes the result, and while the
+JSON is longer than `maxResultChars` it keeps the share of nodes that
+would fit and serializes again. Nodes are dropped from the end of the
+document, and a parent is kept before its children. A limit too small
+for the empty tree is the usual size error. The output schema is
+recursive: `outline` and `children` refer to `#/$defs/node`.
+
 `newName` must be a Java identifier of at most 200 code points. An
 empty rename result means the compiler did not prove the binding. That
 is a successful tool result, not an error. `groovy_close` drops a
@@ -241,6 +272,7 @@ buffer and does not delete a file.
 
 List caps, applied after the engine returns, keep one payload bounded:
 diagnostics 200, sites 50, completions 200, tokens 4000, edits 2000.
+An outline is capped at 500 nodes by the engine call.
 `maxResults` defaults to 50 and cannot exceed 200. Symbols asks the
 engine for one extra hit so `truncated` is true only when a hit was
 actually dropped. `line` is `1..1000000` and `character` is
@@ -249,7 +281,8 @@ most 1000 UTF-16 units, published as `maxLength`. A longer one is
 `malformed symbol`. An ambiguity error lists at most 20 candidates.
 
 A tool JSON text longer than `maxResultChars` is replaced with an
-`isError` payload. The replacement is `result exceeds the size limit`,
+`isError` payload, except for an outline, which is shortened as
+described above. The replacement is `result exceeds the size limit`,
 or `too large` when that sentence itself does not fit the cap.
 
 ## Resources and prompts

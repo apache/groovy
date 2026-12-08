@@ -18,16 +18,20 @@
  */
 package org.apache.groovy.mcp.internal;
 
+import groovy.json.JsonOutput;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Candidate;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Change;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Declaration;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Hit;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Outline;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.OutlineNode;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Refs;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Rename;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Signature;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.SignatureSet;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Site;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Span;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Symbol;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Token;
 import org.apache.groovy.lsp.internal.util.Uris;
@@ -62,6 +66,8 @@ public final class EngineBridge {
     static final int DEFAULT_MAX_RESULTS = 50;
     static final int MAX_RESULTS = 200;
     static final int CANDIDATE_CAP = 20;
+    static final int OUTLINE_NODE_CAP = 500;
+    static final int MAX_OUTLINE_DEPTH = 64;
     private static final int MAX_URI_PART = 200;
 
     private final GroovyLanguageEngine engine;
@@ -164,6 +170,93 @@ public final class EngineBridge {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("symbols", List.copyOf(hits));
         map.put("truncated", truncated);
+        return map;
+    }
+
+    /**
+     * The declarations of one buffer as a tree. At most
+     * {@link #OUTLINE_NODE_CAP} nodes are returned, parents before children
+     * in document order, and fewer when the JSON would otherwise pass the
+     * result limit.
+     *
+     * @param args tool arguments
+     * @return the tree, the package, and how many diagnostics the buffer has
+     */
+    public Map<String, Object> outline(final ArgumentMap args) {
+        URI uri = openForQuery(args, true);
+        int depth = args.optionalInt("maxDepth", MAX_OUTLINE_DEPTH, 1, MAX_OUTLINE_DEPTH);
+        boolean generated = args.optionalBoolean("includeGenerated", true);
+        Outline outline = engine.outline(uri, depth, generated, OUTLINE_NODE_CAP);
+        int diagnostics = engine.diagnostics(uri).size();
+        int budget = OUTLINE_NODE_CAP;
+        while (true) {
+            // {nodes still allowed, 1 once a node was left out}
+            int[] left = {budget, 0};
+            List<Map<String, Object>> nodes = outlineNodes(outline.nodes(), left);
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("uri", outline.uri().toString());
+            if (outline.packageName() != null) {
+                map.put("package", outline.packageName());
+            }
+            map.put("outline", nodes);
+            map.put("truncated", outline.truncated() || left[1] != 0);
+            map.put("diagnosticCount", diagnostics);
+            int kept = budget - left[0];
+            int length = kept == 0 ? 0 : JsonOutput.toJson(map).length();
+            if (length <= config.maxResultChars()) {
+                return map;
+            }
+            // keep the share of nodes that fits, and at least one fewer than before
+            budget = (int) Math.min(kept - 1L, (long) kept * config.maxResultChars() / length);
+        }
+    }
+
+    private static List<Map<String, Object>> outlineNodes(final List<OutlineNode> nodes, final int[] left) {
+        List<Map<String, Object>> maps = new ArrayList<>();
+        for (OutlineNode node : nodes) {
+            if (left[0] == 0) {
+                left[1] = 1;
+                break;
+            }
+            left[0]--;
+            maps.add(outlineNode(node, left));
+        }
+        return List.copyOf(maps);
+    }
+
+    /** Empty and absent values are left out, so a node is no longer than what it says. */
+    private static Map<String, Object> outlineNode(final OutlineNode node, final int[] left) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("name", node.name());
+        map.put("kind", node.kind());
+        if (node.detail() != null) {
+            map.put("detail", node.detail());
+        }
+        if (!node.modifiers().isEmpty()) {
+            map.put("modifiers", node.modifiers());
+        }
+        if (!node.annotations().isEmpty()) {
+            map.put("annotations", node.annotations());
+        }
+        if (node.symbol() != null) {
+            map.put("symbol", node.symbol());
+        }
+        if (node.generated()) {
+            map.put("generated", Boolean.TRUE);
+        }
+        if (node.generatedBy() != null) {
+            map.put("generatedBy", node.generatedBy());
+        }
+        if (node.range() != null) {
+            map.put("range", range(node.range()));
+        }
+        if (node.selection() != null) {
+            map.put("selection", range(node.selection()));
+        }
+        List<Map<String, Object>> children = outlineNodes(node.children(), left);
+        if (!children.isEmpty()) {
+            map.put("children", children);
+        }
         return map;
     }
 
@@ -520,10 +613,17 @@ public final class EngineBridge {
                                             final int endLine, final int endCharacter) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("uri", uri == null ? "" : uri.toString());
-        map.put("startLine", startLine + 1);
-        map.put("startCharacter", startCharacter + 1);
-        map.put("endLine", endLine + 1);
-        map.put("endCharacter", endCharacter + 1);
+        map.putAll(range(new Span(startLine, startCharacter, endLine, endCharacter)));
+        return map;
+    }
+
+    // the one place a 0-based engine range becomes a 1-based MCP range
+    private static Map<String, Object> range(final Span span) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("startLine", span.startLine() + 1);
+        map.put("startCharacter", span.startCharacter() + 1);
+        map.put("endLine", span.endLine() + 1);
+        map.put("endCharacter", span.endCharacter() + 1);
         return map;
     }
 

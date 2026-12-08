@@ -147,6 +147,9 @@ A symbol is at most 1000 characters. A name that does not parse is `malformed sy
 |`groovy_symbols`
 |Symbols in open buffers. `query` is a substring or a CamelHumps pattern. An empty query lists symbols. The source arguments are optional.
 
+|`groovy_outline`
+|The declarations of one buffer as a tree. See <<mcp-outline>>.
+
 |`groovy_complete`
 |Completion candidates at a position. Does not take `symbol`.
 
@@ -174,6 +177,96 @@ A bad argument, and an unknown tool name, are `isError: true`. The JSON-RPC call
 The tool name from the request is not repeated.
 `tools/list` publishes a JSON Schema 2020-12 `inputSchema` and `outputSchema` for each tool.
 A failed call's `structuredContent` is an `error` string. A successful call matches the tool's `outputSchema`.
+
+[[mcp-outline]]
+=== Outline of a buffer
+
+`groovy_outline` lists what one buffer declares, so a model can find a method without reading the whole file.
+It takes the source arguments, and two optional ones:
+
+* `maxDepth` — how many levels to list. `1` is top-level types only, `2` adds their members. The default is every level.
+* `includeGenerated` — whether to list members the source does not write. The default is `true`.
+
+For this source, in the buffer `groovy-buffer:Shop.groovy`:
+
+[source,groovy]
+----
+package demo
+
+import groovy.transform.CompileStatic
+import groovy.transform.ToString
+
+@ToString(includeNames = true)
+@CompileStatic
+class Order {
+    String name
+    private int count
+
+    Order(String name) { this.name = name }
+
+    BigDecimal total() { 1.0 }
+    static Order of(String name) { new Order(name) }
+
+    static class Line { int qty }
+}
+----
+
+the result is, with most members left out here:
+
+[source,json]
+----
+{"uri": "groovy-buffer:Shop.groovy", "package": "demo",
+ "outline": [
+  {"name": "Order", "kind": "class", "annotations": ["ToString", "CompileStatic"], "symbol": "demo.Order",
+   "range": {"startLine": 6, "startCharacter": 1, "endLine": 18, "endCharacter": 2},
+   "selection": {"startLine": 8, "startCharacter": 7, "endLine": 8, "endCharacter": 12},
+   "children": [
+    {"name": "count", "kind": "field", "detail": "int", "modifiers": ["private"], "symbol": "demo.Order#count",
+     "range": {"startLine": 10, "startCharacter": 5, "endLine": 10, "endCharacter": 22},
+     "selection": {"startLine": 10, "startCharacter": 17, "endLine": 10, "endCharacter": 22}},
+    {"name": "total", "kind": "method", "detail": "BigDecimal total()", "symbol": "demo.Order#total()",
+     "range": {"startLine": 14, "startCharacter": 5, "endLine": 14, "endCharacter": 31},
+     "selection": {"startLine": 14, "startCharacter": 16, "endLine": 14, "endCharacter": 21}},
+    {"name": "toString", "kind": "method", "detail": "String toString()", "generated": true, "generatedBy": "ToString",
+     "range": {"startLine": 6, "startCharacter": 1, "endLine": 6, "endCharacter": 31}}]}],
+ "truncated": false, "diagnosticCount": 0}
+----
+
+A node has a `name` and a `kind`: `class`, `interface`, `trait`, `enum`, `record`, `script`, `property`, `field`, `method`, `constructor`, `recordComponent`, or `variable`.
+An enum constant is a `field`. An annotation type is an `interface` whose `detail` is `@interface`.
+The other keys are present only when they have something to say:
+
+* `detail` — the type of a property, field, or variable, the signature of a method or constructor, or the `extends` and `implements` of a type.
+* `modifiers` — those of `private`, `protected`, `static`, `final`, and `abstract` that the kind does not already imply.
+* `annotations` — the annotation names as the source writes them.
+* `range` — the whole declaration, annotations included.
+* `selection` — the name. Its start is a position the other tools take.
+* `symbol` — the name of the declaration, for the `symbol` argument described in <<mcp-symbol>>.
+* `children` — members and nested types, in source order.
+
+A script is one `script` node named after its file, or after its buffer.
+Its children are its methods and the variables it declares at the top level, with `def` or a type.
+A script and a variable have no `symbol`, and a script has no `selection`.
+A method whose name is not an identifier, such as a quoted test name, has no `symbol` either.
+
+A property is listed once, as a `property`. Its getter and setter are not listed unless the source writes them.
+A member that the compiler or an AST transformation adds has `generated: true`, and comes after the written members.
+When the transformation announces the member ahead of time, as `@ToString`, `@EqualsAndHashCode`, `@TupleConstructor`, `@MapConstructor`, `@Sortable`, `@Delegate`, and others do, `generatedBy` names the annotation and `range` is that annotation.
+An alias such as `@Canonical` is named as written.
+For the constructors of a `record`, which has no annotation to point at, `generatedBy` is `TupleConstructor` and there is no `range`.
+Other generated members have no `generatedBy` and no `range`, and no generated member has a `selection` or a `symbol`.
+A default constructor, and the members every enum has, are not listed.
+A trait's property is listed as its generated accessors, because that is what the compiler keeps of it.
+`includeGenerated: false` leaves all generated members out.
+
+The compile stops at semantic analysis, and most transformations add their members after that.
+The members listed for such a transformation are the ones it announces ahead of time, so that Java sources compiled with it can see them.
+A member it does not announce is missing: `@Sortable` shows its `compareTo` and not its `comparatorBy` methods.
+A constructor with optional parameters is listed once for each number of arguments, as `@TupleConstructor` does for the properties a caller can leave off.
+`diagnosticCount` is the number of diagnostics for the buffer. When it is not zero, the tree may be incomplete, and a buffer that does not parse has an empty tree.
+
+At most 500 nodes are returned, parents before children in document order, and fewer when the result would pass the result cap.
+`truncated` is then `true`. Ask again with a smaller `maxDepth`.
 
 [[mcp-resources]]
 == Resources and prompts

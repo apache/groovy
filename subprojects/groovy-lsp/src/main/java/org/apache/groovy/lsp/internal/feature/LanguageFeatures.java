@@ -41,6 +41,7 @@ public final class LanguageFeatures {
     private final DocumentLinkService documentLinks = new DocumentLinkService();
     private final CodeActionService codeActions = new CodeActionService();
     private final SymbolLookup symbolLookup = new SymbolLookup();
+    private final OutlineService outline = new OutlineService();
 
     /**
      * Feature for {@code textDocument/completion} and
@@ -212,5 +213,15 @@ public final class LanguageFeatures {
      */
     public SymbolLookup symbolLookup() {
         return symbolLookup;
+    }
+
+    /**
+     * Lists the declarations of a document as a tree. This has no LSP
+     * request. The engine facade uses it.
+     *
+     * @return the outline feature
+     */
+    public OutlineService outline() {
+        return outline;
     }
 }
