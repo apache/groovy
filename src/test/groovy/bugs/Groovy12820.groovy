@@ -21,6 +21,7 @@ package bugs
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.ConstructorNode
+import org.codehaus.groovy.ast.InnerClassNode
 import org.codehaus.groovy.ast.MethodNode
 import org.codehaus.groovy.ast.Parameter
 import org.codehaus.groovy.ast.expr.MethodCall
@@ -204,6 +205,18 @@ final class Groovy12820 {
     }
 
     @ParameterizedTest
+    @ValueSource(strings=['TypeChecked', 'CompileStatic'])
+    void testExtensionVisitsCallOnOperandAgain(String mode) {
+        String extended = "@groovy.transform.$mode(extensions='bugs.Groovy12820\$RevisitProbe')"
+        assertScript BOX.replace('MODE', extended).replace('MEMBER', '''
+            Integer getAt(Object o) { 42 }
+            def matches(In other) { switch ('s') { case other: return true; default: return false } }
+        ''') + '''
+            assert !new Box('A').inner().matches(new Box('B').inner())
+        '''
+    }
+
+    @ParameterizedTest
     @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
     void testOperatorUsesMethodsOfItsOperand(String mode) {
         assertScript BOX.replace('MODE', mode).replace('MEMBER', '''
@@ -271,21 +284,32 @@ final class Groovy12820 {
     }
 
     @Test
-    void testOperatorAndConstructorLookupThroughFindMethod() {
-        def type = new ClassNode('Probe', ACC_PUBLIC, ClassHelper.OBJECT_TYPE)
-        def plus = new MethodNode('plus', ACC_PUBLIC, ClassHelper.STRING_TYPE,
-                [new Parameter(ClassHelper.STRING_TYPE, 's')] as Parameter[], ClassNode.EMPTY_ARRAY, null)
+    void testLookupThroughOverrideOfFindMethod() {
+        def box = new ClassNode('Box', ACC_PUBLIC, ClassHelper.OBJECT_TYPE)
+        def string = [new Parameter(ClassHelper.STRING_TYPE, 's')] as Parameter[]
+        def helper = box.addMethod('helper', ACC_PUBLIC, ClassHelper.STRING_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, null)
+        def outerPlus = box.addMethod('plus', ACC_PUBLIC, ClassHelper.STRING_TYPE, string, ClassNode.EMPTY_ARRAY, null)
+        def type = new InnerClassNode(box, 'Box$In', ACC_PUBLIC, ClassHelper.OBJECT_TYPE)
+        def plus = new MethodNode('plus', ACC_PUBLIC, ClassHelper.STRING_TYPE, string, ClassNode.EMPTY_ARRAY, null)
         plus.declaringClass = type
         def init = new ConstructorNode(ACC_PUBLIC, null)
         init.declaringClass = type
-        def visitor = new Lookup(SourceUnit.create('Probe.groovy', ''), type, [plus: plus, '<init>': init])
+        def visitor = new Lookup(SourceUnit.create('Box.groovy', ''), type, [plus: plus, '<init>': init])
 
-        def sum = binX(varX('probe', type), Token.newSymbol(Types.PLUS, -1, -1), constX('s'))
-        assert visitor.findMethodOrFail(sum, type, 'plus', ClassHelper.STRING_TYPE).is(plus)
+        // the operator gets its method from the override; the type checker's own candidates for it
+        // leave out Box#plus, while an ordinary lookup made meanwhile, as for helper(), finds Box#helper
+        def sum = binX(varX('other', type), Token.newSymbol(Types.PLUS, -1, -1), constX('s'))
+        assert visitor.getResultType(type, Types.PLUS, ClassHelper.STRING_TYPE, sum) == ClassHelper.STRING_TYPE
+        assert !visitor.found['plus'].contains(outerPlus)
+        assert visitor.found['helper'] == [helper]
+
+        // findMethodOrFail is an ordinary lookup, as for a call of helper() in In, and for a constructor
+        assert visitor.findMethodOrFail(callX(varX('this', type), 'helper'), type, 'helper').is(helper)
         assert visitor.findMethodOrFail(ctorX(type), type, '<init>').is(init)
     }
 
     private static class Lookup extends StaticTypeCheckingVisitor {
+        final Map<String, List<MethodNode>> found = [:]
         private final Map<String, MethodNode> methods
 
         Lookup(SourceUnit source, ClassNode type, Map<String, MethodNode> methods) {
@@ -295,7 +319,12 @@ final class Groovy12820 {
 
         @Override
         protected List<MethodNode> findMethod(ClassNode receiver, String name, ClassNode... args) {
-            methods.containsKey(name) ? [methods[name]] : super.findMethod(receiver, name, args)
+            if (methods.containsKey(name)) {
+                found[name] = super.findMethod(receiver, name, args)
+                found['helper'] = super.findMethod(receiver, 'helper')
+                return [methods[name]]
+            }
+            super.findMethod(receiver, name, args)
         }
     }
 
@@ -336,6 +365,40 @@ final class Groovy12820 {
                 addStaticTypeError("leftShift('s') does not find Box#leftShift from the hook of ${missed.unique().join(', ')}", node)
                 missed.clear()
             }
+        }
+    }
+
+    /**
+     * Before the isCase of a case label is checked, has other[0] typed, which checks a getAt
+     * on the operand, and from the hook of that getAt checks the isCase, which then keeps the
+     * method found for it.
+     */
+    static class RevisitProbe extends AbstractTypeCheckingExtension {
+        private MethodCallExpression isCase
+        private boolean revisited
+
+        RevisitProbe(StaticTypeCheckingVisitor visitor) {
+            super(visitor)
+        }
+
+        private static boolean isCallOnOperand(MethodCall call, String name) {
+            call instanceof MethodCallExpression && call.methodAsString == name
+                && call.objectExpression instanceof VariableExpression && call.objectExpression.name.startsWith('#')
+        }
+
+        @Override
+        boolean beforeMethodCall(MethodCall call) {
+            if (isCase == null && isCallOnOperand(call, 'isCase')) {
+                isCase = (MethodCallExpression) call
+                def other = varX(enclosingMethod.parameters[0])
+                typeCheckingVisitor.visitBinaryExpression(binX(other, Token.newSymbol(Types.LEFT_SQUARE_BRACKET, -1, -1), constX(0)))
+                return true
+            }
+            if (isCase != null && !revisited && isCallOnOperand(call, 'getAt')) {
+                revisited = true
+                typeCheckingVisitor.visitMethodCallExpression(isCase)
+            }
+            false
         }
     }
 }

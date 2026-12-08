@@ -582,18 +582,13 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      */
     private Set<Expression> instanceOfGuards = Collections.newSetFromMap(new IdentityHashMap<>());
     /**
-     * Whether {@link #findMethod(ClassNode, String, ClassNode...)} is looking up the methods of
-     * an operator. An operator's receiver is its operand, never an implicit this, so then a
-     * receiver whose class encloses the code does not find the methods of its outer classes.
-     * Only {@link #findOperatorMethod} sets it, for its call of findMethod, which visits no
-     * expression and calls no extension, so no other lookup runs while it is set.
+     * The argument types of the lookups of an operator's methods that are under way, by identity.
+     * An operator's receiver is its operand, never an implicit this, so for such a lookup
+     * {@link #findMethod(ClassNode, String, ClassNode...)} does not add the methods of the outer
+     * classes of a receiver whose class encloses the code. Any other lookup made meanwhile, such
+     * as one by an override of findMethod or by an extension, has argument types of its own.
      */
-    private boolean operatorLookup;
-    /**
-     * The call on an operand that {@link #visitOperatorCall} visits. Only the lookup of its
-     * own method is an operator's lookup.
-     */
-    private MethodCallExpression operatorCall;
+    private final Set<ClassNode[]> operatorLookups = Collections.newSetFromMap(new IdentityHashMap<>());
 
     /**
      * Creates a static type-checking visitor for the supplied source and class.
@@ -4117,7 +4112,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else if (typeRe.equals(PATTERN_TYPE)) {
             resultType = PATTERN_TYPE;
         } else {
-            MethodNode mn = findMethodOrFail(expression, type, "bitwiseNegate");
+            MethodNode mn = findOperatorMethodOrFail(expression, type, "bitwiseNegate");
             if (mn != null) {
                 resultType = mn.getReturnType();
             } else {
@@ -4194,7 +4189,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
             if (name != null && isNumberType(operandType)) {
                 if (!isPrimitiveType(operandType)) {
-                    MethodNode node = findMethodOrFail(varX("_dummy_", operandType), operandType, name);
+                    MethodNode node = findOperatorMethodOrFail(varX("_dummy_", operandType), operandType, name);
                     if (node != null) {
                         storeTargetMethod(origin, node);
                         storeType(origin, isPostfix ? operandType : getMathWideningClassNode(operandType));
@@ -4206,7 +4201,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             }
             if (name != null && operandType.isDerivedFrom(Number_TYPE)) {
                 // special case for numbers, improve type checking as we can expect ++ and -- to return the same type
-                MethodNode node = findMethodOrFail(receiver, operandType, name);
+                MethodNode node = findOperatorMethodOrFail(receiver, operandType, name);
                 if (node != null) {
                     storeTargetMethod(origin, node);
                     storeType(origin, getMathWideningClassNode(operandType));
@@ -4218,7 +4213,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 return;
             }
 
-            MethodNode node = findMethodOrFail(receiver, operandType, name);
+            MethodNode node = findOperatorMethodOrFail(receiver, operandType, name);
             if (node != null) {
                 storeTargetMethod(origin, node);
                 storeType(origin, isPostfix ? operandType : inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS));
@@ -4253,7 +4248,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else if (typeRe.equals(ArrayList_TYPE)) {
             resultType = ArrayList_TYPE;
         } else {
-            MethodNode mn = findMethodOrFail(expression, type, name);
+            MethodNode mn = findOperatorMethodOrFail(expression, type, name);
             if (mn != null) {
                 resultType = mn.getReturnType();
             } else {
@@ -6855,7 +6850,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     for (Receiver<String> currentReceiver : receivers) {
                         ClassNode receiverType = currentReceiver.getType();
                         if (isClassType(receiverType)) receiverType = receiverType.getPlainNodeReference();
-                        mn = call == operatorCall ? findOperatorMethod(receiverType, name, args) : findMethod(receiverType, name, args);
+                        mn = isOperatorCall(call) ? findOperatorMethod(receiverType, name, args) : findMethod(receiverType, name, args);
                         if (!mn.isEmpty()) {
                             first = mn.get(0); // capture for error reporting
                             chosenReceiver = currentReceiver;
@@ -6885,7 +6880,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                             ClassNode[] taggedArgs = tagged.expandArgumentTypes(args);
                             ClassNode taggedReceiverType = tagged.receiver.getType();
                             if (isClassType(taggedReceiverType)) taggedReceiverType = taggedReceiverType.getPlainNodeReference();
-                            List<MethodNode> taggedMn = call == operatorCall
+                            List<MethodNode> taggedMn = isOperatorCall(call)
                                     ? findOperatorMethod(taggedReceiverType, name, taggedArgs) : findMethod(taggedReceiverType, name, taggedArgs);
                             // the tagged overload must accept the call with its generics, else the call stays as written
                             taggedMn.removeIf(taggedMethod -> !typeCheckMethodsWithGenerics(tagged.receiver.getType(), taggedArgs, taggedMethod));
@@ -8754,7 +8749,7 @@ trying: for (ClassNode[] signature : signatures) {
             }
             Expression copy = binX(leftExpression, expr.getOperation(), rightExpression);
             copy.setSourcePosition(expr); // do not propagate BINARY_EXP_TARGET, etc.
-            MethodNode method = findMethodOrFail(copy, left, "getAt", rightRedirect);
+            MethodNode method = findOperatorMethodOrFail(copy, left, "getAt", rightRedirect);
             if (method != null && !isNumberCategory(getWrapper(rightRedirect))) {
                 return inferReturnTypeGenerics(left, method, rightExpression);
             }
@@ -8779,12 +8774,12 @@ trying: for (ClassNode[] signature : signatures) {
         if (leftExpression instanceof ClassExpression) {
             left = CLASS_Type.getPlainNodeReference();
         }
-        MethodNode method = findMethodOrFail(expr, left, operationName, right);
+        MethodNode method = findOperatorMethodOrFail(expr, left, operationName, right);
         if (method != null) {
             if (op == COMPARE_NOT_IN && isDefaultExtension(method)) {
                 // GROOVY-10915: a user-defined isCase still drives `in` (GROOVY-9848 only
                 // changes Map/CharSequence), so fall back to dynamic dispatch when present.
-                MethodNode isCase = findMethodOrFail(expr, left, "isCase", right);
+                MethodNode isCase = findOperatorMethodOrFail(expr, left, "isCase", right);
                 if (isCase != null && !isDefaultExtension(isCase)) return null; // require dynamic dispatch
             }
 
@@ -9025,40 +9020,62 @@ trying: for (ClassNode[] signature : signatures) {
     }
 
     /**
-     * Finds the candidate methods of an operator, through {@link #findMethod(ClassNode, String, ClassNode...)}.
+     * Finds the candidate methods of an operator through {@link #findMethod(ClassNode, String, ClassNode...)},
+     * which leaves out the methods of the receiver's outer classes for this lookup only.
      */
     private List<MethodNode> findOperatorMethod(final ClassNode receiver, final String name, final ClassNode... args) {
-        boolean operator = operatorLookup;
-        operatorLookup = true;
+        ClassNode[] lookup = startOperatorLookup(args);
         try {
-            return findMethod(receiver, name, args);
+            return findMethod(receiver, name, lookup);
         } finally {
-            operatorLookup = operator;
+            operatorLookups.remove(lookup);
         }
+    }
+
+    /**
+     * Finds the method of an operator through {@link #findMethodOrFail(Expression, ClassNode, String, ClassNode...)},
+     * which leaves out the methods of the receiver's outer classes for this lookup only.
+     */
+    private MethodNode findOperatorMethodOrFail(final Expression expr, final ClassNode receiver, final String name, final ClassNode... args) {
+        ClassNode[] lookup = startOperatorLookup(args);
+        try {
+            return findMethodOrFail(expr, receiver, name, lookup);
+        } finally {
+            operatorLookups.remove(lookup);
+        }
+    }
+
+    /**
+     * Registers the argument types of a lookup of an operator's methods, as a copy that no
+     * other lookup has.
+     */
+    private ClassNode[] startOperatorLookup(final ClassNode[] args) {
+        ClassNode[] lookup = (args != null ? args.clone() : new ClassNode[0]);
+        operatorLookups.add(lookup);
+        return lookup;
     }
 
     /**
      * Visits a call made on an operand for an operator, such as the getAt that types a
      * subscript or the isCase of a case label, with the operand as its only receiver. The
-     * hooks of an extension, and any other call visited meanwhile, look up methods as usual.
+     * call is marked, so the lookup of its own method is an operator's lookup also when it
+     * is visited again; the hooks of an extension, and any other call visited meanwhile,
+     * look up methods as usual.
      */
     private void visitOperatorCall(final MethodCallExpression call) {
-        MethodCallExpression enclosing = operatorCall;
-        operatorCall = call;
-        try {
-            visitMethodCallExpression(call);
-        } finally {
-            operatorCall = enclosing;
-        }
+        call.putNodeMetaData("operator call", Boolean.TRUE);
+        visitMethodCallExpression(call);
+    }
+
+    private static boolean isOperatorCall(final MethodCallExpression call) {
+        return Boolean.TRUE.equals(call.getNodeMetaData("operator call"));
     }
 
     /**
      * Finds a matching method or reports a static type error when none is available.
-     * An operator's receiver is never an implicit this, so the methods of its outer
-     * classes are not candidates.
      */
     protected MethodNode findMethodOrFail(final Expression expr, final ClassNode receiver, final String name, final ClassNode... args) {
-        List<MethodNode> methods = findOperatorMethod(receiver, name, args);
+        List<MethodNode> methods = findMethod(receiver, name, args);
         if (methods.isEmpty() && (expr instanceof BinaryExpression be)) {
             MethodCallExpression call = callX(be.getLeftExpression(), name, be.getRightExpression());
             methods = extension.handleMissingMethod(receiver, name, args(be.getLeftExpression()), args, call);
@@ -9216,7 +9233,7 @@ trying: for (ClassNode[] signature : signatures) {
                     methods.add(callMethod);
                 }
             }
-            if (!operatorLookup && typeCheckingContext.getEnclosingClassNodes().contains(receiver)) {
+            if (!operatorLookups.contains(args) && typeCheckingContext.getEnclosingClassNodes().contains(receiver)) {
                 boolean staticOnly = hasNoEnclosingInstance(receiver);
                 for (ClassNode outer = receiver; (outer = outer.getOuterClass()) != null;
                         staticOnly = staticOnly || hasNoEnclosingInstance(outer)) {
