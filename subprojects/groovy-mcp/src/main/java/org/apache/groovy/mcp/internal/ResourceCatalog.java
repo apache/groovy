@@ -59,7 +59,8 @@ public final class ResourceCatalog {
                 descriptor(IMPORTS, "default-imports", "Default imports",
                         "Default import package prefixes, each with a trailing dot.", 0.7d),
                 descriptor(LIMITS, "limits", "Server limits",
-                        "Server limits. execution, grapeEnabled and astTestEnabled stay false.", 0.5d)
+                        "Server limits. runsSource, grapeEnabled and astTestEnabled stay false."
+                                + " AST transformations on the classpath run while compiling.", 0.5d)
         );
     }
 
@@ -97,7 +98,7 @@ public final class ResourceCatalog {
     private Map<String, Object> limits() {
         CompilerSettings settings = engine.context().getSettings();
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("execution", Boolean.FALSE);
+        map.put("runsSource", Boolean.FALSE);
         map.put("grapeEnabled", settings.isGrapeEnabled());
         map.put("astTestEnabled", settings.isAstTestEnabled());
         map.put("classpathEntries", settings.getClasspath().size());
