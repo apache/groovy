@@ -252,6 +252,27 @@ final class Groovy12820 {
 
     @ParameterizedTest
     @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testAmbiguousPutAtOfSubscriptAssignment(String mode) {
+        ['', 'def getAt(int i) { v }'].each { getAt ->
+            def err = shouldFail """
+                interface A {}
+                interface B {}
+                class C implements A, B {}
+                class Sink {
+                    def v
+                    $getAt
+                    void putAt(int i, A a) { v = 'A' }
+                    void putAt(int i, B b) { v = 'B' }
+                }
+                $mode
+                def write(Sink sink) { sink[0] = new C() }
+            """
+            assert err.message.contains('Reference to method is ambiguous. Cannot choose between [void Sink#putAt(int, A), void Sink#putAt(int, B)]')
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
     void testMapValueConversionWithPutAtOfOuterClass(String mode) {
         assertScript '''
             MODE

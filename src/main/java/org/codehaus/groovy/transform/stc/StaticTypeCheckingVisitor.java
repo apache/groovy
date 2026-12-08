@@ -1388,14 +1388,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                     }
                     ClassNode[] arguments = {rType, isNullConstant(enclosingExpressionRHS) // GROOVY-11621
                                 ? UNKNOWN_PARAMETER_TYPE : getType(enclosingExpressionRHS)};
-                    List<MethodNode> methods = findOperatorMethod(lType, "putAt", arguments);
-                    if (methods.isEmpty()) {
-                        addNoMatchingMethodError(lType, "putAt", arguments, enclosingBinaryExpression);
-                    } else if (methods.size() == 1
-                            // GROOVY-12535: the assignment converts a value that only the tagged putAt accepts
-                            && mapValueTypeToConvertTo(lType, arguments[0], arguments[1]) == null) {
-                        typeCheckMethodsWithGenericsOrFail(lType, arguments, methods.get(0), enclosingExpressionRHS);
-                    }
+                    checkSubscriptWrite(lType, arguments, enclosingExpressionRHS, enclosingBinaryExpression);
                 }
             }
 
@@ -8635,6 +8628,26 @@ trying: for (ClassNode[] signature : signatures) {
         copy.setGenericsTypes(origin.getGenericsTypes());
         copy.setOuterClassType(origin.getOuterClassType());
         return copy;
+    }
+
+    /**
+     * Checks the putAt that writes a subscript with the types of its index and of the value
+     * written. As for the call of an operator, a choice between several candidates that are
+     * equally specific is reported as ambiguous.
+     */
+    private void checkSubscriptWrite(final ClassNode receiver, final ClassNode[] arguments, final Expression value, final Expression write) {
+        List<MethodNode> methods = findOperatorMethod(receiver, "putAt", arguments);
+        if (methods.isEmpty()) {
+            addNoMatchingMethodError(receiver, "putAt", arguments, write);
+            return;
+        }
+        methods = disambiguateMethods(methods, receiver, arguments, write);
+        if (methods.size() != 1) {
+            addAmbiguousErrorMessage(methods, "putAt", arguments, write);
+        } else if (mapValueTypeToConvertTo(receiver, arguments[0], arguments[1]) == null) {
+            // GROOVY-12535: the assignment converts a value that only the tagged putAt accepts
+            typeCheckMethodsWithGenericsOrFail(receiver, arguments, methods.get(0), value);
+        }
     }
 
     /**
