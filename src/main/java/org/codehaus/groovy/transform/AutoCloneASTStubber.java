@@ -83,7 +83,7 @@ public class AutoCloneASTStubber extends AbstractASTTransformation {
         // Throws clause matches the nearest superclass clone() so the stub is a
         // valid Java override (e.g. HashMap.clone() does not declare CNSE).
         if (classNode.getDeclaredMethod("clone", Parameter.EMPTY_ARRAY) == null) {
-            addStubMethod(classNode, "clone", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "clone", ACC_PUBLIC,
                     GenericsUtils.nonGeneric(classNode),
                     Parameter.EMPTY_ARRAY,
                     cloneExceptionsFor(classNode),

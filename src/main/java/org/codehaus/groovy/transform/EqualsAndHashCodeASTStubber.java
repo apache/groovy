@@ -72,7 +72,7 @@ public class EqualsAndHashCodeASTStubber extends AbstractASTTransformation {
 
         // hashCode() — only emit if user hasn't already declared one.
         if (classNode.getDeclaredMethod("hashCode", Parameter.EMPTY_ARRAY) == null) {
-            addStubMethod(classNode, "hashCode", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "hashCode", ACC_PUBLIC,
                     ClassHelper.int_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                     returnS(constX(0)));
         }
@@ -80,7 +80,7 @@ public class EqualsAndHashCodeASTStubber extends AbstractASTTransformation {
         // equals(Object) — only emit if user hasn't already declared one.
         Parameter[] equalsParams = params(param(OBJECT_TYPE, "other"));
         if (classNode.getDeclaredMethod("equals", equalsParams) == null) {
-            addStubMethod(classNode, "equals", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "equals", ACC_PUBLIC,
                     ClassHelper.boolean_TYPE, equalsParams, ClassNode.EMPTY_ARRAY,
                     returnS(constX(Boolean.FALSE, true)));
         }
@@ -88,7 +88,7 @@ public class EqualsAndHashCodeASTStubber extends AbstractASTTransformation {
         // canEqual(Object) — emit unless useCanEqual = false or user already declared one.
         boolean useCanEqual = !memberHasValue(annotation, "useCanEqual", false);
         if (useCanEqual && !hasDeclaredMethod(classNode, "canEqual", 1)) {
-            addStubMethod(classNode, "canEqual", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "canEqual", ACC_PUBLIC,
                     ClassHelper.boolean_TYPE, params(param(OBJECT_TYPE, "other")), ClassNode.EMPTY_ARRAY,
                     returnS(constX(Boolean.FALSE, true)));
         }

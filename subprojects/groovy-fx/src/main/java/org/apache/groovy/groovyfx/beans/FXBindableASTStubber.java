@@ -65,24 +65,24 @@ public class FXBindableASTStubber extends AbstractASTTransformation {
             if (classNode.isInterface()) return;
             for (PropertyNode property : classNode.getProperties()) {
                 if (!property.isStatic() && !property.getField().isFinal()) {
-                    addStub(classNode, property);
+                    addStub(annotation, classNode, property);
                 }
             }
         } else if (parent instanceof FieldNode field) {
             ClassNode classNode = field.getDeclaringClass();
             for (PropertyNode property : classNode.getProperties()) {
                 if (property.getName().equals(field.getName())) {
-                    addStub(classNode, property);
+                    addStub(annotation, classNode, property);
                 }
             }
         }
     }
 
-    private static void addStub(ClassNode classNode, PropertyNode property) {
+    private static void addStub(AnnotationNode annotation, ClassNode classNode, PropertyNode property) {
         String accessor = property.getName() + "Property";
         if (classNode.getDeclaredMethod(accessor, Parameter.EMPTY_ARRAY) != null) return;
         ClassNode returnType = FXPropertyTypes.forType(property.getType()).propertyType;
-        addStubMethod(classNode, accessor, ACC_PUBLIC, returnType,
+        addStubMethod(annotation, classNode, accessor, ACC_PUBLIC, returnType,
                 Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, returnS(constX(null)));
     }
 }

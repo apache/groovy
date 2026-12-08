@@ -63,7 +63,7 @@ public class ToStringASTStubber extends AbstractASTTransformation {
         // Honour any user-declared toString that's already present.
         if (classNode.getDeclaredMethod("toString", Parameter.EMPTY_ARRAY) != null) return;
 
-        addStubMethod(classNode, "toString", ACC_PUBLIC,
+        addStubMethod(annotation, classNode, "toString", ACC_PUBLIC,
                 ClassHelper.STRING_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                 returnS(constX("")));
     }
