@@ -4882,4 +4882,41 @@ final class AsyncAwaitTest {
         '''
     }
 
+    @Test
+    void testAllCompletesDeeplyNestedCombinators() {
+        assertScript '''
+            import groovy.concurrent.Awaitable
+            import java.util.concurrent.CompletableFuture
+
+            [true, false].each { fail ->
+                def root = new CompletableFuture()
+                def levels = []
+                def current = root
+                10_000.times { i ->
+                    current = Awaitable.all(current, Awaitable.of(i))
+                    levels << current
+                }
+                if (fail) root.completeExceptionally(new RuntimeException('boom'))
+                else root.complete('x')
+                assert levels.every { it.isDone() }
+            }
+        '''
+    }
+
+    @Test
+    void testAllFailsWhenResultCollectionFails() {
+        assertScript '''
+            import groovy.concurrent.Awaitable
+            import java.util.concurrent.CompletableFuture
+
+            def ok = new CompletableFuture()
+            def last = new CompletableFuture()
+            def all = Awaitable.all(ok, last)
+            ok.complete('a')
+            ok.obtrudeException(new IllegalStateException('obtruded'))
+            last.complete('b')
+            assert all.isCompletedExceptionally()
+        '''
+    }
+
 }
