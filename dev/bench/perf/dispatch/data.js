@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796627662002,
+  "lastUpdate": 1796713207484,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8081,6 +8081,58 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/apache/groovy/commit/971168869a2064c384bc01ec595870dcd73ee396"
         },
         "date": 1796627661305,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4133,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 443,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 875,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "d85335cbbf408628191f4a3ca6175f56814a06b1",
+          "message": "GROOVY-12857: address review comments (inherited members, array labels, qualified candidates, constructors)",
+          "timestamp": "2026-12-07T21:07:31Z",
+          "url": "https://github.com/apache/groovy/commit/d85335cbbf408628191f4a3ca6175f56814a06b1"
+        },
+        "date": 1796713206667,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
