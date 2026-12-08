@@ -10719,16 +10719,17 @@ trying: for (ClassNode[] signature : signatures) {
     }
 
     /**
-     * Gives the lambdas, closures and method references that are arguments of a call the functional
-     * interface of the method selected again for the call, where it has the signature of the one of the
-     * method selected first, which they were checked for; tells if it has for each of them.
+     * Gives the lambdas and method references that are arguments of a call the functional interface of
+     * the method selected again for the call, where it has the signature of the one of the method selected
+     * first, which they were checked and are compiled for; tells if it has for each of them. A closure or
+     * method pointer is a {@code Closure}, coerced to the interface where the call is made.
      */
     private boolean retypeFunctionalArguments(final MethodNode previous, final MethodNode method, final ClassNode receiver, final ArgumentListExpression argumentList) {
         List<Expression> arguments = argumentList.getExpressions();
         for (int i = 0, n = arguments.size(); i < n; i += 1) {
             Expression argument = arguments.get(i);
             ClassNode checkedType = argument.getNodeMetaData(PARAMETER_TYPE);
-            if (checkedType == null || !(argument instanceof ClosureExpression || argument instanceof MethodPointerExpression)) continue;
+            if (checkedType == null || !(argument instanceof LambdaExpression || argument instanceof MethodReferenceExpression)) continue;
             ClassNode targetType = parameterTypeOf(method, i), previousType = parameterTypeOf(previous, i);
             if (targetType == null || targetType.equals(previousType)) continue;
             if (!isSAMType(targetType) || !haveSameSignature(checkedType, targetType)) return false;
@@ -10780,7 +10781,7 @@ trying: for (ClassNode[] signature : signatures) {
             if (use.readWrite()) {
                 MethodNode getAt = selectSharedVariableOperator(receiver, "getAt", new ClassNode[]{argument}, receiverOperand, receiverType, argumentOperand, argumentType, expression);
                 if (getAt == null) return;
-                readType = getAt.getReturnType();
+                readType = inferReturnTypeGenerics(receiver, getAt, args(argumentOperand)); // the value "++" or "--" writes
                 if (receiverType != null) receiverOperand.putNodeMetaData(INFERRED_TYPE, receiverTypeOf(getAt));
             }
             ClassNode[] putAtTypes = {argument, valueType != null ? valueType : readType != null ? readType : getArgumentTypes(args(value))[0]};

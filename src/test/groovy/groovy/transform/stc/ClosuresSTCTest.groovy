@@ -926,6 +926,7 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             class Sub2 extends Base { }
             interface F1 { String get() }
             interface F2 { Object get() }
+            interface F3 { Integer get() }
             class Box {
                 String item
                 static String take(Sub1 x) { 'take(Sub1)' }
@@ -933,6 +934,8 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 static String fun(Sub1 x, F1 f) { 'fun(F1)' }
                 static String fun(Base x, F2 f) { 'fun(F2):' + f.get() }
                 static String ok() { 'ok' }
+                static String other(Sub1 x, F1 f) { 'other(F1)' }
+                static String other(Base x, F3 f) { 'other(F3)' }
                 void setItem(Sub1 x) { item = 'setItem(Sub1)' }
                 void setItem(Base x) { item = 'setItem(Base)' }
             }
@@ -949,6 +952,7 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             def setterArgument = { -> box.item = t; null }
             def lambda = { -> Box.fun(s, () -> 'ok') }
             def reference = { -> Box.fun(s, Box::ok) }
+            def closureArgument = { -> Box.other(s, { -> 'ok' }) } // a Closure, coerced to F3 by the call
             def classObject = { -> String.class.isInstance(s) }
             def imported = { -> take(s) }
             def spread = { -> array*.label() + list*.label() }
@@ -957,7 +961,7 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
 
             setter(); setterArgument()
             assert [s.value, box.item] == ['B:x', 'setItem(Base)']
-            assert [lambda(), reference(), classObject(), imported(), spread()] == ['fun(F2):ok', 'fun(F2):ok', false, 'take(Base)', ['Base', 'Base']]
+            assert [lambda(), reference(), closureArgument(), classObject(), imported(), spread()] == ['fun(F2):ok', 'fun(F2):ok', 'other(F3)', false, 'take(Base)', ['Base', 'Base']]
             assert new Child().test() == 'Parent.f(Base)'
         '''
     }
