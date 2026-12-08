@@ -329,6 +329,29 @@ final class ClosurePackCapabilityTest {
 
     // GROOVY-12840
     @Test
+    void multipleAssignmentTakesEachTargetOnItsOwn() {
+        // (a, b) = list writes each name as a plain assignment does: one Closure has no setter for goes
+        // to the owner, a writable one (delegate) is the closure's and keeps the class
+        String strict = '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'
+        [['owner', 'other'], ['thisObject', 'maximumNumberOfParameters'], ['parameterTypes', 'other']].each { String a, String b ->
+            ['', '@groovy.transform.CompileStatic'].each { String mode ->
+                String src = """$mode class H {
+                        public Object $a = 0, $b = 0
+                        ANNOTATION def m() { Closure c = { -> ($a, $b) = [1, 2] }; c(); [c.getClass().simpleName, this.@$a, this.@$b] }
+                    }"""
+                String label = "${mode ?: 'dynamic'}: ($a, $b)"
+                assertEquals(['_m_closure1', 1, 2], eval(src.replace('ANNOTATION', ''), 'new H().m()', false), label)
+                assertEquals(['Fixed0', 1, 2], eval(src.replace('ANNOTATION', strict), 'new H().m()', false), label)
+            }
+        }
+        String writable = """class H { public Object owner = 0
+                $strict def m() { Closure c = { -> (owner, delegate) = [1, 2] }; c() } }"""
+        def e = assertThrows(MultipleCompilationErrorsException) { classNames(writable, false) }
+        assertTrue(e.message.contains('needs a real Closure'), e.message)
+    }
+
+    // GROOVY-12840
+    @Test
     void dynamicPackedClosuresKeepsACallWithARuntimeNameClassed() {
         // "$name"() may name a method of the closure itself, which a hoisted body cannot reach
         ['owner', 'name'].each { String param ->

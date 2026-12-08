@@ -444,6 +444,19 @@ final class OpenClosureTest {
         }
     }
 
+    // GROOVY-12840
+    @Test
+    void multipleAssignmentToFreeNamesStaysClassed() {
+        // a free name among the targets of (a, b) = list is not rewritten into a resolver write,
+        // so the closure keeps its class rather than lose the stores
+        ['foo', 'owner'].each { String name ->
+            String src = "class H { def $name = 0; def other = 0; def run() { def c = { -> ($name, other) = [1, 2] }; c(); [this.@$name, other] } }"
+            def names = classNamesWith(true, src)
+            assertTrue(names.any { it.contains('_closure') }, "($name, other) = [1, 2] stays classed: $names")
+            assertEquals([[1, 2], [1, 2]], bothWays(src, 'new H().run()'), name)
+        }
+    }
+
     @Test
     void pureCoreIsATemplateOverResolvers() {
         // the "free variables as input" reading: the SAME hoisted body under two different

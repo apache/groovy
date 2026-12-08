@@ -33,6 +33,7 @@ import org.codehaus.groovy.ast.CodeVisitorSupport;
 import org.codehaus.groovy.ast.DynamicVariable;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.FieldNode;
+import org.codehaus.groovy.ast.GroovyCodeVisitor;
 import org.codehaus.groovy.ast.PropertyNode;
 import org.codehaus.groovy.ast.InnerClassNode;
 import org.codehaus.groovy.ast.MethodNode;
@@ -564,8 +565,7 @@ public class ClosureWriter {
                 super.visitMethodCallExpression(call);
             }
             @Override public void visitBinaryExpression(final BinaryExpression be) {
-                if (writesThroughOwner(be)) be.getRightExpression().visit(this);
-                else super.visitBinaryExpression(be);
+                if (!visitSkippingWritesThroughOwner(be, this)) super.visitBinaryExpression(be);
             }
             @Override public void visitVariableExpression(final VariableExpression ve) {
                 if (depth == 0 && namesClosureProperty(ve)) closureResolved[0] = true;
@@ -1053,8 +1053,7 @@ public class ClosureWriter {
                 if (!isPackable(e, true)) ok[0] = false;
             }
             @Override public void visitBinaryExpression(final BinaryExpression be) {
-                if (writesThroughOwner(be)) be.getRightExpression().visit(this);
-                else super.visitBinaryExpression(be);
+                if (!visitSkippingWritesThroughOwner(be, this)) super.visitBinaryExpression(be);
             }
             @Override public void visitVariableExpression(final VariableExpression ve) {
                 // NB: metaClass resolves against the closure object ITSELF (per-closure-class
@@ -1097,15 +1096,29 @@ public class ClosureWriter {
     }
 
     /**
-     * Whether {@code be} is a plain assignment ({@code =}) to a bare name of a property that
-     * {@code Closure} has no setter for ({@code owner}, {@code thisObject},
-     * {@code maximumNumberOfParameters}, {@code parameterTypes}). {@code Closure#setProperty} hands
-     * such a write to the owner/delegate chain like any other name, so it is no use of the closure;
-     * a compound assignment reads the property first and still is.
+     * Visits a plain assignment ({@code =}) without those of its targets that are a bare name of a
+     * property {@code Closure} has no setter for ({@code owner}, {@code thisObject},
+     * {@code maximumNumberOfParameters}, {@code parameterTypes}): {@code Closure#setProperty} hands such
+     * a write to the owner/delegate chain like any other name, so it is no use of the closure. The
+     * targets of a multiple assignment are taken one by one; a compound assignment reads the property
+     * first and is left to the caller.
+     *
+     * @return {@code false}, having visited nothing, when {@code be} has no such target
      */
-    private static boolean writesThroughOwner(final BinaryExpression be) {
-        return be.getOperation().getType() == Types.ASSIGN
-                && be.getLeftExpression() instanceof VariableExpression ve
+    private static boolean visitSkippingWritesThroughOwner(final BinaryExpression be, final GroovyCodeVisitor visitor) {
+        if (be.getOperation().getType() != Types.ASSIGN) return false;
+        Expression left = be.getLeftExpression();
+        List<Expression> targets = left instanceof TupleExpression tuple ? tuple.getExpressions() : List.of(left);
+        if (targets.stream().noneMatch(ClosureWriter::writesThroughOwner)) return false;
+        for (Expression target : targets) {
+            if (!writesThroughOwner(target)) target.visit(visitor);
+        }
+        be.getRightExpression().visit(visitor);
+        return true;
+    }
+
+    private static boolean writesThroughOwner(final Expression target) {
+        return target instanceof VariableExpression ve
                 && CLOSURE_PROPERTY_NAMES.contains(ve.getName())
                 && !CLOSURE_WRITABLE_PROPERTY_NAMES.contains(ve.getName());
     }
@@ -1305,6 +1318,12 @@ public class ClosureWriter {
             @Override public void visitBinaryExpression(final BinaryExpression be) {
                 if (Types.isAssignment(be.getOperation().getType()) && isFreeName(be.getLeftExpression())) {
                     free[0] = true; // rewritten to resolver.setProperty (compound: read-then-write)
+                }
+                // a free name among the targets of a multiple assignment, (a, b) = list, is not
+                // rewritten into a resolver write: the store would be lost
+                if (Types.isAssignment(be.getOperation().getType()) && be.getLeftExpression() instanceof TupleExpression tuple
+                        && tuple.getExpressions().stream().anyMatch(this::isFreeName)) {
+                    blocked[0] = true;
                 }
                 super.visitBinaryExpression(be);
             }
