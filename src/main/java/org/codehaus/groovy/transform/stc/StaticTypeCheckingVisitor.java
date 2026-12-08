@@ -1380,7 +1380,9 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 if (!lType.isArray()
                         && enclosingBinaryExpression != null
                         && enclosingBinaryExpression.getLeftExpression() == expression
-                        && isAssignment(enclosingBinaryExpression.getOperation().getType())) {
+                        && isAssignment(enclosingBinaryExpression.getOperation().getType())
+                        // static compilation calls the *Assign method of a compound assignment on the element, and writes nothing back
+                        && !(isStaticDispatchScope() && enclosingBinaryExpression.getNodeMetaData(COMPOUND_ASSIGN_TARGET) != null)) {
                     // left hand side of a subscript assignment: map['key'] = ...
                     Expression enclosingExpressionRHS = enclosingBinaryExpression.getRightExpression();
                     if (!(enclosingExpressionRHS instanceof ClosureExpression)) {

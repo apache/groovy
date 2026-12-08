@@ -271,6 +271,47 @@ final class Groovy12820 {
         }
     }
 
+    @Test
+    void testCompoundAssignmentThroughAssignMethodOfElement() {
+        assertScript '''
+            class Counter {
+                String text = ''
+                void plusAssign(String s) { text += s }
+            }
+            @groovy.transform.CompileStatic
+            class Box {
+                void putAt(int i, String s) { throw new IllegalStateException('Box.putAt') }
+                class In {
+                    Counter counter = new Counter()
+                    Counter getAt(int i) { counter }
+                    def m(In other) { other[0] += 'x'; other.counter.text }
+                }
+                In inner() { new In() }
+            }
+            @groovy.transform.CompileStatic
+            class Top {
+                Counter counter = new Counter()
+                Counter getAt(int i) { counter }
+                static m(Top top) { top[0] += 'x'; top.counter.text }
+            }
+            assert new Box().inner().m(new Box().inner()) == 'x'
+            assert Top.m(new Top()) == 'x'
+        '''
+
+        // dynamic code, which @TypeChecked code is, reads and writes the element: getAt, plus and putAt
+        def err = shouldFail '''
+            class Counter {
+                void plusAssign(String s) { }
+            }
+            @groovy.transform.TypeChecked
+            class Top {
+                Counter getAt(int i) { new Counter() }
+                static m(Top top) { top[0] += 'x' }
+            }
+        '''
+        assert err.message.contains('Cannot find matching method Top#putAt(int, java.lang.String)')
+    }
+
     @ParameterizedTest
     @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
     void testMapValueConversionWithPutAtOfOuterClass(String mode) {
