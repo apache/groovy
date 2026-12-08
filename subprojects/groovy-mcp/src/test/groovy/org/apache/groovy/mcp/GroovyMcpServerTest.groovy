@@ -84,6 +84,7 @@ final class GroovyMcpServerTest {
         def tools = json(server.exchange('{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}'))
         def names = tools.result.tools.collect { it.name }
         assert names.contains('groovy_diagnostics')
+        assert names.contains('groovy_outline')
         assert names.contains('groovy_rename')
         assert names.contains('groovy_close')
         assert tools.result.tools.every { it.annotations.readOnlyHint == true && it.annotations.destructiveHint == false }
@@ -812,8 +813,8 @@ final class GroovyMcpServerTest {
         def complete = tool('groovy_complete', [symbol: 'Order'])
         assert complete.isError == true
         assert complete.structuredContent.error == 'unknown argument: symbol'
-        for (name in ['groovy_diagnostics', 'groovy_symbols', 'groovy_tokens', 'groovy_format', 'groovy_organize_imports',
-                      'groovy_close']) {
+        for (name in ['groovy_diagnostics', 'groovy_symbols', 'groovy_outline', 'groovy_tokens', 'groovy_format',
+                      'groovy_organize_imports', 'groovy_close']) {
             assert tool(name, [symbol: 'Order']).structuredContent.error == 'unknown argument: symbol'
         }
     }
@@ -872,6 +873,214 @@ final class GroovyMcpServerTest {
                 .contains('class snippet')
         assert tool('groovy_definition', [symbol: 'snippet#twice']).structuredContent.definitions.size() == 1
         assert tool('groovy_definition', [symbol: 'snippet']).structuredContent.error == 'symbol is not named in an open buffer'
+    }
+
+    private static final String SHOP = '''\
+        package demo
+
+        import groovy.transform.CompileStatic
+        import groovy.transform.ToString
+
+        @ToString(includeNames = true)
+        @CompileStatic
+        class Order {
+            String name
+            private int count
+
+            Order(String name) { this.name = name }
+
+            BigDecimal total() { 1.0 }
+            static Order of(String name) { new Order(name) }
+
+            static class Line { int qty }
+        }
+
+        enum Kind { A, B }
+        '''.stripIndent()
+
+    @Test
+    void anOutlineIsATreeOfDeclarationsWithOneBasedRanges() {
+        server = new GroovyMcpServer()
+        ready(server)
+        def lines = SHOP.readLines()
+        def result = tool('groovy_outline', [text: SHOP, uri: 'groovy-buffer:Shop.groovy'])
+        assert result.isError == false
+        def outline = result.structuredContent
+        assert outline.keySet() as List == ['uri', 'package', 'outline', 'truncated', 'diagnosticCount']
+        assert outline.uri == 'groovy-buffer:Shop.groovy'
+        assert outline.package == 'demo'
+        assert outline.truncated == false
+        assert outline.diagnosticCount == 0
+        assert outline.outline*.name == ['Order', 'Kind']
+
+        def order = outline.outline[0]
+        assert order.keySet() as List == ['name', 'kind', 'annotations', 'symbol', 'range', 'selection', 'children']
+        assert order.kind == 'class'
+        assert order.annotations == ['ToString', 'CompileStatic']
+        assert order.symbol == 'demo.Order'
+        int classLine = lines.findIndexOf { it.startsWith('class Order') } + 1
+        assert order.range == [startLine: classLine - 2, startCharacter: 1, endLine: lines.findIndexOf { it == '}' } + 1,
+                               endCharacter: 2]
+        assert order.selection == [startLine: classLine, startCharacter: 7, endLine: classLine, endCharacter: 12]
+        assert order.children.collect { [it.name, it.kind] } == [
+                ['name', 'property'], ['count', 'field'], ['Order', 'constructor'], ['total', 'method'],
+                ['of', 'method'], ['Line', 'class'], ['toString', 'method']]
+
+        def total = order.children.find { it.name == 'total' }
+        int totalLine = lines.findIndexOf { it.contains('BigDecimal total') } + 1
+        assert total == [name: 'total', kind: 'method', detail: 'BigDecimal total()', symbol: 'demo.Order#total()',
+                         range: [startLine: totalLine, startCharacter: 5, endLine: totalLine, endCharacter: 31],
+                         selection: [startLine: totalLine, startCharacter: 16, endLine: totalLine, endCharacter: 21]]
+        assert order.children.find { it.name == 'count' } == [name: 'count', kind: 'field', detail: 'int',
+                modifiers: ['private'], symbol: 'demo.Order#count',
+                range: [startLine: classLine + 2, startCharacter: 5, endLine: classLine + 2, endCharacter: 22],
+                selection: [startLine: classLine + 2, startCharacter: 17, endLine: classLine + 2, endCharacter: 22]]
+        assert order.children.find { it.name == 'of' }.modifiers == ['static']
+        assert order.children.find { it.name == 'Line' }.children == [[name: 'qty', kind: 'property', detail: 'int',
+                symbol: 'demo.Order$Line#qty',
+                range: [startLine: totalLine + 3, startCharacter: 25, endLine: totalLine + 3, endCharacter: 32],
+                selection: [startLine: totalLine + 3, startCharacter: 29, endLine: totalLine + 3, endCharacter: 32]]]
+
+        // a generated member is at the annotation that produced it, and has no name to select
+        assert order.children.last() == [name: 'toString', kind: 'method', detail: 'String toString()', generated: true,
+                generatedBy: 'ToString',
+                range: [startLine: classLine - 2, startCharacter: 1, endLine: classLine - 2, endCharacter: 31]]
+
+        def kind = outline.outline[1]
+        assert kind.kind == 'enum'
+        assert kind.children.collect { [it.name, it.kind, it.detail] } == [['A', 'field', 'Kind'], ['B', 'field', 'Kind']]
+
+        // selection is a position the other tools take, and symbol is a name they take
+        def here = tool('groovy_describe', [uri: 'groovy-buffer:Shop.groovy', line: total.selection.startLine,
+                character: total.selection.startCharacter]).structuredContent.markdown
+        assert here.contains('BigDecimal Order.total()')
+        assert tool('groovy_describe', [symbol: total.symbol]).structuredContent.markdown == here
+        def definitions = tool('groovy_definition', [symbol: total.symbol]).structuredContent.definitions
+        assert definitions.collect { it.subMap('startLine', 'startCharacter', 'endLine', 'endCharacter') } == [total.selection]
+        for (node in order.children.findAll { it.symbol }) {
+            assert tool('groovy_describe', [symbol: node.symbol]).isError == false
+        }
+
+        // without generated members, and by depth
+        def written = tool('groovy_outline', [uri: 'groovy-buffer:Shop.groovy', includeGenerated: false]).structuredContent
+        assert written.outline[0].children*.name == order.children*.name - 'toString'
+        assert !JsonOutput.toJson(written).contains('generated')
+        def types = tool('groovy_outline', [uri: 'groovy-buffer:Shop.groovy', maxDepth: 1]).structuredContent
+        assert types.outline == [order.findAll { it.key != 'children' }, kind.findAll { it.key != 'children' }]
+        assert types.truncated == false
+        def members = tool('groovy_outline', [uri: 'groovy-buffer:Shop.groovy', maxDepth: 2]).structuredContent
+        assert members.outline[0].children*.name == order.children*.name
+        assert members.outline[0].children.every { !it.containsKey('children') }
+    }
+
+    @Test
+    void anOutlineCoversScriptsFilesAndBuffersWithErrors(@TempDir Path root) {
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+        Files.writeString(root.resolve('build.groovy'), 'def version = 1\nString label(int n) { "v$n" }\nprintln label(version)\n')
+        def script = tool('groovy_outline', [path: 'build.groovy']).structuredContent
+        assert script.uri.endsWith('/build.groovy')
+        assert !script.containsKey('package')
+        assert script.outline.size() == 1
+        def node = script.outline[0]
+        assert node.name == 'build.groovy' && node.kind == 'script'
+        assert !node.containsKey('symbol') && !node.containsKey('selection')
+        assert node.children == [
+                [name: 'version', kind: 'variable', detail: 'def',
+                 range: [startLine: 1, startCharacter: 1, endLine: 1, endCharacter: 16],
+                 selection: [startLine: 1, startCharacter: 5, endLine: 1, endCharacter: 12]],
+                [name: 'label', kind: 'method', detail: 'String label(int n)', symbol: 'build#label(int)',
+                 range: [startLine: 2, startCharacter: 1, endLine: 2, endCharacter: 30],
+                 selection: [startLine: 2, startCharacter: 8, endLine: 2, endCharacter: 13]]]
+        assert tool('groovy_describe', [symbol: 'build#label(int)']).structuredContent.markdown.contains('label(int n)')
+        // the file is open now, so its URI names it
+        assert tool('groovy_outline', [uri: root.resolve('build.groovy').toUri().toString()]).structuredContent == script
+
+        // an error the parser survives leaves the declarations, and the count says they may be incomplete
+        def unresolved = tool('groovy_outline', [text: 'class Broken {\n    Missing field\n    void run() {}\n}\n']).structuredContent
+        assert unresolved.uri == 'groovy-buffer:snippet'
+        assert unresolved.diagnosticCount == 1
+        assert unresolved.outline[0].children*.name == ['field', 'run']
+        // generated members are read from the same snapshot, so an error does not hide them,
+        // and the members of an alias are named after the alias
+        def aliased = tool('groovy_outline',
+                [text: '@groovy.transform.Canonical\nclass Pair {\n    Missing left\n}\n']).structuredContent
+        assert aliased.diagnosticCount == 1
+        def made = aliased.outline[0].children.findAll { it.generated }
+        assert made*.name.containsAll(['Pair', 'toString', 'equals', 'hashCode'])
+        assert made.every { it.generatedBy == 'Canonical' }
+        assert made*.range.unique() == [[startLine: 1, startCharacter: 1, endLine: 1, endCharacter: 28]]
+        // a syntax error leaves no tree
+        def unparsed = tool('groovy_outline', [text: 'class A { def a = }']).structuredContent
+        assert unparsed.outline == [] && unparsed.truncated == false
+        assert unparsed.diagnosticCount >= 1
+        assert unparsed.diagnosticCount == tool('groovy_diagnostics', [uri: 'groovy-buffer:snippet']).structuredContent.total
+        def empty = tool('groovy_outline', [text: '']).structuredContent
+        assert empty.outline == [] && empty.diagnosticCount == 0
+
+        // arguments
+        assert tool('groovy_outline', [:]).structuredContent.error == 'text, path, or uri is required'
+        assert tool('groovy_outline', [uri: 'groovy-buffer:none']).structuredContent.error == 'uri is not open'
+        assert tool('groovy_outline', [text: 'class A {}', path: 'build.groovy']).structuredContent.error.contains('not both')
+        assert tool('groovy_outline', [path: '../outside.groovy']).isError == true
+        assert tool('groovy_outline', [text: 'class A {}', maxDepth: 0]).structuredContent.error == 'maxDepth must be between 1 and 64'
+        assert tool('groovy_outline', [text: 'class A {}', maxDepth: 'deep']).structuredContent.error == 'maxDepth must be an integer'
+        assert tool('groovy_outline', [text: 'class A {}', includeGenerated: 'no']).structuredContent.error == 'includeGenerated must be a boolean'
+        assert tool('groovy_outline', [text: 'class A {}', symbol: 'A']).structuredContent.error == 'unknown argument: symbol'
+    }
+
+    @Test
+    void aLargeOutlineIsTruncatedToTheNodeCapAndToTheResultSize() {
+        def large = (1..300).collect { "class C$it {\n    int a$it\n    void m$it() {}\n}" }.join('\n')
+        server = new GroovyMcpServer()
+        ready(server)
+        def capped = tool('groovy_outline', [text: large])
+        assert capped.isError == false
+        assert capped.structuredContent.truncated == true
+        assert count(capped.structuredContent.outline) == 500
+        // parents first, in document order
+        assert capped.structuredContent.outline*.name == (1..167).collect { "C$it" }
+        assert capped.structuredContent.outline[165].children*.name == ['a166', 'm166']
+        assert capped.structuredContent.outline[166].children*.name == ['a167']
+        def types = tool('groovy_outline', [uri: 'groovy-buffer:snippet', maxDepth: 1]).structuredContent
+        assert types.truncated == false
+        assert types.outline.size() == 300
+
+        // a result limit below the node cap drops more nodes instead of failing
+        def small = new GroovyMcpServer(new McpServerConfig(null, List.of(),
+                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 4000))
+        try {
+            ready(small)
+            def fitted = call(small, 'groovy_outline', [text: large])
+            assert fitted.isError == false
+            assert fitted.content[0].text.length() <= 4000
+            assert fitted.structuredContent.truncated == true
+            int kept = count(fitted.structuredContent.outline)
+            assert kept >= 10 && kept < 500
+            assert fitted.structuredContent.outline[0].name == 'C1'
+            assert fitted.structuredContent.outline[0].children*.name == ['a1', 'm1']
+            // what fits whole is not truncated
+            def whole = call(small, 'groovy_outline', [text: 'class A { int a }'])
+            assert whole.structuredContent.truncated == false
+            assert count(whole.structuredContent.outline) == 2
+        } finally {
+            small.close()
+        }
+        def tiny = new GroovyMcpServer(new McpServerConfig(null, List.of(),
+                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 60))
+        try {
+            // not even the empty tree fits
+            ready(tiny)
+            def refused = call(tiny, 'groovy_outline', [text: 'class A { int a }'])
+            assert refused.isError == true
+            assert refused.structuredContent.error == 'result exceeds the size limit'
+        } finally {
+            tiny.close()
+        }
+    }
+
+    private static int count(List nodes) {
+        nodes.sum(0) { 1 + count(it.children ?: []) } as int
     }
 
     private Map tool(String name, Map arguments) {

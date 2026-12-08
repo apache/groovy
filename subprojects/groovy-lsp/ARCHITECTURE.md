@@ -224,6 +224,32 @@ call. Wrong edits are worse for an agent than a refused rename.
   `BeanInfo` companion. Parameter names missing from the class file's
   `MethodParameters` are read from its `LocalVariableTable`, which
   loads the class and does not initialize it.
+  `outline` lists one buffer's declarations as a tree, built by
+  `OutlineService`. It is not `textDocument/documentSymbol`, which
+  keeps its flat list of written members. A node has the range of the
+  declaration, the range of its name, and the label `locate` returns
+  for it, taken from `SymbolLookup`. A member without a source
+  position is generated. Property accessors are not in the AST at
+  these phases, so they are never listed. A default constructor, the
+  members every enum is given, and synthetic members are left out; a
+  trait is the exception, because the compiler replaces its properties
+  with synthetic accessors. `outline` reads the snapshot and compiles
+  nothing. The snapshot stops at `SEMANTIC_ANALYSIS`, before most
+  transforms add their members, so what it holds for such a transform
+  is the placeholders of its stubber (see Compile). A placeholder
+  records the annotation it comes from, and `OutlineService` reads it
+  with `StubberSupport.stubSource`: `generatedBy` is that annotation's
+  name as the source writes it, and `range` is where it is written.
+  The annotations an alias expands to keep the position of the alias,
+  so a member of `@Canonical` is attributed to `Canonical`. When the
+  source writes no annotation, as for the constructors of a `record`,
+  `generatedBy` is the simple name of the annotation type and there is
+  no `range`. A generated member that is not a placeholder has no
+  `generatedBy`: the transform added it by `SEMANTIC_ANALYSIS`, as the
+  record transform does, or the transform has no stubber. A member
+  that a transform adds later and its stubber does not announce, such
+  as the comparators of `@Sortable`, is not in the snapshot and is not
+  listed.
   Groovy Console and groovysh dogfood this server the way a remote editor
   does. Both use `GroovyLanguageClient` in this package. It constructs
   `GroovyLanguageServer`, connects itself as the `LanguageClient`,

@@ -544,7 +544,7 @@ public final class SymbolLookup {
     }
 
     /** A Java identifier without {@code $}, which separates nested classes here. */
-    private static boolean identifier(final String text) {
+    static boolean identifier(final String text) {
         if (text.isEmpty() || !Character.isJavaIdentifierStart(text.codePointAt(0))) {
             return false;
         }

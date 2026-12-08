@@ -40,6 +40,7 @@ public final class ToolCatalog {
     private static final Set<String> REFERENCES = Set.of("text", "path", "uri", "line", "character", "symbol",
             "maxResults");
     private static final Set<String> SYMBOLS = Set.of("text", "path", "uri", "query", "maxResults");
+    private static final Set<String> OUTLINE = Set.of("text", "path", "uri", "maxDepth", "includeGenerated");
     private static final Set<String> RENAME = Set.of("text", "path", "uri", "line", "character", "symbol", "newName");
     private static final Set<String> FORMAT = Set.of("text", "path", "uri", "tabSize", "insertSpaces");
     private static final Set<String> CLOSE = Set.of("uri");
@@ -68,6 +69,11 @@ public final class ToolCatalog {
                         "References", schema(REFERENCES, true, true), REFERENCES, bridge::references),
                 tool("groovy_symbols", "Symbols in open buffers. query is a substring or CamelHumps.",
                         "Symbols", schema(SYMBOLS, false, false), SYMBOLS, bridge::symbols),
+                tool("groovy_outline", "Declarations of one buffer as a tree: types with their members and nested"
+                                + " types, and a script with its methods and variables. Read it in place of the"
+                                + " whole file. A node's selection is a position, and its symbol a name, that the"
+                                + " other tools take. Members a transform adds are marked generated.",
+                        "Outline", schema(OUTLINE, false, true), OUTLINE, bridge::outline),
                 tool("groovy_complete", "Completion candidates at a 1-based position. Takes a position, not symbol.",
                         "Complete", schema(POSITION, true, true), POSITION, bridge::complete),
                 tool("groovy_signatures", "Signature help at a 1-based position, or the signatures of the methods"
@@ -162,6 +168,14 @@ public final class ToolCatalog {
         }
         if (names.contains("newName")) {
             properties.put("newName", stringProp("Replacement identifier."));
+        }
+        if (names.contains("maxDepth")) {
+            properties.put("maxDepth", intProp("Levels to list. 1 is top-level types only, 2 adds their members."
+                    + " Default: every level.", 1));
+        }
+        if (names.contains("includeGenerated")) {
+            properties.put("includeGenerated", Map.of("type", "boolean", "description",
+                    "List members the source does not write, such as those an AST transform adds. Default true."));
         }
         if (names.contains("tabSize")) {
             properties.put("tabSize", intProp("Spaces per indent level, from 1 to 16. Default 4."));
@@ -328,6 +342,8 @@ public final class ToolCatalog {
         map.put("groovy_implementations", resultSchema(pageShape("implementations", siteSchema())));
         map.put("groovy_references", resultSchema(pageShape("locations", siteSchema())));
         map.put("groovy_symbols", resultSchema(shape(symbolProperties(), List.of("symbols", "truncated"))));
+        map.put("groovy_outline", resultSchema(shape(outlineProperties(),
+                List.of("uri", "outline", "truncated", "diagnosticCount")), Map.of("node", outlineNodeSchema())));
         map.put("groovy_complete", resultSchema(pageShape("completions", candidateSchema())));
         map.put("groovy_signatures", resultSchema(shape(signatureProperties(), List.of("activeSignature", "activeParameter", "signatures"))));
         map.put("groovy_tokens", resultSchema(pageShape("tokens", tokenSchema())));
@@ -340,10 +356,18 @@ public final class ToolCatalog {
     }
 
     private static Map<String, Object> resultSchema(final Shape success) {
+        return resultSchema(success, Map.of());
+    }
+
+    /** {@code definitions} are the schemas a recursive result refers to, under {@code $defs}. */
+    private static Map<String, Object> resultSchema(final Shape success, final Map<String, Object> definitions) {
         Map<String, Object> properties = new LinkedHashMap<>(success.properties);
         properties.put("error", stringProp("Why the call failed. Absent on success."));
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("$schema", JSON_SCHEMA);
+        if (!definitions.isEmpty()) {
+            schema.put("$defs", definitions);
+        }
         schema.put("type", "object");
         schema.put("additionalProperties", Boolean.FALSE);
         schema.put("properties", Collections.unmodifiableMap(properties));
@@ -366,6 +390,56 @@ public final class ToolCatalog {
         properties.put("symbols", arrayProp(symbolSchema()));
         properties.put("truncated", boolProp("True when a hit was dropped."));
         return properties;
+    }
+
+    private static Map<String, Object> outlineProperties() {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("uri", stringProp("Buffer URI."));
+        properties.put("package", stringProp("Package. Absent for the default package."));
+        properties.put("outline", arrayProp(nodeRef()));
+        properties.put("truncated", boolProp("True when a node was dropped to stay under the node or size limit."));
+        properties.put("diagnosticCount", intProp("Diagnostics of the buffer. With errors the tree may be incomplete."));
+        return properties;
+    }
+
+    private static Map<String, Object> outlineNodeSchema() {
+        Map<String, Object> kind = new LinkedHashMap<>();
+        kind.put("type", "string");
+        kind.put("enum", List.of("class", "interface", "trait", "enum", "record", "script", "property", "field",
+                "method", "constructor", "recordComponent", "variable"));
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("name", stringProp("Name as written. A script is named after its file."));
+        properties.put("kind", Collections.unmodifiableMap(kind));
+        properties.put("detail", stringProp("Type of a variable, signature of a method, or supertypes of a type."));
+        properties.put("modifiers", arrayProp(stringProp("private, protected, static, final or abstract.")));
+        properties.put("annotations", arrayProp(stringProp("Annotation name as written.")));
+        properties.put("symbol", stringProp("Name for the symbol argument of the other tools."
+                + " Absent for a script, a variable and a generated member."));
+        properties.put("generated", boolProp("True when the source does not write the declaration."));
+        properties.put("generatedBy", stringProp("Annotation that produced a generated member, when known."));
+        properties.put("range", rangeSchema("Whole declaration, annotations included. For a generated member the"
+                + " annotation that produced it, absent when that is not known."));
+        properties.put("selection", rangeSchema("The name, as a position for the other tools."
+                + " Absent when the source does not write it."));
+        properties.put("children", arrayProp(nodeRef()));
+        return objectSchema(properties, List.of("name", "kind"));
+    }
+
+    /** A node lists nodes, so the schema names itself. */
+    private static Map<String, Object> nodeRef() {
+        return Map.of("$ref", "#/$defs/node");
+    }
+
+    private static Map<String, Object> rangeSchema(final String description) {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("startLine", intProp("1-based start line."));
+        properties.put("startCharacter", intProp("1-based UTF-16 start column."));
+        properties.put("endLine", intProp("1-based end line."));
+        properties.put("endCharacter", intProp("1-based UTF-16 end column, exclusive."));
+        Map<String, Object> schema = new LinkedHashMap<>(objectSchema(properties,
+                List.of("startLine", "startCharacter", "endLine", "endCharacter")));
+        schema.put("description", description);
+        return Collections.unmodifiableMap(schema);
     }
 
     private static Map<String, Object> signatureProperties() {
