@@ -39,16 +39,21 @@ final class GroovyMcpSchemaTest {
         def tools = json(server.exchange('{"jsonrpc":"2.0","id":60,"method":"tools/list"}')).result.tools
         def byName = tools.collectEntries { [(it.name): it.inputSchema] }
 
+        // plain properties: no composition keyword anywhere, so any model API accepts the schemas
+        for (tool in tools) {
+            def schema = tool.inputSchema as Map
+            assert schema['type'] == 'object'
+            assert schema['additionalProperties'] == false
+            assert !composed(schema), tool.name
+        }
+
         def diagnostics = byName.groovy_diagnostics
         assert accepts(diagnostics, [text: 'class A {}'])
         assert accepts(diagnostics, [text: 'class A {}', uri: 'groovy-buffer:other'])
         assert accepts(diagnostics, [path: 'A.groovy'])
         assert accepts(diagnostics, [uri: 'groovy-buffer:other'])
-        assert !accepts(diagnostics, [text: 'class A {}', path: 'A.groovy'])
-        assert !accepts(diagnostics, [path: 'A.groovy', uri: 'file:///A.groovy'])
-        assert !accepts(diagnostics, [text: 'class A {}', path: 'A.groovy', uri: 'groovy-buffer:other'])
-        assert !accepts(diagnostics, [:])
         assert !accepts(diagnostics, [text: 'class A {}', extra: 1])
+        assert diagnostics['properties']['text']['description'].contains('Pass one of text, path and uri')
 
         def rename = byName.groovy_rename
         assert rename['required'] == ['newName']
@@ -57,14 +62,9 @@ final class GroovyMcpSchemaTest {
         assert accepts(rename, [text: 'class A {}', line: 1, character: 7, newName: 'B'])
         assert accepts(rename, [text: 'class A {}', uri: 'groovy-buffer:other', line: 1, character: 7, newName: 'B'])
         assert accepts(rename, [path: 'A.groovy', line: 1, character: 7, newName: 'B'])
-        assert !accepts(rename, [text: 'class A {}', line: 1, character: 7])
-        assert !accepts(rename, [line: 1, character: 7, newName: 'B'])
-        assert !accepts(rename, [text: 'class A {}', path: 'A.groovy', line: 1, character: 7, newName: 'B'])
-        assert !accepts(rename, [text: 'class A {}', line: 1, newName: 'B'])
-        assert !accepts(rename, [text: 'class A {}', character: 7, newName: 'B'])
         assert accepts(rename, [symbol: 'A', newName: 'B'])
+        assert !accepts(rename, [text: 'class A {}', line: 1, character: 7])
         assert !accepts(rename, [symbol: 'A'])
-        assert !accepts(rename, [text: 'class A {}', symbol: 'A', line: 1, character: 7, newName: 'B'])
 
         // symbol stands in for line and character, and then the source is optional
         def named = ['groovy_describe', 'groovy_definition', 'groovy_implementations', 'groovy_references',
@@ -72,30 +72,15 @@ final class GroovyMcpSchemaTest {
         for (name in named) {
             def schema = byName[name]
             assert schema['required'] == null
-            assert schema['oneOf'] == null
             assert schema['properties']['symbol']['type'] == 'string'
             assert schema['properties']['symbol']['maxLength'] == 1000
             assert schema['properties']['symbol']['description'].contains('classpath')
+            assert schema['properties']['line']['description'].contains('or give symbol instead')
+            assert schema['properties']['text']['description'].contains('Optional')
             assert accepts(schema, [symbol: 'demo.Order#of(String)'])
-            assert accepts(schema, [symbol: 'Order', text: 'class Order {}'])
             assert accepts(schema, [symbol: 'Order', text: 'class Order {}', uri: 'groovy-buffer:other'])
-            assert accepts(schema, [symbol: 'Order', path: 'Order.groovy'])
-            assert accepts(schema, [symbol: 'Order', uri: 'groovy-buffer:other'])
             assert accepts(schema, [text: 'class A {}', line: 1, character: 7])
-            assert accepts(schema, [text: 'class A {}', uri: 'groovy-buffer:other', line: 1, character: 7])
             assert accepts(schema, [path: 'A.groovy', line: 1, character: 7])
-            assert accepts(schema, [uri: 'groovy-buffer:other', line: 1, character: 7])
-            assert !accepts(schema, [:])
-            assert !accepts(schema, [text: 'class A {}'])
-            assert !accepts(schema, [line: 1, character: 7])
-            assert !accepts(schema, [text: 'class A {}', line: 1])
-            assert !accepts(schema, [text: 'class A {}', character: 7])
-            assert !accepts(schema, [symbol: 'Order', line: 1, character: 7])
-            assert !accepts(schema, [symbol: 'Order', text: 'class A {}', line: 1, character: 7])
-            assert !accepts(schema, [symbol: 'Order', line: 1])
-            assert !accepts(schema, [symbol: 'Order', character: 7])
-            assert !accepts(schema, [symbol: 'Order', text: 'class A {}', path: 'A.groovy'])
-            assert !accepts(schema, [symbol: 'Order', path: 'A.groovy', uri: 'file:///A.groovy'])
             assert !accepts(schema, [symbol: 'Order', extra: 1])
         }
         assert accepts(byName.groovy_references, [symbol: 'Order', maxResults: 5])
@@ -108,7 +93,6 @@ final class GroovyMcpSchemaTest {
         assert complete['required'] == ['line', 'character']
         assert accepts(complete, [text: 'class A {}', line: 1, character: 7])
         assert !accepts(complete, [symbol: 'A'])
-        assert !accepts(complete, [text: 'class A {}', symbol: 'A'])
         assert !accepts(complete, [text: 'class A {}'])
         assert tools.findAll { it.inputSchema['properties'].containsKey('symbol') }*.name as Set ==
                 (named + 'groovy_rename') as Set
@@ -118,10 +102,8 @@ final class GroovyMcpSchemaTest {
         assert accepts(symbols, [query: 'A', maxResults: 1])
         assert accepts(symbols, [text: 'class A {}', uri: 'groovy-buffer:many'])
         assert accepts(symbols, [path: 'A.groovy'])
-        assert accepts(symbols, [uri: 'groovy-buffer:many'])
-        assert !accepts(symbols, [text: 'class A {}', path: 'A.groovy'])
-        assert !accepts(symbols, [path: 'A.groovy', uri: 'file:///A.groovy'])
         assert !accepts(symbols, [nope: 1])
+        assert symbols['properties']['text']['description'].contains('Optional')
 
         def outline = byName.groovy_outline
         assert outline['required'] == null
@@ -140,13 +122,37 @@ final class GroovyMcpSchemaTest {
 
         def format = byName.groovy_format
         assert accepts(format, [text: 'class A {}', tabSize: 4, insertSpaces: true])
-        assert !accepts(format, [text: 'class A {}', path: 'A.groovy', tabSize: 2])
 
         def closeSchema = byName.groovy_close
-        assert closeSchema['oneOf'] == null
         assert closeSchema['required'] == ['uri']
         assert accepts(closeSchema, [uri: 'groovy-buffer:other'])
         assert !accepts(closeSchema, [:])
+
+        // the combinations the descriptions rule out are refused when the tool runs
+        def refused = [
+                ['groovy_diagnostics', [text: 'class A {}', path: 'A.groovy'], 'pass text or path, not both'],
+                ['groovy_diagnostics', [path: 'A.groovy', uri: 'file:///A.groovy'], 'pass path or uri, not both'],
+                ['groovy_diagnostics', [:], 'text, path, or uri is required'],
+                ['groovy_symbols', [text: 'class A {}', path: 'A.groovy'], 'pass text or path, not both'],
+                ['groovy_format', [text: 'class A {}', path: 'A.groovy', tabSize: 2], 'pass text or path, not both'],
+                ['groovy_describe', [text: 'class A {}'], 'symbol, or line and character, is required'],
+                ['groovy_describe', [line: 1, character: 7], 'text, path, or uri is required'],
+                ['groovy_describe', [symbol: 'A', line: 1, character: 7], 'pass symbol or line and character, not both'],
+                ['groovy_describe', [symbol: 'A', line: 1], 'pass symbol or line and character, not both'],
+                ['groovy_describe', [symbol: 'A', text: 'class A {}', path: 'A.groovy'], 'pass text or path, not both'],
+                ['groovy_complete', [text: 'class A {}'], 'line is required'],
+        ]
+        for (entry in refused) {
+            def (name, arguments, message) = entry
+            def result = call(name as String, arguments as Map)
+            assert result.isError == true
+            assert result.structuredContent.error == message, "$name $arguments: ${result.structuredContent.error}"
+        }
+        for (arguments in [[text: 'class A {}', line: 1], [text: 'class A {}', character: 7]]) {
+            assert call('groovy_definition', arguments).isError == true
+            assert call('groovy_rename', arguments + [newName: 'B']).isError == true
+        }
+        assert call('groovy_rename', [text: 'class A {}', line: 1, character: 7]).isError == true
 
         def schemaUri = 'https://json-schema.org/draft/2020-12/schema'
         assert tools.every { it.title && it.inputSchema['$schema'] == schemaUri && it.outputSchema['$schema'] == schemaUri }
@@ -229,6 +235,14 @@ final class GroovyMcpSchemaTest {
 
     private static boolean nameOk(String name) {
         name ==~ /[A-Za-z0-9._-]{1,128}/ && !name.startsWith('-') && !name.startsWith('.') && !name.endsWith('-') && !name.endsWith('.')
+    }
+
+    /** Whether a schema uses {@code oneOf}, {@code anyOf}, {@code allOf} or {@code not} at any depth. */
+    private static boolean composed(Object node) {
+        if (node instanceof Map) {
+            return node.keySet().any { it in ['oneOf', 'anyOf', 'allOf', 'not'] } || node.values().any { composed(it) }
+        }
+        node instanceof List ? node.any { composed(it) } : false
     }
 
     /**

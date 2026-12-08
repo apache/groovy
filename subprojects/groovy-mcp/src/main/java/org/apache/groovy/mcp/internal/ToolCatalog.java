@@ -141,21 +141,29 @@ public final class ToolCatalog {
 
     private static Map<String, Object> schema(final Set<String> names, final boolean positioned,
                                               final boolean requireSource) {
+        // Which arguments go together is said in the descriptions and checked when the tool runs.
+        // A oneOf or allOf at the top of an input schema is not accepted by every model API.
+        boolean named = names.contains("symbol");
+        String source = (requireSource && !named ? "Pass one of text, path and uri;" : "Optional. If given, one of text, path and uri;")
+                + " uri may come with text to name its buffer.";
         Map<String, Object> properties = new LinkedHashMap<>();
         if (names.contains("text")) {
-            properties.put("text", stringProp("Groovy source. Optional uri names the buffer. Do not pass path."));
+            properties.put("text", stringProp("Groovy source. " + source));
         }
         if (names.contains("path")) {
-            properties.put("path", stringProp("Source file under the server --root."));
+            properties.put("path", stringProp("Source file under the server --root. " + source));
         }
         if (names.contains("uri")) {
-            properties.put("uri", stringProp("groovy-buffer URI, or a file URI already opened under --root."));
+            String uri = "groovy-buffer URI, or a file URI already opened under --root.";
+            properties.put("uri", stringProp(names.equals(CLOSE) ? uri
+                    : uri + " " + source));
         }
+        String position = named ? " Give line and character together, with text, path or uri, or give symbol instead." : "";
         if (names.contains("line")) {
-            properties.put("line", intProp("1-based line.", 1));
+            properties.put("line", intProp("1-based line." + position, 1));
         }
         if (names.contains("character")) {
-            properties.put("character", intProp("1-based column, counted in UTF-16 code units.", 1));
+            properties.put("character", intProp("1-based column, counted in UTF-16 code units." + position, 1));
         }
         if (names.contains("symbol")) {
             properties.put("symbol", symbolProp());
@@ -192,7 +200,6 @@ public final class ToolCatalog {
         if (names.equals(CLOSE)) {
             required.add("uri");
         }
-        boolean named = names.contains("symbol");
         if (positioned && !named) {
             required.add("line");
             required.add("character");
@@ -203,39 +210,7 @@ public final class ToolCatalog {
         if (!required.isEmpty()) {
             schema.put("required", List.copyOf(required));
         }
-        // text may name its groovy-buffer with uri; path and uri each stand alone
-        if (named) {
-            // symbol stands in for the position, and then the source is optional
-            schema.put("allOf", List.of(
-                    Map.of("oneOf", List.of(sourceBranch(List.of("symbol"), List.of("line", "character")),
-                            positionBranch())),
-                    Map.of("oneOf", sourceChoices(true))));
-        } else if (requireSource) {
-            schema.put("oneOf", sourceChoices(false));
-        } else if (names.contains("text")) {
-            schema.put("oneOf", sourceChoices(true));
-        }
         return Collections.unmodifiableMap(schema);
-    }
-
-    private static List<Map<String, Object>> sourceChoices(final boolean allowNone) {
-        List<Map<String, Object>> choices = new ArrayList<>();
-        if (allowNone) {
-            Map<String, Object> none = new LinkedHashMap<>();
-            none.put("not", absentSchema(List.of("text", "path", "uri")));
-            choices.add(Collections.unmodifiableMap(none));
-        }
-        choices.add(sourceBranch(List.of("text"), List.of("path")));
-        choices.add(sourceBranch(List.of("path"), List.of("text", "uri")));
-        choices.add(sourceBranch(List.of("uri"), List.of("text", "path")));
-        return List.copyOf(choices);
-    }
-
-    private static Map<String, Object> positionBranch() {
-        Map<String, Object> branch = new LinkedHashMap<>(sourceBranch(List.of("line", "character"), List.of("symbol")));
-        branch.put("anyOf", List.of(Map.of("required", List.of("text")), Map.of("required", List.of("path")),
-                Map.of("required", List.of("uri"))));
-        return Collections.unmodifiableMap(branch);
     }
 
     private static Map<String, Object> sourceBranch(final List<String> required, final List<String> absent) {
