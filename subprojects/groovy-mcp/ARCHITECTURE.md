@@ -304,10 +304,10 @@ or `too large` when that sentence itself does not fit the cap.
 |---|---|
 | `groovy://language/keywords` | `GroovyLanguageEngine.keywords()` |
 | `groovy://language/default-imports` | `GroovyLanguageEngine.defaultImports()` |
-| `groovy://server/limits` | execution flag, grape and ASTTest flags, classpath size, root, caps |
+| `groovy://server/limits` | `runsSource` flag, grape and ASTTest flags, classpath size, root, caps |
 
 Keyword and import lists are not copied into this module. The limits
-resource reports `execution: false` and the live compiler flags, and it
+resource reports `runsSource: false` and the live compiler flags, and it
 reports how many classpath entries were set, not the paths.
 `resources/templates/list` is empty. A non-blank `cursor` on any list
 method is `-32602`. A resource body over `maxResultChars` is `-32602`.
@@ -409,9 +409,19 @@ classpath. A model cannot widen either through a tool. Symlinks are
 resolved and rejected when the real path leaves the root. Source text
 is not written to the log. `@Grab` and `@ASTTest` cannot run during a
 query compile, because the engine never turns those settings on.
-Compiling is not executing: global transforms that the stock compiler
-runs are still part of a query, which is why the two switches that
-have a compile-time execution path stay off.
+Compiling is not executing the source, but it does run code from the
+compile classpath, Groovy's own and that in the `--classpath` entries,
+in the server process. A query compiles unless the open buffers are
+unchanged since the last compile. Every compile instantiates each
+global AST transform, whatever its phase, so its static initializer
+and constructor run. The compile stops at semantic analysis, so global
+transforms, and the local ones whose annotations the source uses, are
+applied only for phases up to that one. Macro methods the source calls
+run too, when `groovy-macro` is present. The two switches that have a
+compile-time execution path of their own (`@Grab`, `@ASTTest`) stay
+off; the classpath is the user's to trust, which is why the model
+cannot change it. `runsSource: false` in the limits resource says only
+that the source is not run.
 
 This module does not change [`THREAT_MODEL.md`](../../THREAT_MODEL.md).
 Groovy remains a language that runs the program it is given when a

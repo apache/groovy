@@ -35,6 +35,10 @@ The model cannot change either one through a tool.
 The server keeps the buffers the client opened, compiles them with `GroovyLanguageEngine`, and reads that snapshot.
 The Groovy compile stops at semantic analysis and does not emit classes.
 `@Grab` and `@ASTTest` stay disabled, so a query compile does not download dependencies or run an `ASTTest` closure.
+Compiling still runs code from the compile classpath in the server process: global AST transformations, the local ones whose annotations the source uses, and macro methods the source calls.
+Some of that code is Groovy's own, and some comes from the `--classpath` entries.
+A global transformation is loaded and instantiated on every compile, even when the source does not refer to it.
+Pass only jars and directories you trust to `--classpath`.
 Rename, format, and organize-imports return edits. They do not write files.
 ****
 
@@ -51,6 +55,7 @@ groovymcp [--stdio] [--root <dir>] [--classpath <path>] [--version] [--help]
 A file has to be inside the root after symlinks are followed. A root given through a symlink also accepts the real paths the server reports.
 Without `--root`, `path` is rejected and in-memory `text` still works.
 `--classpath` is a compile classpath, separated by the platform path separator. It is not a list of sources.
+AST transformations and macro methods in it can run in the server process whenever the server compiles.
 `--help` prints usage and exits 0, including when other arguments are present.
 `--version` prints `groovy-mcp` and the implementation version.
 
@@ -278,7 +283,8 @@ At most 500 nodes are returned, parents before children in document order, and f
 
 * `groovy://language/keywords` — lexer keywords and primitive type names, from the compiler.
 * `groovy://language/default-imports` — default import prefixes, each with a trailing dot.
-* `groovy://server/limits` — the caps for this process, the classpath size (not the paths), and confirmation that execution, `@Grab`, and `@ASTTest` are off.
+* `groovy://server/limits` — the caps for this process, the classpath size (not the paths), and confirmation that the server does not run the source (`runsSource`) and that `@Grab` and `@ASTTest` are off.
+`runsSource: false` does not mean no code runs: AST transformations and macro methods on the classpath can.
 
 `resources/templates/list` is empty.
 List methods reject a cursor other than empty or null.
