@@ -395,18 +395,8 @@ public final class OutlineService {
             return producer != null && written(producer) ? Positions.toRange(producer, text, encoding) : null;
         }
 
-        /**
-         * Whether the source writes the annotation. One the compiler adds,
-         * as it does for a {@code record}, can carry a position that is
-         * not an annotation.
-         */
         private boolean written(final AnnotationNode annotation) {
-            if (annotation.getLineNumber() <= 0) {
-                return false;
-            }
-            int[] line = Positions.lineText(text, annotation.getLineNumber()).codePoints().toArray();
-            int at = annotation.getColumnNumber() - 1;
-            return at >= 0 && at < line.length && line[at] == '@';
+            return OutlineService.written(annotation, text);
         }
 
         /**
@@ -434,6 +424,20 @@ public final class OutlineService {
             }
             return simpleName(annotation.getClassNode());
         }
+    }
+
+    /**
+     * Whether {@code text} writes the annotation. One the compiler adds,
+     * as it does for a {@code record}, can carry a position that is not
+     * an annotation.
+     */
+    static boolean written(final AnnotationNode annotation, final String text) {
+        if (annotation.getLineNumber() <= 0) {
+            return false;
+        }
+        int[] line = Positions.lineText(text, annotation.getLineNumber()).codePoints().toArray();
+        int at = annotation.getColumnNumber() - 1;
+        return at >= 0 && at < line.length && line[at] == '@';
     }
 
     private static void sort(final List<Member> written, final List<Member> generated, final AnnotatedNode node,

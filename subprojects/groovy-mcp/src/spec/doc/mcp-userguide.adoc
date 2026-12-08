@@ -137,6 +137,7 @@ A symbol is at most 1000 characters. A name that does not parse is `malformed sy
 
 |`groovy_definition`
 |Definition sites at a position, or of the open-buffer declarations `symbol` names.
+The definition of a member that an AST transformation generates is the annotation that produced it, such as `@ToString`, or else the class that declares the member.
 
 |`groovy_implementations`
 |Implementation sites at a position, or of the open-buffer declarations `symbol` names.

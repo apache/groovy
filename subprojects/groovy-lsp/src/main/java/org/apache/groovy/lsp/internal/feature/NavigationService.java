@@ -30,6 +30,7 @@ import org.apache.groovy.lsp.internal.util.Uris;
 import org.apache.groovy.lsp.internal.workspace.TextDocument;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.AnnotatedNode;
+import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
@@ -43,6 +44,7 @@ import org.codehaus.groovy.ast.expr.DeclarationExpression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
+import org.codehaus.groovy.transform.StubberSupport;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.LocationLink;
 import org.eclipse.lsp4j.Position;
@@ -410,6 +412,10 @@ public final class NavigationService {
         if (dest == null) {
             return null;
         }
+        LocationLink generated = generatedLink(origin, dest, document, snapshot, compiled, encoding);
+        if (generated != null) {
+            return generated;
+        }
         if (dest.getLineNumber() <= 0 || moduleOf(dest) == null) {
             LocationLink java = javaLink(origin, dest, document, snapshot, encoding);
             if (java != null) {
@@ -433,6 +439,39 @@ public final class NavigationService {
         link.setTargetRange(targetRange);
         link.setTargetSelectionRange(selection);
         return link;
+    }
+
+    /**
+     * A member of a source class that the source does not write, such as
+     * the placeholder of a stubber, has no position of its own. Its link
+     * is the annotation that produced it, where the source writes one,
+     * otherwise the class that declares it.
+     */
+    private static LocationLink generatedLink(final ASTNode origin, final ASTNode dest, final TextDocument document,
+                                              final CompilationSnapshot snapshot, final CompiledDocument compiled,
+                                              final PositionEncoding encoding) {
+        if (dest.getLineNumber() > 0 || dest instanceof ClassNode || !(dest instanceof AnnotatedNode member)) {
+            return null;
+        }
+        ClassNode owner = member.getDeclaringClass();
+        if (owner == null || owner.getLineNumber() <= 0 || owner.getModule() == null) {
+            return null;
+        }
+        AnnotationNode producer = StubberSupport.stubSource(member);
+        if (producer != null) {
+            URI uri = uriOf(owner, document.getUri(), snapshot, compiled.getModule());
+            String text = textOf(uri, snapshot, compiled.getText());
+            Range range = OutlineService.written(producer, text) ? Positions.toRange(producer, text, encoding) : null;
+            if (range != null) {
+                LocationLink link = new LocationLink();
+                link.setOriginSelectionRange(Positions.toIdentifierRange(origin, document.getText(), encoding));
+                link.setTargetUri(uri.toString());
+                link.setTargetRange(range);
+                link.setTargetSelectionRange(range);
+                return link;
+            }
+        }
+        return toLink(origin, owner, document, snapshot, compiled, encoding);
     }
 
     private static List<LocationLink> javaIdentifierLinks(final TextDocument document,

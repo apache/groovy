@@ -164,7 +164,11 @@ call. Wrong edits are worse for an agent than a refused rename.
   generates in a later phase. So the `toString()` of `@ToString` or a
   constructor of `@TupleConstructor` is in the snapshot, although the
   compile stops before the transform runs. A placeholder has no source
-  position, and navigation, rename and symbols do not report one. A
+  position, and rename and symbols do not report one. The definition of
+  a generated member (`NavigationService.generatedLink`) is the
+  annotation that produced it, read with `StubberSupport.stubSource`,
+  where the source writes that annotation, and otherwise the class that
+  declares the member. It is never the call site. A
   stubber copies types into its placeholders, so the compiler reports
   an unresolved type once more for each copy;
   `DiagnosticConverter.withoutRepeats` leaves those repeats out. The
