@@ -1384,13 +1384,18 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                         // static compilation calls the *Assign method of a compound assignment on the element, and writes nothing back
                         && !(isStaticDispatchScope() && enclosingBinaryExpression.getNodeMetaData(COMPOUND_ASSIGN_TARGET) != null)) {
                     // left hand side of a subscript assignment: map['key'] = ...
-                    Expression enclosingExpressionRHS = enclosingBinaryExpression.getRightExpression();
-                    if (!(enclosingExpressionRHS instanceof ClosureExpression)) {
-                        enclosingExpressionRHS.visit(this);
+                    if (enclosingBinaryExpression.getNodeMetaData("increment") != null) {
+                        // "a[i]++" or "--a[i]" writes the value of next() or previous(), so its putAt is checked with that
+                        enclosingBinaryExpression.putNodeMetaData("increment", new ClassNode[]{lType, rType});
+                    } else {
+                        Expression enclosingExpressionRHS = enclosingBinaryExpression.getRightExpression();
+                        if (!(enclosingExpressionRHS instanceof ClosureExpression)) {
+                            enclosingExpressionRHS.visit(this);
+                        }
+                        ClassNode[] arguments = {rType, isNullConstant(enclosingExpressionRHS) // GROOVY-11621
+                                    ? UNKNOWN_PARAMETER_TYPE : getType(enclosingExpressionRHS)};
+                        checkSubscriptWrite(lType, arguments, enclosingExpressionRHS, enclosingBinaryExpression);
                     }
-                    ClassNode[] arguments = {rType, isNullConstant(enclosingExpressionRHS) // GROOVY-11621
-                                ? UNKNOWN_PARAMETER_TYPE : getType(enclosingExpressionRHS)};
-                    checkSubscriptWrite(lType, arguments, enclosingExpressionRHS, enclosingBinaryExpression);
                 }
             }
 
@@ -4150,7 +4155,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private void visitPrefixOrPostixExpression(final Expression origin, final Expression operand, final int operator) {
         Optional<Token> token = TokenUtil.asAssignment(operator);
         // push "operand += 1" or "operand -= 1" onto stack for LHS checks
-        token.ifPresent(value -> typeCheckingContext.pushEnclosingBinaryExpression(binX(operand, value, constX(1))));
+        token.ifPresent(value -> {
+            BinaryExpression increment = binX(operand, value, constX(1));
+            increment.putNodeMetaData("increment", Boolean.TRUE);
+            typeCheckingContext.pushEnclosingBinaryExpression(increment);
+        });
         try {
             blockFinalFieldFlow(operand);
             operand.visit(this);
@@ -4188,10 +4197,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     if (node != null) {
                         storeTargetMethod(origin, node);
                         storeType(origin, isPostfix ? operandType : getMathWideningClassNode(operandType));
+                        checkSubscriptIncrement(origin, operandType);
                         return;
                     }
                 }
                 storeType(origin, operandType);
+                checkSubscriptIncrement(origin, operandType);
                 return;
             }
             if (name != null && operandType.isDerivedFrom(Number_TYPE)) {
@@ -4200,6 +4211,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 if (node != null) {
                     storeTargetMethod(origin, node);
                     storeType(origin, getMathWideningClassNode(operandType));
+                    checkSubscriptIncrement(origin, operandType);
                     return;
                 }
             }
@@ -4210,11 +4222,24 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
             MethodNode node = findOperatorMethodOrFail(receiver, operandType, name);
             if (node != null) {
+                ClassNode next = inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS);
                 storeTargetMethod(origin, node);
-                storeType(origin, isPostfix ? operandType : inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS));
+                storeType(origin, isPostfix ? operandType : next);
+                checkSubscriptIncrement(origin, next);
             }
         } finally {
             if (token.isPresent()) typeCheckingContext.popEnclosingBinaryExpression();
+        }
+    }
+
+    /**
+     * Checks the putAt with which a subscript operand of "++" or "--" is written. The value
+     * is that of next() or previous(), which for a number is of the number's own type.
+     */
+    private void checkSubscriptIncrement(final Expression origin, final ClassNode value) {
+        BinaryExpression increment = typeCheckingContext.getEnclosingBinaryExpression();
+        if (increment != null && increment.getNodeMetaData("increment") instanceof ClassNode[] subscript) {
+            checkSubscriptWrite(subscript[0], new ClassNode[]{subscript[1], value}, origin, origin);
         }
     }
 

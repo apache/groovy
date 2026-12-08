@@ -314,6 +314,68 @@ final class Groovy12820 {
 
     @ParameterizedTest
     @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testIncrementOfSubscriptWithoutMatchingPutAt(String mode) {
+        def err = shouldFail BOX.replace('MODE', mode).replace('MEMBER', '''
+            Integer getAt(Object o) { 5 }
+            def m(In other) { other[0]++ }
+        ''') + "new Box('A')"
+        assert err.message.contains('Cannot find matching method Box$In#putAt(int, java.lang.Integer)')
+
+        [
+            'top[0]++'  : 'Cannot find matching method Top#putAt(int, java.lang.Integer)',
+            '--top[0]'  : 'Cannot find matching method Top#putAt(int, java.lang.Integer)',
+            'top[1L]++' : 'Cannot find matching method Top#putAt(long, java.lang.String)',
+            '--top[1L]' : 'Cannot find matching method Top#putAt(long, java.lang.Integer)',
+        ].each { increment, message ->
+            err = shouldFail """
+                class K {
+                    String next() { 'next' }
+                    Integer previous() { 0 }
+                }
+                class Top {
+                    Integer getAt(int i) { 5 }
+                    K getAt(long i) { new K() }
+                    void putAt(long i, K k) { }
+                }
+                $mode
+                def m(Top top) { $increment }
+            """
+            assert err.message.contains(message)
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testIncrementOfSubscriptWritesValueOfNextOrPrevious(String mode) {
+        assertScript """
+            class K {
+                int n
+                K next() { new K(n: n + 1) }
+                K previous() { new K(n: n - 1) }
+            }
+            class Top {
+                K k = new K()
+                Integer i = 5
+                K getAt(String s) { k }
+                void putAt(String s, K v) { k = v }
+                Integer getAt(int x) { i }
+                void putAt(int x, Integer v) { i = v }
+            }
+            $mode
+            def m() {
+                def top = new Top()
+                top['k']++; ++top['k']; top['k']--
+                top[0]++; --top[0]; ++top[0]
+                List<String> list = ['a']
+                list[0]++
+                [top.k.n, top.i, list[0]]
+            }
+            assert m() == [1, 6, 'b']
+        """
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
     void testMapValueConversionWithPutAtOfOuterClass(String mode) {
         assertScript '''
             MODE
