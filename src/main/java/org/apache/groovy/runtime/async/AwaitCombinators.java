@@ -67,28 +67,24 @@ final class AwaitCombinators {
 
     // ---- non-blocking ---------------------------------------------------
 
+    @SuppressWarnings("unchecked")
     static Awaitable<List<Object>> allAsync(Object... sources) {
         CompletableFuture<?>[] futures = toFutures(expand(sources));
-        CompletableFuture<List<Object>> result = new CompletableFuture<>();
         if (futures.length == 0) {
-            result.complete(new ArrayList<>());
-            return GroovyPromise.of(result);
+            return GroovyPromise.of(CompletableFuture.completedFuture(new ArrayList<>()));
         }
 
-        // CompletableFuture.allOf waits for every source even after one fails,
-        // so complete the result ourselves: the first failure completes it at
-        // once, otherwise the last success completes it with all the results.
-        var remaining = new AtomicInteger(futures.length);
-        for (CompletableFuture<?> future : futures) {
-            future.whenComplete((value, error) -> {
-                if (error != null) {
-                    result.completeExceptionally(asCompletionException(error));
-                } else if (remaining.decrementAndGet() == 0) {
-                    result.complete(getJoinedResults(futures));
-                }
-            });
+        // CompletableFuture.allOf waits for every source even after one fails, so race it
+        // against one future per source that settles only if that source fails. Only
+        // CompletableFuture's own stages are used, so completion through deeply nested
+        // combinators does not grow the stack.
+        CompletableFuture<?>[] racers = new CompletableFuture<?>[futures.length + 1];
+        for (int i = 0; i < futures.length; i++) {
+            racers[i] = futures[i].thenCompose(value -> new CompletableFuture<>());
         }
-        return GroovyPromise.of(result);
+        racers[futures.length] = CompletableFuture.allOf(futures)
+                .thenApply(ignored -> getJoinedResults(futures));
+        return GroovyPromise.of(CompletableFuture.anyOf(racers).thenApply(r -> (List<Object>) r));
     }
 
     @SuppressWarnings("unchecked")
