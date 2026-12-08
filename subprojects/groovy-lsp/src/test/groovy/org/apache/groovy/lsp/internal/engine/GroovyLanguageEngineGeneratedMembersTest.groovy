@@ -212,12 +212,20 @@ final class GroovyLanguageEngineGeneratedMembersTest {
     }
 
     @Test
-    void aPlaceholderHasNoLocation() {
+    void aPlaceholderLeadsToItsAnnotation() {
         openBoth()
-        // a call that binds to a placeholder has nowhere to go, and is not renamed
-        for (needle in ['person.', 'holder.', 'holder.get', 'new Named().']) {
+        // the definition of a placeholder is the annotation that produced it; a generated
+        // member that is not a placeholder goes to its class. Neither is renamed
+        def expected = [
+                'person.'     : [4, 11, 4, 20],   // @Sortable
+                'holder.'     : [11, 4, 11, 13],  // @Delegate
+                'holder.get'  : [12, 4, 12, 20],  // @IndexedProperty
+                'new Named().': [35, 6, 35, 11],  // Named: @NamedVariant's transform has already replaced its placeholder
+        ]
+        expected.each { needle, range ->
             def (line, column) = after(USE_SOURCE, needle)
-            assert engine.definition(USE, line, column) == []
+            def found = engine.definition(USE, line, column)
+            assert found.collect { [it.uri(), it.startLine(), it.startCharacter(), it.endLine(), it.endCharacter()] } == [[MODEL] + range]
             assert engine.implementations(USE, line, column) == []
             assert engine.rename(USE, line, column, 'renamed').changes() == []
         }
