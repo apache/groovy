@@ -168,9 +168,14 @@ reject a call that has neither `text`, nor `path`, nor `uri`.
 
 `text` and `path` together are rejected, and so are `path` and `uri`.
 `text` together with a `uri` is the way to name an in-memory buffer.
-The input schema's `oneOf` accepts that pair, and accepts `path` or
-`uri` alone. `groovy_symbols` may also match none of those keys.
+`groovy_symbols` may also take none of those keys.
 `groovy_rename` requires `newName` in the schema, not only at runtime.
+The input schemas are plain properties with `required`: no `oneOf`,
+`anyOf`, `allOf` or `not`. Model APIs do not all accept those at the
+top of a tool's input schema, and Anthropic's strict tool use accepts
+neither `oneOf` nor `not`. The property descriptions say which arguments go
+together, and `EngineBridge` rejects the other combinations when the
+tool runs, with an error that names the rule.
 `text` opens a `groovy-buffer` URI (the default is
 `groovy-buffer:snippet`) and is not attached to a `file:` URI, because
 a file URI would make the compiler treat the buffer as a path.
@@ -195,11 +200,9 @@ A call passes `symbol` or a position. Both together are rejected, and
 so is a call with neither. With `symbol` the source arguments are
 optional. One that is given is opened or updated first, exactly as
 for a position, and the lookup still spans every open buffer and then
-the classpath. The input schema says this with `allOf` over two
-`oneOf`s: the first chooses between `symbol` without `line` and
-`character`, and `line` and `character` without `symbol` but with a
-source; the second is the source choice, which may match no source
-key. `groovy_rename` keeps `newName` in `required`.
+the classpath. The descriptions of `symbol`, `line` and `character`
+say this, and the call is checked when the tool runs, as for the
+source arguments above. `groovy_rename` keeps `newName` in `required`.
 
 `groovy_describe` and `groovy_signatures` answer from the declaration
 itself (`describeSymbol`, `signaturesOf`), for a buffer declaration

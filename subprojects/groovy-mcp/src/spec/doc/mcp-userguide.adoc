@@ -82,7 +82,8 @@ Pass source in one of three ways:
 * `uri` — a buffer that is already open.
 
 Do not pass `text` and `path` together, or `path` and `uri` together.
-`text` may include a `uri` that names the buffer. The published schema accepts that pair and rejects the other combinations.
+`text` may include a `uri` that names the buffer.
+The published input schemas list the arguments and say these rules in their descriptions, and a call that breaks one is refused with an error that names the rule.
 A `text` buffer uses the `groovy-buffer` scheme only.
 `groovy_rename` requires `newName` in addition to the position.
 
