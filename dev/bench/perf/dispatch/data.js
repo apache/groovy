@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796713207484,
+  "lastUpdate": 1796801328826,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8148,6 +8148,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.hidden",
             "value": 875,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "0099c46128e0fbebbeaf18f995d012bae4ea37e4",
+          "message": "GROOVY-12633: groovy-mcp input schemas are plain properties\n\nThe tool input schemas used a top-level oneOf or allOf, with not and\nanyOf inside, to say which source and position arguments go together.\nModel APIs do not all accept composition at the top of a tool's input\nschema, and Anthropic's strict tool use accepts neither oneOf nor not.\nThe schemas are now properties and required only; the property\ndescriptions state the rules, and EngineBridge already rejects a call\nthat breaks one, with an error that names the rule. The schema test\nchecks that no input schema composes, and sends each excluded\ncombination to the server.",
+          "timestamp": "2026-12-08T05:24:42Z",
+          "url": "https://github.com/apache/groovy/commit/0099c46128e0fbebbeaf18f995d012bae4ea37e4"
+        },
+        "date": 1796801327844,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4131,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 441,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 873,
             "unit": "classes"
           },
           {
