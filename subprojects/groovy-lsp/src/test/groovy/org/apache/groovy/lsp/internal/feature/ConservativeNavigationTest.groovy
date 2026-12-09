@@ -349,7 +349,7 @@ final class ConservativeNavigationTest {
     }
 
     @Test
-    void renameRefusesCallCoveringClassNameAndSkipsFileRename() {
+    void renameFindsAClassNameUnderACallAndSkipsFileRename() {
         def src = 'class Hello {}\n'
         def uri = open('Hello.groovy', src)
         def doc = compiled(uri)
@@ -368,7 +368,8 @@ final class ConservativeNavigationTest {
         place(touch, 1, 1, doc.text.length())
         type.addMethod(touch)
         assert AstQuery.nodeAt(doc.module, doc.toTextDocument(), at(doc.text, 'Hello'), ENC) instanceof MethodCallExpression
-        assert rename.willRenameFiles([new FileRename(uri, renamed)], snapshot(), ENC).changes.isEmpty()
+        // the class name is read from the declaration, not from the innermost node
+        assert newTexts(rename.willRenameFiles([new FileRename(uri, renamed)], snapshot(), ENC)) == ['World']
 
         def txt = open('Hello.txt', 'class Hello {}\n')
         def txtDoc = compiled(txt)
