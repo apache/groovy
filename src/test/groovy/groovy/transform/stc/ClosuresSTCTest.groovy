@@ -1234,7 +1234,8 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
 
     // GROOVY-12821: what the first pass rejects for the common type of the assignments, a "def" parameter
     // whose common type with what it is assigned is Object, the abstract method of the common type through
-    // super, and an element of a list assigned lists of unrelated element types
+    // super, an element of a list assigned lists of unrelated element types, and a call that an assert after
+    // it does not make valid when the method is checked again
     @Test
     void testClosureSharedVariable21() {
         [
@@ -1282,6 +1283,11 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             '''
                 def t() { def list = ['a']; def c = { -> list[0].toUpperCase() }; list = [1]; c() }
                 t()
+            ''': 'Cannot find matching method java.lang.Object#toUpperCase()',
+            '''
+                class Base { }; class Sub1 extends Base { }; class Sub2 extends Base { }
+                def t(Object o) { Base s = new Sub1(); def c = { -> s }; s = new Sub2(); o.toUpperCase(); assert o instanceof String; c() }
+                t('a')
             ''': 'Cannot find matching method java.lang.Object#toUpperCase()',
         ].each { code, error ->
             shouldFailWithMessages code, error

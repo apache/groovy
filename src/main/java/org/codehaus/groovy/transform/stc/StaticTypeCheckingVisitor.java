@@ -120,9 +120,11 @@ import org.codehaus.groovy.ast.tools.GenericsUtils;
 import org.codehaus.groovy.ast.tools.WideningCategories;
 import org.codehaus.groovy.classgen.ReturnAdder;
 import org.codehaus.groovy.classgen.asm.InvocationWriter;
+import org.codehaus.groovy.control.CompilationFailedException;
 import org.codehaus.groovy.control.CompilationUnit;
 import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.ErrorCollector;
+import org.codehaus.groovy.control.MultipleCompilationErrorsException;
 import org.codehaus.groovy.control.ResolveVisitor;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.control.messages.Message;
@@ -5187,6 +5189,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         Map<Variable, List<ClassNode>> outerAssignments = sharedVariableAssignments;
         List<List<ClassNode>> outerTypesAdded = sharedVariableTypesAdded;
         ErrorCollector errorCollector = typeCheckingContext.getErrorCollector();
+        if (errorCollector == null) errorCollector = getSourceUnit().getErrorCollector();
         Set<Long> reportedErrors = new TreeSet<>(typeCheckingContext.reportedErrors);
         Set<SecondPassExpression> secondPassExpressions = new LinkedHashSet<>(typeCheckingContext.secondPassExpressions);
         sharedVariableTypes = Collections.emptyMap();
@@ -5194,11 +5197,21 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             for (int checks = 1; ; checks += 1) {
                 sharedVariableAssignments = new IdentityHashMap<>();
                 sharedVariableTypesAdded = new ArrayList<>();
-                ErrorCollector collector = new ErrorCollector(errorCollector.getConfiguration());
+                ErrorCollector collector = new ErrorCollector(errorCollector.getConfiguration()) {
+                    @Override
+                    public void addError(final Message message) { // the tolerance applies once the errors are reported
+                        addErrorAndContinue(message);
+                    }
+                };
                 typeCheckingContext.pushErrorCollector(collector);
+                typeCheckingContext.pushTemporaryTypeInfo(); // what a check finds, such as the type an assert gives a variable, is not known to the next
                 try {
                     check.run();
+                } catch (CompilationFailedException fatal) {
+                    reportCheckResults(collector, errorCollector);
+                    throw new MultipleCompilationErrorsException(errorCollector);
                 } finally {
+                    typeCheckingContext.popTemporaryTypeInfo();
                     typeCheckingContext.popErrorCollector();
                 }
                 Map<Variable, ClassNode> types = new IdentityHashMap<>();
@@ -5207,7 +5220,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     if (type != null) types.put(variable, type);
                 });
                 if (types.equals(sharedVariableTypes) || checks == 3) {
-                    errorCollector.addCollectorContents(collector);
+                    reportCheckResults(collector, errorCollector);
                     return;
                 }
                 // check again, from the types the variables had before this check
@@ -5344,6 +5357,17 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         addStaticTypeError(String.format("The closure shared variable \"%s\" has been assigned with various types and %s the lowest upper bound of those types: %s",
                 ((VariableExpression) variable).getName(), problem, prettyPrintTypeName(type)) + ". In general, this style of variable reuse is a bad practice because the compiler cannot determine safely what is the type of the variable at the moment of the call in a multi-threaded context.", origin);
         return true;
+    }
+
+    /**
+     * Reports the errors and warnings of a check, an error as one error each, so that the compiler
+     * stops once it has the number of errors its tolerance allows.
+     */
+    private static void reportCheckResults(final ErrorCollector collector, final ErrorCollector target) {
+        if (collector.getWarnings() != null) collector.getWarnings().forEach(target::addWarning);
+        if (collector.getErrors() != null) {
+            for (Message error : collector.getErrors()) target.addError(error);
+        }
     }
 
     /**
