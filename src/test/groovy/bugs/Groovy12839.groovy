@@ -26,6 +26,7 @@ import org.junit.jupiter.api.parallel.Resources
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 
+import java.lang.reflect.Array
 import java.util.concurrent.ConcurrentHashMap
 
 import static org.junit.jupiter.api.Assertions.assertEquals
@@ -140,7 +141,7 @@ final class Groovy12839 {
         @Override Object get(int index) { if (index != 0) throw new IndexOutOfBoundsException(); element }
         @Override int size() { 1 }
         @Override Object[] toArray() {
-            Object[] array = (Object[]) java.lang.reflect.Array.newInstance(element.getClass(), 1)
+            Object[] array = (Object[]) Array.newInstance(element.getClass(), 1)
             array[0] = element
             array
         }
