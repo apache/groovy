@@ -28,6 +28,7 @@ import org.apache.groovy.mcp.internal.ProtocolException;
 import org.apache.groovy.mcp.internal.ResourceCatalog;
 import org.apache.groovy.mcp.internal.ToolCatalog;
 import org.apache.groovy.mcp.internal.ToolFailure;
+import org.apache.groovy.mcp.internal.ToolResults;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -470,25 +471,13 @@ public final class GroovyMcpServer implements AutoCloseable {
     }
 
     private Map<String, Object> toolResult(final Map<String, Object> structured, final boolean error) {
-        Map<String, Object> body = structured;
-        boolean failed = error;
-        String json = JsonOutput.toJson(body);
-        if (json.length() > config.maxResultChars()) {
-            body = cappedError("result exceeds the size limit");
-            json = JsonOutput.toJson(body);
-            failed = true;
-            if (json.length() > config.maxResultChars()) {
-                body = cappedError("too large");
-                json = JsonOutput.toJson(body);
+        Map<String, Object> result = ToolResults.of(structured, error);
+        if (JsonOutput.toJson(result).length() > config.maxResultChars()) {
+            result = ToolResults.of(cappedError("result exceeds the size limit"), true);
+            if (JsonOutput.toJson(result).length() > config.maxResultChars()) {
+                result = ToolResults.of(cappedError("too large"), true);
             }
         }
-        Map<String, Object> content = new LinkedHashMap<>();
-        content.put("type", "text");
-        content.put("text", json);
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("content", List.of(content));
-        result.put("isError", failed);
-        result.put("structuredContent", body);
         return result;
     }
 

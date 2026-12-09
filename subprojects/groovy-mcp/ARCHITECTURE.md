@@ -180,7 +180,11 @@ tool runs, with an error that names the rule.
 `text` opens a `groovy-buffer` URI (the default is
 `groovy-buffer:snippet`) and is not attached to a `file:` URI, because
 a file URI would make the compiler treat the buffer as a path.
-`path` is resolved under `--root` and opened with `engine.open`.
+`path` is resolved under `--root`, and `PathPolicy.readFile` reads it
+once from its real path, stopping one byte past the source cap, so a
+file that grows after its size is checked is still refused. The text
+is opened with `engine.openBuffer` under the file's real-path URI, and
+the engine does not read the file again.
 `uri` must already be open. A `file:` URI, like a `path`, is accepted
 only when its `toRealPath()` is inside the root's real path and the
 path as written is under the root, either as given or as its real path.
@@ -265,7 +269,8 @@ The result also carries `diagnosticCount`, the size of the buffer's
 diagnostics list, so a caller can tell a short tree from a broken
 buffer. `truncated` is true when a node was dropped. The engine stops
 at 500 nodes. `EngineBridge` then serializes the result, and while the
-JSON is longer than `maxResultChars` it keeps the share of nodes that
+tool result that carries it (`ToolResults.length`) is longer than
+`maxResultChars` it keeps the share of nodes that
 would fit and serializes again. Nodes are dropped from the end of the
 document, and a parent is kept before its children. A limit too small
 for the empty tree is the usual size error. The output schema is
@@ -286,9 +291,11 @@ actually dropped. `line` is `1..1000000` and `character` is
 most 1000 UTF-16 units, published as `maxLength`. A longer one is
 `malformed symbol`. An ambiguity error lists at most 20 candidates.
 
-A tool JSON text longer than `maxResultChars` is replaced with an
-`isError` payload, except for an outline, which is shortened as
-described above. The replacement is `result exceeds the size limit`,
+A tool result whose JSON is longer than `maxResultChars` is replaced
+with an `isError` payload. The length counts the whole result
+(`ToolResults.of`), where the payload is sent twice: as the JSON text of
+the content item and as `structuredContent`. An outline is shortened
+instead, as described above. The replacement is `result exceeds the size limit`,
 or `too large` when that sentence itself does not fit the cap.
 
 ## Resources and prompts
