@@ -113,10 +113,7 @@ final class GroovyMcpSchemaTest {
         assert accepts(outline, [text: 'class A {}', uri: 'groovy-buffer:other', maxDepth: 1, includeGenerated: false])
         assert accepts(outline, [path: 'A.groovy', maxDepth: 2])
         assert accepts(outline, [uri: 'groovy-buffer:other', includeGenerated: true])
-        assert !accepts(outline, [:])
-        assert !accepts(outline, [maxDepth: 1])
-        assert !accepts(outline, [text: 'class A {}', path: 'A.groovy'])
-        assert !accepts(outline, [path: 'A.groovy', uri: 'file:///A.groovy'])
+        assert outline['properties']['text']['description'].contains('Pass one of text, path and uri')
         assert !accepts(outline, [text: 'class A {}', symbol: 'A'])
         assert !accepts(outline, [text: 'class A {}', query: 'A'])
 
@@ -141,6 +138,10 @@ final class GroovyMcpSchemaTest {
                 ['groovy_describe', [symbol: 'A', line: 1], 'pass symbol or line and character, not both'],
                 ['groovy_describe', [symbol: 'A', text: 'class A {}', path: 'A.groovy'], 'pass text or path, not both'],
                 ['groovy_complete', [text: 'class A {}'], 'line is required'],
+                ['groovy_outline', [:], 'text, path, or uri is required'],
+                ['groovy_outline', [maxDepth: 1], 'text, path, or uri is required'],
+                ['groovy_outline', [text: 'class A {}', path: 'A.groovy'], 'pass text or path, not both'],
+                ['groovy_outline', [path: 'A.groovy', uri: 'file:///A.groovy'], 'pass path or uri, not both'],
         ]
         for (entry in refused) {
             def (name, arguments, message) = entry
