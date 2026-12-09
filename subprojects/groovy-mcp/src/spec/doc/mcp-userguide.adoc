@@ -291,10 +291,10 @@ The server does not treat the code inside a prompt as instructions to itself.
 [[mcp-limits]]
 == Limits
 
-Defaults are 2 MiB for one message, 512 Ki characters of source, and 512 Ki characters of tool JSON.
+Defaults are 2 MiB for one message, 512 Ki characters of source, and 512 Ki characters of tool result.
 A source `text` longer than the source cap is rejected.
-A file larger than the source cap is rejected.
-A tool payload over the result cap is replaced with an error.
+A file larger than the source cap is rejected. The file is read once, and a file that grows past the cap while it is read is rejected too.
+A tool result over the result cap is replaced with an error. The cap counts the whole result, which carries the payload twice: as the text of `content` and as `structuredContent`.
 A resource body over the result cap is a protocol error.
 
 [[mcp-in-process]]

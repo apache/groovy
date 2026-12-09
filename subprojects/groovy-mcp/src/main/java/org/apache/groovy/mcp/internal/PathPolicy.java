@@ -19,8 +19,14 @@
 package org.apache.groovy.mcp.internal;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
 /**
@@ -43,22 +49,49 @@ public final class PathPolicy {
     }
 
     /**
-     * Resolves a regular file under the root and checks its size.
+     * A regular file under the root and the UTF-8 text it holds.
+     *
+     * @param path the real path
+     * @param text the file's text
+     */
+    public record SourceFile(Path path, String text) {
+    }
+
+    /**
+     * Reads a regular file under the root, once, from its real path. The
+     * read stops one byte past {@code maxBytes}, so a file that grows after
+     * its size is checked is still refused.
      *
      * @param raw path from the client
      * @param maxBytes maximum file size
-     * @return the real path
+     * @return the real path and the text read from it
      */
-    public Path resolveFile(final String raw, final int maxBytes) {
+    public SourceFile readFile(final String raw, final int maxBytes) {
         Path absolute = absolute(raw);
         if (!Files.isRegularFile(absolute)) {
             throw new ToolFailure("path is not a file");
         }
-        long size = sizeOf(absolute);
-        if (size > maxBytes) {
+        Path real = realInside(absolute);
+        if (sizeOf(real) > maxBytes) {
             throw new ToolFailure("file exceeds the source limit");
         }
-        return realInside(absolute);
+        byte[] bytes;
+        try (InputStream in = Files.newInputStream(real, LinkOption.NOFOLLOW_LINKS)) {
+            bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8L, maxBytes + 1L));
+        } catch (IOException ex) {
+            throw new ToolFailure("path is not readable");
+        }
+        if (bytes.length > maxBytes) {
+            throw new ToolFailure("file exceeds the source limit");
+        }
+        try {
+            return new SourceFile(real, StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString());
+        } catch (CharacterCodingException ex) {
+            throw new ToolFailure("file is not UTF-8");
+        }
     }
 
     /**

@@ -21,6 +21,7 @@ package org.apache.groovy.mcp.internal
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
+import java.nio.file.Files
 import java.nio.file.Path
 
 final class McpInternalsTest {
@@ -51,14 +52,14 @@ final class McpInternalsTest {
 
         def outside = false
         try {
-            policy.resolveFile('   ', 16)
+            policy.readFile('   ', 16)
         } catch (ToolFailure ex) {
             outside = ex.message.contains('empty')
         }
         assert outside
         def missing = false
         try {
-            policy.resolveFile(null, 16)
+            policy.readFile(null, 16)
         } catch (ToolFailure ex) {
             missing = ex.message.contains('empty')
         }
@@ -67,6 +68,30 @@ final class McpInternalsTest {
         assert !EngineBridge.identifier('')
         assert EngineBridge.identifier('name')
         assert EngineBridge.identifier('nämn')
+    }
+
+    @Test
+    void aFileIsReadOnceWithinTheLimitAsUtf8(@TempDir Path root) {
+        def policy = new PathPolicy(root)
+        Files.writeString(root.resolve('Fits.groovy'), 'class Ä {}')
+        def fits = policy.readFile('Fits.groovy', 'class Ä {}'.getBytes('UTF-8').length)
+        assert fits.text() == 'class Ä {}'
+        assert fits.path() == root.resolve('Fits.groovy').toRealPath()
+        assert refusal { policy.readFile('Fits.groovy', 'class Ä {}'.getBytes('UTF-8').length - 1) } ==
+                'file exceeds the source limit'
+        Files.write(root.resolve('Latin1.groovy'), [0x63, 0xC4, 0x0A] as byte[])
+        assert refusal { policy.readFile('Latin1.groovy', 16) } == 'file is not UTF-8'
+        Files.createDirectories(root.resolve('dir'))
+        assert refusal { policy.readFile('dir', 16) } == 'path is not a file'
+    }
+
+    private static String refusal(Closure action) {
+        try {
+            action()
+        } catch (ToolFailure ex) {
+            return ex.message
+        }
+        null
     }
 
     @Test

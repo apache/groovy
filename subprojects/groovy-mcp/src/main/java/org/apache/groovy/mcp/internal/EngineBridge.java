@@ -202,7 +202,7 @@ public final class EngineBridge {
             map.put("truncated", outline.truncated() || left[1] != 0);
             map.put("diagnosticCount", diagnostics);
             int kept = budget - left[0];
-            int length = kept == 0 ? 0 : JsonOutput.toJson(map).length();
+            int length = kept == 0 ? 0 : ToolResults.length(map);
             if (length <= config.maxResultChars()) {
                 return map;
             }
@@ -406,8 +406,9 @@ public final class EngineBridge {
             return engine.openBuffer(id, "groovy", source);
         }
         if (path) {
-            Path file = paths.resolveFile(args.requiredString("path"), config.maxSourceChars());
-            return engine.open(file);
+            PathPolicy.SourceFile file = paths.readFile(args.requiredString("path"), config.maxSourceChars());
+            String language = Uris.isJavaFileName(file.path().getFileName().toString()) ? "java" : "groovy";
+            return engine.openBuffer(file.path().toUri(), language, file.text());
         }
         if (uri) {
             URI id = existingUri(args.requiredString("uri"));

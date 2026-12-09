@@ -354,8 +354,18 @@ final class GroovyMcpServerTest {
         } finally {
             rooted.close()
         }
+        // the limit counts the payload twice: in content and in structuredContent
+        def payload = JsonOutput.toJson([closed: false]).length()
+        def twice = new GroovyMcpServer(new McpServerConfig(null, List.of(),
+                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, payload + 10))
+        try {
+            ready(twice)
+            assert call(twice, 'groovy_close', [uri: 'groovy-buffer:none']).isError == true
+        } finally {
+            twice.close()
+        }
         def wide = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 80))
+                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 200))
         try {
             ready(wide)
             def limited = call(wide, 'groovy_tokens', [text: SAMPLE])
@@ -1083,12 +1093,14 @@ final class GroovyMcpServerTest {
 
         // a result limit below the node cap drops more nodes instead of failing
         def small = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 4000))
+                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 8000))
         try {
             ready(small)
             def fitted = call(small, 'groovy_outline', [text: large])
             assert fitted.isError == false
-            assert fitted.content[0].text.length() <= 4000
+            // the limit counts the payload in both content and structuredContent
+            assert JsonOutput.toJson([content: fitted.content, isError: fitted.isError,
+                    structuredContent: fitted.structuredContent]).length() <= 8000
             assert fitted.structuredContent.truncated == true
             int kept = count(fitted.structuredContent.outline)
             assert kept >= 10 && kept < 500
@@ -1102,7 +1114,7 @@ final class GroovyMcpServerTest {
             small.close()
         }
         def tiny = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 60))
+                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 200))
         try {
             // not even the empty tree fits
             ready(tiny)
