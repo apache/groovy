@@ -191,7 +191,13 @@ call. Wrong edits are worse for an agent than a refused rename.
   `ConstantExpression` leaves to the enclosing call, and the compiler
   query visits parameters so a caret on `bar` in `def foo(String bar)`
   hits the parameter. Rename and references match declaration identity
-  (owner + name + descriptor), not the unqualified identifier. Call and
+  (owner + name + descriptor), not the unqualified identifier. A class
+  is matched where the source writes its name: `TypeReferences` reads
+  the declaration, the constructor names and every type reference the
+  compiler kept a position for, and each class a qualified name such as
+  `Order.Line` writes. An import alias is not the class's name and is
+  left alone. A class is not renamed when no open buffer declares it,
+  or when a Java buffer or one that did not parse writes its name. Call and
   type hierarchy incoming/outgoing/super/sub walk the snapshot.
   Types that resolved from Java sources jump via `JavaSymbolIndex`
   (javac `Trees`, captured before `generate()`).

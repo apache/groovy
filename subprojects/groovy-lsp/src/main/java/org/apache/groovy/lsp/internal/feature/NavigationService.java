@@ -192,10 +192,21 @@ public final class NavigationService {
         if (compiled == null || compiled.getModule() == null) {
             return List.of();
         }
+        TypeReferences.Segment written = typeSegmentAt(compiled, document, position, encoding);
+        if (written != null) {
+            return typeReferences(written.type(), snapshot, encoding, includeDeclaration);
+        }
         ASTNode node = AstQuery.nodeAt(compiled.getModule(), document, position, encoding);
         SymbolIdentity identity = SymbolIdentity.of(node, snapshot);
         if (identity == null || identity.name() == null) {
             return List.of();
+        }
+        if (identity.kind() == SymbolIdentity.Kind.TYPE) {
+            ClassNode type = identity.declaration() instanceof ClassExpression expression
+                    ? expression.getType() : identity.declaration() instanceof ClassNode classNode ? classNode : null;
+            if (type != null) {
+                return typeReferences(type.redirect(), snapshot, encoding, includeDeclaration);
+            }
         }
         List<Location> locations = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
@@ -207,6 +218,58 @@ public final class NavigationService {
             addReferencesFrom(walk, other);
         }
         return locations;
+    }
+
+    /**
+     * Every place the open buffers write the name of {@code type}, the
+     * declarations first.
+     *
+     * @param type the class
+     * @param snapshot latest compile
+     * @param encoding negotiated encoding
+     * @param includeDeclaration whether to include the class and constructor names
+     * @return locations
+     */
+    List<Location> typeReferences(final ClassNode type, final CompilationSnapshot snapshot,
+                                  final PositionEncoding encoding, final boolean includeDeclaration) {
+        String name = TypeReferences.simpleName(type);
+        List<Location> declarations = new ArrayList<>();
+        List<Location> uses = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (CompiledDocument document : snapshot.documents()) {
+            if (document.getModule() == null || !Identifiers.containsWord(document.getText(), name)) {
+                continue;
+            }
+            for (TypeReferences.Segment segment : TypeReferences.of(document.getModule(), document.getText())) {
+                if (!segment.names(type) || (segment.declaration() && !includeDeclaration)) {
+                    continue;
+                }
+                Range range = Positions.toRange(segment.line(), segment.column(), segment.line(),
+                        segment.lastColumn(), document.getText(), encoding);
+                if (seen.add(document.getUri() + "|" + segment.line() + "|" + segment.column())) {
+                    (segment.declaration() ? declarations : uses).add(new Location(document.getUri().toString(), range));
+                }
+            }
+        }
+        declarations.addAll(uses);
+        return declarations;
+    }
+
+    /**
+     * The class name written at {@code position}, if any: a type reference,
+     * a class declaration or one of its constructors.
+     *
+     * @param compiled the compiled buffer
+     * @param document the open buffer
+     * @param position LSP position
+     * @param encoding negotiated encoding
+     * @return the segment under the caret, or {@code null}
+     */
+    static TypeReferences.Segment typeSegmentAt(final CompiledDocument compiled, final TextDocument document,
+                                                final Position position, final PositionEncoding encoding) {
+        int[] groovy = position == null ? new int[0] : document.toGroovy(position, encoding);
+        return groovy.length < 2 ? null
+                : TypeReferences.at(compiled.getModule(), compiled.getText(), groovy[0], groovy[1]);
     }
 
     private static void addReferencesFrom(final ReferenceWalk walk, final CompiledDocument other) {
