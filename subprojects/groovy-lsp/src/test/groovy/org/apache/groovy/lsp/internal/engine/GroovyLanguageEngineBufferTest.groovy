@@ -46,6 +46,26 @@ final class GroovyLanguageEngineBufferTest {
     }
 
     @Test
+    void sourceTooDeeplyNestedToParseReportsAnError() {
+        engine = new GroovyLanguageEngine()
+        def other = engine.openBuffer(URI.create('groovy-buffer:other'), 'groovy', 'class Other { }')
+        def shallow = engine.openBuffer(BUFFER, 'groovy', nested(200) + 'def y = = 2\n')
+        assert engine.diagnostics(shallow)*.message().any { it.contains('Unexpected input') }
+
+        // the parser runs out of stack and records nothing; the buffer must not read as clean
+        def deep = engine.openBuffer(BUFFER, 'groovy', nested(10000))
+        def hits = engine.diagnostics(deep)
+        assert hits*.message() == ['source is nested too deeply to compile']
+        assert hits[0].severity() == 'Error'
+        assert hits[0].startLine() == 0
+        assert engine.diagnostics(other).isEmpty()
+    }
+
+    private static String nested(int depth) {
+        'def x = ' + ('(' * depth) + '1' + (')' * depth) + '\n'
+    }
+
+    @Test
     void openBufferCompilesUnsavedTextWithoutAFile() {
         engine = new GroovyLanguageEngine()
         def uri = engine.openBuffer(BUFFER, 'groovy', '''\

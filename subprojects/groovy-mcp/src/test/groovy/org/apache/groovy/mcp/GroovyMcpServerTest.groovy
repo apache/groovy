@@ -503,6 +503,18 @@ final class GroovyMcpServerTest {
     }
 
     @Test
+    void deeplyNestedSourceIsNotReportedAsClean() {
+        server = new GroovyMcpServer()
+        ready(server)
+        def deep = 'def x = ' + ('(' * 2000) + '1' + (')' * 2000) + '\ndef y = = 2\n'
+        def result = tool('groovy_diagnostics', [text: deep])
+        assert result.isError == false
+        assert result.structuredContent.total == 1
+        assert result.structuredContent.diagnostics[0].message == 'source is nested too deeply to compile'
+        assert result.structuredContent.diagnostics[0].severity == 'Error'
+    }
+
+    @Test
     void internalFailureIsLoggedWithoutBreakingTheStream() {
         def log = new StringBuilder()
         def throwing = new Appendable() {

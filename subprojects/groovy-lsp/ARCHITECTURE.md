@@ -178,7 +178,10 @@ call. Wrong edits are worse for an agent than a refused rename.
   `Files.createTempDirectory` with owner-only POSIX permissions when the
   filesystem supports them, deleted on the next compile. It is not
   written under the user home directory. Errors are
-  collected; a partial AST is still queried. `@Grab` is disabled via
+  collected; a partial AST is still queried. A compile that fails
+  without a message, such as the parser running out of stack on
+  deeply nested source, adds an error to the source that failed, so
+  the buffer does not read as clean. `@Grab` is disabled via
   `disabledGlobalASTTransformations`. `@ASTTest` is a local transform, so
   it is disabled with `groovy.asttest.enable=false` (and Grape with
   `groovy.grape.enable=false`) unless the client sets
