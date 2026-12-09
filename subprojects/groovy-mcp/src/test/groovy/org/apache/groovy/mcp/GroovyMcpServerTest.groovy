@@ -468,6 +468,41 @@ final class GroovyMcpServerTest {
     }
 
     @Test
+    void aRootReachedThroughASymlinkTakesBackTheUrisTheServerReports(@TempDir Path folder) {
+        def real = Files.createDirectories(folder.resolve('real'))
+        def root = folder.resolve('link')
+        try {
+            Files.createSymbolicLink(root, real)
+        } catch (UnsupportedOperationException | IOException ex) {
+            Assumptions.assumeTrue(false, 'symlinks are not available')
+        }
+        Files.writeString(real.resolve('A.groovy'), 'class A { }')
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+
+        def opened = tool('groovy_outline', [path: 'A.groovy'])
+        assert opened.isError == false
+        def reported = opened.structuredContent.uri as String
+        assert reported == real.toRealPath().resolve('A.groovy').toUri().toString()
+        for (uri in [reported, root.resolve('A.groovy').toUri().toString()]) {
+            def again = tool('groovy_outline', [uri: uri])
+            assert again.isError == false, uri
+            assert again.structuredContent.uri == reported
+        }
+        for (path in [real.toRealPath().resolve('A.groovy').toString(), root.resolve('A.groovy').toString()]) {
+            assert tool('groovy_diagnostics', [path: path]).isError == false, path
+        }
+
+        def outside = Files.createDirectories(folder.resolve('outside'))
+        Files.writeString(outside.resolve('Secret.groovy'), 'class Secret { }')
+        Files.createSymbolicLink(real.resolve('Secret.groovy'), outside.resolve('Secret.groovy'))
+        def escaped = tool('groovy_diagnostics', [path: 'Secret.groovy'])
+        assert escaped.isError == true
+        assert escaped.structuredContent.error == 'path is outside the workspace root'
+        assert tool('groovy_diagnostics', [path: outside.resolve('Secret.groovy').toString()]).isError == true
+    }
+
+    @Test
     void internalFailureIsLoggedWithoutBreakingTheStream() {
         def log = new StringBuilder()
         def throwing = new Appendable() {

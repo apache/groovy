@@ -181,10 +181,13 @@ tool runs, with an error that names the rule.
 `groovy-buffer:snippet`) and is not attached to a `file:` URI, because
 a file URI would make the compiler treat the buffer as a path.
 `path` is resolved under `--root` and opened with `engine.open`.
-`uri` must already be open. A `file:` URI is accepted only when both
-the lexical path and `toRealPath()` stay inside the root. The buffer
-identity is the real path, which is what `open(Path)` stores, so a
-URI that spells a symlink still finds the open file.
+`uri` must already be open. A `file:` URI, like a `path`, is accepted
+only when its `toRealPath()` is inside the root's real path and the
+path as written is under the root, either as given or as its real path.
+The buffer identity is the real path, which is what `open(Path)`
+stores, so a URI that spells a symlink still finds the open file. A
+root reached through a symlink, such as `/tmp` on macOS, takes back
+the real-path URIs the server reports.
 `Path.startsWith` is component-wise, so a sibling directory with the
 root's name as a prefix does not match.
 
