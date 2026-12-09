@@ -35,6 +35,8 @@ import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.Phases;
 import org.codehaus.groovy.control.ResolveVisitor;
 import org.codehaus.groovy.control.SourceUnit;
+import org.codehaus.groovy.control.messages.SyntaxErrorMessage;
+import org.codehaus.groovy.syntax.SyntaxException;
 import org.codehaus.groovy.transform.ASTTestTransformation;
 import org.codehaus.groovy.transform.ASTTransformationCollectorCodeVisitor;
 import org.codehaus.groovy.transform.ASTTransformationVisitor;
@@ -123,8 +125,9 @@ public final class GroovyCompiler implements AutoCloseable {
 
         try {
             unit.compile(settings.getThroughPhase());
-        } catch (CompilationFailedException ignored) {
+        } catch (CompilationFailedException | StackOverflowError failure) {
             // keep the partial AST and collected messages
+            reportSilentFailure(unit, failure);
         }
         StaticTypeCheckingPass.apply(unit);
 
@@ -148,6 +151,37 @@ public final class GroovyCompiler implements AutoCloseable {
         }
         JavaSymbolIndex javaSymbols = javaCompiler == null ? JavaSymbolIndex.EMPTY : javaCompiler.index();
         return new CompilationSnapshot(compiled, javaSymbols, classpathTypes(unit.getClassLoader(), configuration));
+    }
+
+    /**
+     * A compile can fail without a message: the parser records no
+     * diagnostic when it runs out of stack, so deeply nested source would
+     * otherwise read as clean. The source that failed, or every source
+     * when the failure names none and none has an error, gets an error.
+     */
+    private static void reportSilentFailure(final CompilationUnit unit, final Throwable failure) {
+        Throwable cause = failure;
+        while (cause instanceof CompilationFailedException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        String message = cause instanceof StackOverflowError
+                ? "source is nested too deeply to compile"
+                : "compilation failed: " + cause.getClass().getSimpleName();
+        if (failure instanceof CompilationFailedException failed && failed.getUnit() instanceof SourceUnit source) {
+            if (!source.getErrorCollector().hasErrors()) {
+                addError(source, message);
+            }
+            return;
+        }
+        List<SourceUnit> sources = new ArrayList<>();
+        unit.iterator().forEachRemaining(sources::add);
+        if (sources.stream().noneMatch(source -> source.getErrorCollector().hasErrors())) {
+            sources.forEach(source -> addError(source, message));
+        }
+    }
+
+    private static void addError(final SourceUnit source, final String message) {
+        source.getErrorCollector().addErrorAndContinue(new SyntaxErrorMessage(new SyntaxException(message, 1, 1), source));
     }
 
     /**
