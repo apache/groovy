@@ -80,26 +80,26 @@ public class VetoableASTStubber extends AbstractASTTransformation {
 
         // void addVetoableChangeListener(VetoableChangeListener)
         if (classNode.getDeclaredMethod("addVetoableChangeListener", params(listener)) == null) {
-            addStubMethod(classNode, "addVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "addVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(VCL_TYPE, "listener")), ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
 
         // void addVetoableChangeListener(String, VetoableChangeListener)
         if (classNode.getDeclaredMethod("addVetoableChangeListener", params(name, listener)) == null) {
-            addStubMethod(classNode, "addVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "addVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(ClassHelper.STRING_TYPE, "name"), param(VCL_TYPE, "listener")),
                     ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
 
         // void removeVetoableChangeListener(VetoableChangeListener)
         if (classNode.getDeclaredMethod("removeVetoableChangeListener", params(listener)) == null) {
-            addStubMethod(classNode, "removeVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "removeVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(VCL_TYPE, "listener")), ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
 
         // void removeVetoableChangeListener(String, VetoableChangeListener)
         if (classNode.getDeclaredMethod("removeVetoableChangeListener", params(name, listener)) == null) {
-            addStubMethod(classNode, "removeVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "removeVetoableChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(ClassHelper.STRING_TYPE, "name"), param(VCL_TYPE, "listener")),
                     ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
@@ -110,19 +110,19 @@ public class VetoableASTStubber extends AbstractASTTransformation {
                 param(ClassHelper.OBJECT_TYPE, "oldValue"),
                 param(ClassHelper.OBJECT_TYPE, "newValue"));
         if (classNode.getDeclaredMethod("fireVetoableChange", fireParams) == null) {
-            addStubMethod(classNode, "fireVetoableChange", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "fireVetoableChange", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     fireParams, new ClassNode[]{PVE_TYPE}, EmptyStatement.INSTANCE);
         }
 
         // VetoableChangeListener[] getVetoableChangeListeners()
         if (classNode.getDeclaredMethod("getVetoableChangeListeners", Parameter.EMPTY_ARRAY) == null) {
-            addStubMethod(classNode, "getVetoableChangeListeners", ACC_PUBLIC, VCL_TYPE.makeArray(),
+            addStubMethod(annotation, classNode, "getVetoableChangeListeners", ACC_PUBLIC, VCL_TYPE.makeArray(),
                     Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, returnS(constX(null)));
         }
 
         // VetoableChangeListener[] getVetoableChangeListeners(String)
         if (classNode.getDeclaredMethod("getVetoableChangeListeners", params(name)) == null) {
-            addStubMethod(classNode, "getVetoableChangeListeners", ACC_PUBLIC, VCL_TYPE.makeArray(),
+            addStubMethod(annotation, classNode, "getVetoableChangeListeners", ACC_PUBLIC, VCL_TYPE.makeArray(),
                     params(param(ClassHelper.STRING_TYPE, "name")),
                     ClassNode.EMPTY_ARRAY, returnS(constX(null)));
         }

@@ -73,7 +73,8 @@ A session that uses `initialize` has to send `notifications/initialized` before 
 [[mcp-tools]]
 == Tools
 
-Positions are 0-based UTF-16 code units.
+Lines and columns are 1-based, the same numbers compiler messages use.
+Columns count UTF-16 code units, and a returned end column is exclusive.
 Pass source in one of three ways:
 
 * `text` — Groovy source kept in a `groovy-buffer` URI. The default URI is `groovy-buffer:snippet`. This is not a file on disk.
@@ -81,9 +82,49 @@ Pass source in one of three ways:
 * `uri` — a buffer that is already open.
 
 Do not pass `text` and `path` together, or `path` and `uri` together.
-`text` may include a `uri` that names the buffer. The published schema accepts that pair and rejects the other combinations.
+`text` may include a `uri` that names the buffer.
+The published input schemas list the arguments and say these rules in their descriptions, and a call that breaks one is refused with an error that names the rule.
 A `text` buffer uses the `groovy-buffer` scheme only.
 `groovy_rename` requires `newName` in addition to the position.
+
+[[mcp-symbol]]
+=== Naming a declaration
+
+Six tools also take `symbol` in place of `line` and `character`: `groovy_describe`, `groovy_definition`, `groovy_implementations`, `groovy_references`, `groovy_signatures`, and `groovy_rename`.
+A symbol is the name of a declaration:
+
+----
+[package.]Type[.Nested | $Nested][#member][(ParamType, ...)]
+----
+
+For example `demo.Order`, `Order`, `demo.Order#total`, `demo.Order#of(String,Item[])`, and `java.util.List#collectEntries`.
+
+* A type can be written with its package or without it. A nested class needs its outer class: `Order.Line` or `Order$Line`.
+* A member is a method, a field, or a property, declared in the type or inherited.
+* A constructor is the simple name of its class, as in `Order#Order`.
+* A script is a class named after the script. A method of the default `text` buffer is `snippet#helper`.
+* Without a parameter list, a method name matches every overload. `()` matches only the overload without parameters.
+* A parameter type is the erased type, simple or fully qualified. `T...` is the same as `T[]`. Spaces in the list are ignored.
+
+Pass `symbol` or a position, not both.
+With `symbol` the source arguments are optional. A source that is given is opened or updated first.
+The lookup then covers every open buffer, and after that the classpath.
+A simple type name that no open buffer declares is looked up under the default imports.
+
+`groovy_describe` and `groovy_signatures` also accept a symbol on the classpath: the JDK, the methods Groovy adds to it, and the `--classpath` entries.
+`List#collectEntries` lists the GDK overloads that apply to a `List`.
+`groovy_signatures` on a type lists its constructors.
+A classpath class is read from its class file. It is not initialized, so its static initializer does not run.
+The other four tools need a position in an open buffer and reject a classpath symbol.
+The class of a script has no name in its source, so those four tools take its members and not the class.
+
+When a symbol matches several declarations, `groovy_describe`, `groovy_definition`, `groovy_implementations`, and `groovy_signatures` answer for all of them.
+`groovy_references` and `groovy_rename` need exactly one. Otherwise the error lists up to 20 candidates, and each candidate is a symbol that can be sent back.
+A candidate whose parameter types share a simple name with another's, such as `java.util.Date` and `java.sql.Date`, keeps their packages.
+`groovy_references` and `groovy_rename` do not accept a constructor; the other tools do.
+
+`groovy_complete` takes a position only. Completion at the name of a declaration has no meaning.
+A symbol is at most 1000 characters. A name that does not parse is `malformed symbol`, and a name that matches nothing is `symbol not found`. Neither error repeats the name.
 
 [cols="1,2"]
 |===
@@ -93,25 +134,29 @@ A `text` buffer uses the `groovy-buffer` scheme only.
 |Compiler diagnostics for one buffer.
 
 |`groovy_describe`
-|Hover markdown at `line` and `character`.
+|Hover markdown at `line` and `character`, or for `symbol`, including a classpath symbol.
 
 |`groovy_definition`
-|Definition sites at a position.
+|Definition sites at a position, or of the open-buffer declarations `symbol` names.
+The definition of a member that an AST transformation generates is the annotation that produced it, such as `@ToString`, or else the class that declares the member.
 
 |`groovy_implementations`
-|Implementation sites at a position.
+|Implementation sites at a position, or of the open-buffer declarations `symbol` names.
 
 |`groovy_references`
-|References at a position. `maxResults` is 1 to 200 and defaults to 50.
+|References at a position, or to the one open-buffer declaration `symbol` names. `maxResults` is 1 to 200 and defaults to 50.
 
 |`groovy_symbols`
 |Symbols in open buffers. `query` is a substring or a CamelHumps pattern. An empty query lists symbols. The source arguments are optional.
 
+|`groovy_outline`
+|The declarations of one buffer as a tree. See <<mcp-outline>>.
+
 |`groovy_complete`
-|Completion candidates at a position.
+|Completion candidates at a position. Does not take `symbol`.
 
 |`groovy_signatures`
-|Signature help at a position.
+|Signature help at a position, or the signatures of the methods and constructors `symbol` names, including a classpath symbol.
 
 |`groovy_tokens`
 |Semantic tokens as absolute spans.
@@ -123,7 +168,7 @@ A `text` buffer uses the `groovy-buffer` scheme only.
 |Import edits.
 
 |`groovy_rename`
-|Edits when the compiler can prove the binding. An empty edit list means the binding is not proven. `newName` has to be an identifier.
+|Edits when the compiler can prove the binding. An empty edit list means the binding is not proven. `newName` has to be an identifier. `symbol` has to name one open-buffer declaration.
 
 |`groovy_close`
 |Drops an open buffer. Does not delete a file.
@@ -134,6 +179,96 @@ A bad argument, and an unknown tool name, are `isError: true`. The JSON-RPC call
 The tool name from the request is not repeated.
 `tools/list` publishes a JSON Schema 2020-12 `inputSchema` and `outputSchema` for each tool.
 A failed call's `structuredContent` is an `error` string. A successful call matches the tool's `outputSchema`.
+
+[[mcp-outline]]
+=== Outline of a buffer
+
+`groovy_outline` lists what one buffer declares, so a model can find a method without reading the whole file.
+It takes the source arguments, and two optional ones:
+
+* `maxDepth` — how many levels to list. `1` is top-level types only, `2` adds their members. The default is every level.
+* `includeGenerated` — whether to list members the source does not write. The default is `true`.
+
+For this source, in the buffer `groovy-buffer:Shop.groovy`:
+
+[source,groovy]
+----
+package demo
+
+import groovy.transform.CompileStatic
+import groovy.transform.ToString
+
+@ToString(includeNames = true)
+@CompileStatic
+class Order {
+    String name
+    private int count
+
+    Order(String name) { this.name = name }
+
+    BigDecimal total() { 1.0 }
+    static Order of(String name) { new Order(name) }
+
+    static class Line { int qty }
+}
+----
+
+the result is, with most members left out here:
+
+[source,json]
+----
+{"uri": "groovy-buffer:Shop.groovy", "package": "demo",
+ "outline": [
+  {"name": "Order", "kind": "class", "annotations": ["ToString", "CompileStatic"], "symbol": "demo.Order",
+   "range": {"startLine": 6, "startCharacter": 1, "endLine": 18, "endCharacter": 2},
+   "selection": {"startLine": 8, "startCharacter": 7, "endLine": 8, "endCharacter": 12},
+   "children": [
+    {"name": "count", "kind": "field", "detail": "int", "modifiers": ["private"], "symbol": "demo.Order#count",
+     "range": {"startLine": 10, "startCharacter": 5, "endLine": 10, "endCharacter": 22},
+     "selection": {"startLine": 10, "startCharacter": 17, "endLine": 10, "endCharacter": 22}},
+    {"name": "total", "kind": "method", "detail": "BigDecimal total()", "symbol": "demo.Order#total()",
+     "range": {"startLine": 14, "startCharacter": 5, "endLine": 14, "endCharacter": 31},
+     "selection": {"startLine": 14, "startCharacter": 16, "endLine": 14, "endCharacter": 21}},
+    {"name": "toString", "kind": "method", "detail": "String toString()", "generated": true, "generatedBy": "ToString",
+     "range": {"startLine": 6, "startCharacter": 1, "endLine": 6, "endCharacter": 31}}]}],
+ "truncated": false, "diagnosticCount": 0}
+----
+
+A node has a `name` and a `kind`: `class`, `interface`, `trait`, `enum`, `record`, `script`, `property`, `field`, `method`, `constructor`, `recordComponent`, or `variable`.
+An enum constant is a `field`. An annotation type is an `interface` whose `detail` is `@interface`.
+The other keys are present only when they have something to say:
+
+* `detail` — the type of a property, field, or variable, the signature of a method or constructor, or the `extends` and `implements` of a type.
+* `modifiers` — those of `private`, `protected`, `static`, `final`, and `abstract` that the kind does not already imply.
+* `annotations` — the annotation names as the source writes them.
+* `range` — the whole declaration, annotations included.
+* `selection` — the name. Its start is a position the other tools take.
+* `symbol` — the name of the declaration, for the `symbol` argument described in <<mcp-symbol>>.
+* `children` — members and nested types, in source order.
+
+A script is one `script` node named after its file, or after its buffer.
+Its children are its methods and the variables it declares at the top level, with `def` or a type.
+A script and a variable have no `symbol`, and a script has no `selection`.
+A method whose name is not an identifier, such as a quoted test name, has no `symbol` either.
+
+A property is listed once, as a `property`. Its getter and setter are not listed unless the source writes them.
+A member that the compiler or an AST transformation adds has `generated: true`, and comes after the written members.
+When the transformation announces the member ahead of time, as `@ToString`, `@EqualsAndHashCode`, `@TupleConstructor`, `@MapConstructor`, `@Sortable`, `@Delegate`, and others do, `generatedBy` names the annotation and `range` is that annotation.
+An alias such as `@Canonical` is named as written.
+For the constructors of a `record`, which has no annotation to point at, `generatedBy` is `TupleConstructor` and there is no `range`.
+Other generated members have no `generatedBy` and no `range`, and no generated member has a `selection` or a `symbol`.
+A default constructor, and the members every enum has, are not listed.
+A trait's property is listed as its generated accessors, because that is what the compiler keeps of it.
+`includeGenerated: false` leaves all generated members out.
+
+The compile stops at semantic analysis, and most transformations add their members after that.
+The members listed for such a transformation are the ones it announces ahead of time, so that Java sources compiled with it can see them.
+A member it does not announce is missing: `@Sortable` shows its `compareTo` and not its `comparatorBy` methods.
+A constructor with optional parameters is listed once for each number of arguments, as `@TupleConstructor` does for the properties a caller can leave off.
+`diagnosticCount` is the number of diagnostics for the buffer. When it is not zero, the tree may be incomplete, and a buffer that does not parse has an empty tree.
+
+At most 500 nodes are returned, parents before children in document order, and fewer when the result would pass the result cap.
+`truncated` is then `true`. Ask again with a smaller `maxDepth`.
 
 [[mcp-resources]]
 == Resources and prompts

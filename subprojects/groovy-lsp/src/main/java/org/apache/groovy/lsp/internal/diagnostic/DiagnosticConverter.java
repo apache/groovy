@@ -31,7 +31,10 @@ import org.eclipse.lsp4j.DiagnosticTag;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -56,7 +59,7 @@ public final class DiagnosticConverter {
         String text = document.getText();
         return Stream.concat(
                 Stream.concat(
-                        document.getErrors().stream()
+                        withoutRepeats(document.getErrors()).stream()
                                 .filter(message -> belongsTo(message, document))
                                 .map(message -> toDiagnostic(message, text, encoding, DiagnosticSeverity.Error)),
                         document.getWarnings().stream()
@@ -65,6 +68,43 @@ public final class DiagnosticConverter {
                 document.getJavaMessages().stream()
                         .map(javaMessage -> toJavaDiagnostic(javaMessage, text, encoding)))
                 .toList();
+    }
+
+    /**
+     * Leaves out what the compiler says again about a placeholder. A
+     * stubber copies the types of the declarations it reads into the
+     * members it adds, so a type that does not resolve is reported for the
+     * declaration and again for each copy. A copy has either the position
+     * of the declaration or none. An error at the same place with the same
+     * text is kept once, and an error without a position is dropped when
+     * the compile has the same text at a position.
+     *
+     * @param errors the errors of the whole compile
+     * @return the errors to report
+     */
+    static List<Message> withoutRepeats(final List<Message> errors) {
+        Set<String> positioned = new HashSet<>();
+        for (Message message : errors) {
+            if (message instanceof SyntaxErrorMessage syntax && syntax.getCause().getStartLine() > 0) {
+                positioned.add(syntax.getCause().getOriginalMessage());
+            }
+        }
+        Set<List<Object>> seen = new HashSet<>();
+        List<Message> kept = new ArrayList<>();
+        for (Message message : errors) {
+            if (message instanceof SyntaxErrorMessage syntax) {
+                SyntaxException cause = syntax.getCause();
+                String text = String.valueOf(cause.getOriginalMessage());
+                boolean repeat = cause.getStartLine() <= 0 ? positioned.contains(text)
+                        : !seen.add(List.of(String.valueOf(cause.getSourceLocator()), cause.getStartLine(),
+                        cause.getStartColumn(), cause.getEndLine(), cause.getEndColumn(), text));
+                if (repeat) {
+                    continue;
+                }
+            }
+            kept.add(message);
+        }
+        return kept;
     }
 
     static boolean belongsTo(final Message message, final CompiledDocument document) {

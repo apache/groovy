@@ -18,6 +18,8 @@
  */
 package org.apache.groovy.mcp.internal;
 
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -34,9 +36,12 @@ public final class ToolCatalog {
 
     private static final Set<String> SOURCE = Set.of("text", "path", "uri");
     private static final Set<String> POSITION = Set.of("text", "path", "uri", "line", "character");
-    private static final Set<String> REFERENCES = Set.of("text", "path", "uri", "line", "character", "maxResults");
+    private static final Set<String> NAMED = Set.of("text", "path", "uri", "line", "character", "symbol");
+    private static final Set<String> REFERENCES = Set.of("text", "path", "uri", "line", "character", "symbol",
+            "maxResults");
     private static final Set<String> SYMBOLS = Set.of("text", "path", "uri", "query", "maxResults");
-    private static final Set<String> RENAME = Set.of("text", "path", "uri", "line", "character", "newName");
+    private static final Set<String> OUTLINE = Set.of("text", "path", "uri", "maxDepth", "includeGenerated");
+    private static final Set<String> RENAME = Set.of("text", "path", "uri", "line", "character", "symbol", "newName");
     private static final Set<String> FORMAT = Set.of("text", "path", "uri", "tabSize", "insertSpaces");
     private static final Set<String> CLOSE = Set.of("uri");
 
@@ -50,28 +55,39 @@ public final class ToolCatalog {
         List<Tool> listed = List.of(
                 tool("groovy_diagnostics", "Compiler diagnostics for one Groovy buffer. Does not run the script.",
                         "Diagnostics", schema(SOURCE, false, true), SOURCE, bridge::diagnostics),
-                tool("groovy_describe", "Hover markdown at a 0-based UTF-16 position.",
-                        "Describe", schema(POSITION, true, true), POSITION, bridge::describe),
-                tool("groovy_definition", "Definition sites at a 0-based UTF-16 position.",
-                        "Definition", schema(POSITION, true, true), POSITION, bridge::definition),
-                tool("groovy_implementations", "Implementation sites at a 0-based UTF-16 position.",
-                        "Implementations", schema(POSITION, true, true), POSITION, bridge::implementations),
-                tool("groovy_references", "References at a 0-based UTF-16 position. maxResults is 1 to 200.",
+                tool("groovy_describe", "Hover markdown at a 1-based position, or for the declarations symbol names."
+                                + " symbol may name a classpath class or member, such as a JDK or GDK method.",
+                        "Describe", schema(NAMED, true, true), NAMED, bridge::describe),
+                tool("groovy_definition", "Definition sites at a 1-based position, or of the open-buffer"
+                                + " declarations symbol names.",
+                        "Definition", schema(NAMED, true, true), NAMED, bridge::definition),
+                tool("groovy_implementations", "Implementation sites at a 1-based position, or of the open-buffer"
+                                + " declarations symbol names.",
+                        "Implementations", schema(NAMED, true, true), NAMED, bridge::implementations),
+                tool("groovy_references", "References at a 1-based position, or to the one open-buffer"
+                                + " declaration symbol names. maxResults is 1 to 200.",
                         "References", schema(REFERENCES, true, true), REFERENCES, bridge::references),
                 tool("groovy_symbols", "Symbols in open buffers. query is a substring or CamelHumps.",
                         "Symbols", schema(SYMBOLS, false, false), SYMBOLS, bridge::symbols),
-                tool("groovy_complete", "Completion candidates at a 0-based UTF-16 position.",
+                tool("groovy_outline", "Declarations of one buffer as a tree: types with their members and nested"
+                                + " types, and a script with its methods and variables. Read it in place of the"
+                                + " whole file. A node's selection is a position, and its symbol a name, that the"
+                                + " other tools take. Members a transform adds are marked generated.",
+                        "Outline", schema(OUTLINE, false, true), OUTLINE, bridge::outline),
+                tool("groovy_complete", "Completion candidates at a 1-based position. Takes a position, not symbol.",
                         "Complete", schema(POSITION, true, true), POSITION, bridge::complete),
-                tool("groovy_signatures", "Signature help at a 0-based UTF-16 position.",
-                        "Signatures", schema(POSITION, true, true), POSITION, bridge::signatures),
-                tool("groovy_tokens", "Semantic tokens as absolute 0-based UTF-16 spans.",
+                tool("groovy_signatures", "Signature help at a 1-based position, or the signatures of the methods"
+                                + " and constructors symbol names, which may be on the classpath.",
+                        "Signatures", schema(NAMED, true, true), NAMED, bridge::signatures),
+                tool("groovy_tokens", "Semantic tokens as absolute 1-based spans.",
                         "Tokens", schema(SOURCE, false, true), SOURCE, bridge::tokens),
                 tool("groovy_format", "Indent edits for one buffer. Does not write the file.",
                         "Format", schema(FORMAT, false, true), FORMAT, bridge::format),
                 tool("groovy_organize_imports", "Organize-imports edits. Does not write the file.",
                         "Organize imports", schema(SOURCE, false, true), SOURCE, bridge::organizeImports),
                 tool("groovy_rename",
-                        "Rename edits when the compiler can prove the binding. Empty when it cannot. Does not write.",
+                        "Rename edits when the compiler can prove the binding. Empty when it cannot. Does not write."
+                                + " symbol must name one open-buffer declaration.",
                         "Rename", schema(RENAME, true, true), RENAME, bridge::rename),
                 tool("groovy_close", "Drops an open buffer. Does not delete a file.",
                         "Close buffer", schema(CLOSE, false, false), CLOSE, bridge::close)
@@ -125,21 +141,32 @@ public final class ToolCatalog {
 
     private static Map<String, Object> schema(final Set<String> names, final boolean positioned,
                                               final boolean requireSource) {
+        // Which arguments go together is said in the descriptions and checked when the tool runs.
+        // A oneOf or allOf at the top of an input schema is not accepted by every model API.
+        boolean named = names.contains("symbol");
+        String source = (requireSource && !named ? "Pass one of text, path and uri;" : "Optional. If given, one of text, path and uri;")
+                + " uri may come with text to name its buffer.";
         Map<String, Object> properties = new LinkedHashMap<>();
         if (names.contains("text")) {
-            properties.put("text", stringProp("Groovy source. Optional uri names the buffer. Do not pass path."));
+            properties.put("text", stringProp("Groovy source. " + source));
         }
         if (names.contains("path")) {
-            properties.put("path", stringProp("Source file under the server --root."));
+            properties.put("path", stringProp("Source file under the server --root. " + source));
         }
         if (names.contains("uri")) {
-            properties.put("uri", stringProp("groovy-buffer URI, or a file URI already opened under --root."));
+            String uri = "groovy-buffer URI, or a file URI already opened under --root.";
+            properties.put("uri", stringProp(names.equals(CLOSE) ? uri
+                    : uri + " " + source));
         }
+        String position = named ? " Give line and character together, with text, path or uri, or give symbol instead." : "";
         if (names.contains("line")) {
-            properties.put("line", intProp("0-based line."));
+            properties.put("line", intProp("1-based line." + position, 1));
         }
         if (names.contains("character")) {
-            properties.put("character", intProp("0-based UTF-16 code unit."));
+            properties.put("character", intProp("1-based column, counted in UTF-16 code units." + position, 1));
+        }
+        if (names.contains("symbol")) {
+            properties.put("symbol", symbolProp());
         }
         if (names.contains("maxResults")) {
             properties.put("maxResults", intProp("Maximum hits, from 1 to 200."));
@@ -149,6 +176,14 @@ public final class ToolCatalog {
         }
         if (names.contains("newName")) {
             properties.put("newName", stringProp("Replacement identifier."));
+        }
+        if (names.contains("maxDepth")) {
+            properties.put("maxDepth", intProp("Levels to list. 1 is top-level types only, 2 adds their members."
+                    + " Default: every level.", 1));
+        }
+        if (names.contains("includeGenerated")) {
+            properties.put("includeGenerated", Map.of("type", "boolean", "description",
+                    "List members the source does not write, such as those an AST transform adds. Default true."));
         }
         if (names.contains("tabSize")) {
             properties.put("tabSize", intProp("Spaces per indent level, from 1 to 16. Default 4."));
@@ -165,7 +200,7 @@ public final class ToolCatalog {
         if (names.equals(CLOSE)) {
             required.add("uri");
         }
-        if (positioned) {
+        if (positioned && !named) {
             required.add("line");
             required.add("character");
         }
@@ -175,26 +210,7 @@ public final class ToolCatalog {
         if (!required.isEmpty()) {
             schema.put("required", List.copyOf(required));
         }
-        // text may name its groovy-buffer with uri; path and uri each stand alone
-        if (requireSource) {
-            schema.put("oneOf", sourceChoices(false));
-        } else if (names.contains("text")) {
-            schema.put("oneOf", sourceChoices(true));
-        }
         return Collections.unmodifiableMap(schema);
-    }
-
-    private static List<Map<String, Object>> sourceChoices(final boolean allowNone) {
-        List<Map<String, Object>> choices = new ArrayList<>();
-        if (allowNone) {
-            Map<String, Object> none = new LinkedHashMap<>();
-            none.put("not", absentSchema(List.of("text", "path", "uri")));
-            choices.add(Collections.unmodifiableMap(none));
-        }
-        choices.add(sourceBranch(List.of("text"), List.of("path")));
-        choices.add(sourceBranch(List.of("path"), List.of("text", "uri")));
-        choices.add(sourceBranch(List.of("uri"), List.of("text", "path")));
-        return List.copyOf(choices);
     }
 
     private static Map<String, Object> sourceBranch(final List<String> required, final List<String> absent) {
@@ -219,8 +235,23 @@ public final class ToolCatalog {
         return Map.of("type", "string", "description", description);
     }
 
+    private static Map<String, Object> symbolProp() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("type", "string");
+        map.put("description", "Declaration name, in place of line and character:"
+                + " [package.]Type[.Nested][#member][(ParamType, ...)], such as demo.Order#of(String,Item[])."
+                + " A constructor is Type#Type. text, path and uri are then optional."
+                + " Only groovy_describe and groovy_signatures accept a classpath name.");
+        map.put("maxLength", GroovyLanguageEngine.MAX_SYMBOL_LENGTH);
+        return Collections.unmodifiableMap(map);
+    }
+
     private static Map<String, Object> intProp(final String description) {
         return Map.of("type", "integer", "description", description);
+    }
+
+    private static Map<String, Object> intProp(final String description, final int minimum) {
+        return Map.of("type", "integer", "description", description, "minimum", minimum);
     }
 
     private static Map<String, Object> annotations(final String title) {
@@ -286,6 +317,8 @@ public final class ToolCatalog {
         map.put("groovy_implementations", resultSchema(pageShape("implementations", siteSchema())));
         map.put("groovy_references", resultSchema(pageShape("locations", siteSchema())));
         map.put("groovy_symbols", resultSchema(shape(symbolProperties(), List.of("symbols", "truncated"))));
+        map.put("groovy_outline", resultSchema(shape(outlineProperties(),
+                List.of("uri", "outline", "truncated", "diagnosticCount")), Map.of("node", outlineNodeSchema())));
         map.put("groovy_complete", resultSchema(pageShape("completions", candidateSchema())));
         map.put("groovy_signatures", resultSchema(shape(signatureProperties(), List.of("activeSignature", "activeParameter", "signatures"))));
         map.put("groovy_tokens", resultSchema(pageShape("tokens", tokenSchema())));
@@ -298,10 +331,18 @@ public final class ToolCatalog {
     }
 
     private static Map<String, Object> resultSchema(final Shape success) {
+        return resultSchema(success, Map.of());
+    }
+
+    /** {@code definitions} are the schemas a recursive result refers to, under {@code $defs}. */
+    private static Map<String, Object> resultSchema(final Shape success, final Map<String, Object> definitions) {
         Map<String, Object> properties = new LinkedHashMap<>(success.properties);
         properties.put("error", stringProp("Why the call failed. Absent on success."));
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("$schema", JSON_SCHEMA);
+        if (!definitions.isEmpty()) {
+            schema.put("$defs", definitions);
+        }
         schema.put("type", "object");
         schema.put("additionalProperties", Boolean.FALSE);
         schema.put("properties", Collections.unmodifiableMap(properties));
@@ -324,6 +365,56 @@ public final class ToolCatalog {
         properties.put("symbols", arrayProp(symbolSchema()));
         properties.put("truncated", boolProp("True when a hit was dropped."));
         return properties;
+    }
+
+    private static Map<String, Object> outlineProperties() {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("uri", stringProp("Buffer URI."));
+        properties.put("package", stringProp("Package. Absent for the default package."));
+        properties.put("outline", arrayProp(nodeRef()));
+        properties.put("truncated", boolProp("True when a node was dropped to stay under the node or size limit."));
+        properties.put("diagnosticCount", intProp("Diagnostics of the buffer. With errors the tree may be incomplete."));
+        return properties;
+    }
+
+    private static Map<String, Object> outlineNodeSchema() {
+        Map<String, Object> kind = new LinkedHashMap<>();
+        kind.put("type", "string");
+        kind.put("enum", List.of("class", "interface", "trait", "enum", "record", "script", "property", "field",
+                "method", "constructor", "recordComponent", "variable"));
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("name", stringProp("Name as written. A script is named after its file."));
+        properties.put("kind", Collections.unmodifiableMap(kind));
+        properties.put("detail", stringProp("Type of a variable, signature of a method, or supertypes of a type."));
+        properties.put("modifiers", arrayProp(stringProp("private, protected, static, final or abstract.")));
+        properties.put("annotations", arrayProp(stringProp("Annotation name as written.")));
+        properties.put("symbol", stringProp("Name for the symbol argument of the other tools."
+                + " Absent for a script, a variable and a generated member."));
+        properties.put("generated", boolProp("True when the source does not write the declaration."));
+        properties.put("generatedBy", stringProp("Annotation that produced a generated member, when known."));
+        properties.put("range", rangeSchema("Whole declaration, annotations included. For a generated member the"
+                + " annotation that produced it, absent when that is not known."));
+        properties.put("selection", rangeSchema("The name, as a position for the other tools."
+                + " Absent when the source does not write it."));
+        properties.put("children", arrayProp(nodeRef()));
+        return objectSchema(properties, List.of("name", "kind"));
+    }
+
+    /** A node lists nodes, so the schema names itself. */
+    private static Map<String, Object> nodeRef() {
+        return Map.of("$ref", "#/$defs/node");
+    }
+
+    private static Map<String, Object> rangeSchema(final String description) {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("startLine", intProp("1-based start line."));
+        properties.put("startCharacter", intProp("1-based UTF-16 start column."));
+        properties.put("endLine", intProp("1-based end line."));
+        properties.put("endCharacter", intProp("1-based UTF-16 end column, exclusive."));
+        Map<String, Object> schema = new LinkedHashMap<>(objectSchema(properties,
+                List.of("startLine", "startCharacter", "endLine", "endCharacter")));
+        schema.put("description", description);
+        return Collections.unmodifiableMap(schema);
     }
 
     private static Map<String, Object> signatureProperties() {
@@ -390,8 +481,8 @@ public final class ToolCatalog {
 
     private static Map<String, Object> tokenSchema() {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("line", intProp("0-based line."));
-        properties.put("character", intProp("0-based UTF-16 start."));
+        properties.put("line", intProp("1-based line."));
+        properties.put("character", intProp("1-based UTF-16 start column."));
         properties.put("length", intProp("UTF-16 length."));
         properties.put("type", nullableString("Token type."));
         properties.put("modifiers", intProp("Modifier bits."));
@@ -401,10 +492,10 @@ public final class ToolCatalog {
     private static Map<String, Object> withSpan(final Map<String, Object> extra, final List<String> extraRequired) {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("uri", stringProp("Buffer URI. Empty when the engine has none."));
-        properties.put("startLine", intProp("0-based start line."));
-        properties.put("startCharacter", intProp("0-based UTF-16 start."));
-        properties.put("endLine", intProp("0-based end line."));
-        properties.put("endCharacter", intProp("0-based UTF-16 end."));
+        properties.put("startLine", intProp("1-based start line."));
+        properties.put("startCharacter", intProp("1-based UTF-16 start column."));
+        properties.put("endLine", intProp("1-based end line."));
+        properties.put("endCharacter", intProp("1-based UTF-16 end column, exclusive."));
         properties.putAll(extra);
         List<String> required = new ArrayList<>();
         required.add("uri");

@@ -20,15 +20,26 @@ package org.apache.groovy.lsp.internal.compile;
 
 import groovy.lang.GroovyClassLoader;
 import org.apache.groovy.lsp.internal.intelligence.StaticTypeCheckingPass;
+import org.codehaus.groovy.GroovyBugError;
+import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.apache.groovy.lsp.internal.util.Uris;
 import org.apache.groovy.lsp.internal.workspace.TextDocument;
+import org.codehaus.groovy.classgen.GeneratorContext;
+import org.codehaus.groovy.control.AnnotationConstantsVisitor;
 import org.codehaus.groovy.control.CompilationFailedException;
+import org.codehaus.groovy.control.ClassNodeResolver;
 import org.codehaus.groovy.control.CompilationUnit;
+import org.codehaus.groovy.control.CompilePhase;
 import org.codehaus.groovy.control.CompilerConfiguration;
+import org.codehaus.groovy.control.Phases;
+import org.codehaus.groovy.control.ResolveVisitor;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.transform.ASTTestTransformation;
+import org.codehaus.groovy.transform.ASTTransformationCollectorCodeVisitor;
+import org.codehaus.groovy.transform.ASTTransformationVisitor;
 import org.codehaus.groovy.tools.javac.JavaAwareCompilationUnit;
+import org.codehaus.groovy.tools.javac.JavaAwareResolveVisitor;
 
 import java.io.File;
 import java.io.IOException;
@@ -46,6 +57,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -59,6 +71,7 @@ public final class GroovyCompiler implements AutoCloseable {
     private GroovyClassLoader groovyLoader;
     private URLClassLoader classpathLoader;
     private LoaderKey loaderKey;
+    private ClasspathTypes classpathTypes;
     private Path javacOutput;
 
     /**
@@ -134,24 +147,106 @@ public final class GroovyCompiler implements AutoCloseable {
             });
         }
         JavaSymbolIndex javaSymbols = javaCompiler == null ? JavaSymbolIndex.EMPTY : javaCompiler.index();
-        return new CompilationSnapshot(compiled, javaSymbols);
+        return new CompilationSnapshot(compiled, javaSymbols, classpathTypes(unit.getClassLoader(), configuration));
+    }
+
+    /**
+     * The classpath lookup for {@code loader}, shared by every snapshot
+     * compiled with it, so a snapshot does not keep its compilation unit.
+     */
+    private synchronized ClasspathTypes classpathTypes(final GroovyClassLoader loader,
+                                                       final CompilerConfiguration configuration) {
+        if (classpathTypes == null || classpathTypes.loader != loader) {
+            classpathTypes = new ClasspathTypes(loader, configuration);
+        }
+        return classpathTypes;
+    }
+
+    /**
+     * Resolves fully qualified names with the compiler's resolver, using an
+     * empty compilation unit over the compile's loader. The unit is created
+     * on first use and never compiles: a source file found for a name is
+     * not compiled.
+     */
+    private static final class ClasspathTypes implements Function<String, ClassNode> {
+        private final GroovyClassLoader loader;
+        private final CompilerConfiguration configuration;
+        private CompilationUnit unit;
+
+        ClasspathTypes(final GroovyClassLoader loader, final CompilerConfiguration configuration) {
+            this.loader = loader;
+            this.configuration = configuration;
+        }
+
+        @Override
+        public synchronized ClassNode apply(final String name) {
+            try {
+                if (unit == null) {
+                    unit = new CompilationUnit(configuration, null, loader);
+                }
+                ClassNodeResolver.LookupResult found = unit.getClassNodeResolver().resolveName(name, unit);
+                return found != null && found.isClassNode() ? found.getClassNode() : null;
+            } catch (GroovyBugError | RuntimeException | LinkageError ignored) {
+                // a class that cannot be read or linked is treated as absent
+                return null;
+            }
+        }
     }
 
     private CompilationUnit compilationUnit(final CompilerSettings settings, final ClassLoader parentLoader,
                                             final CompilerConfiguration configuration, final LspJavaCompiler javaCompiler,
                                             final boolean joint) {
         if (!joint || javaCompiler == null) {
-            return new CompilationUnit(configuration, null, loaderFor(settings, parentLoader, configuration));
+            return withConversionTransforms(
+                    new CompilationUnit(configuration, null, loaderFor(settings, parentLoader, configuration)));
         }
         Map<String, Object> jointOptions = new HashMap<>();
         jointOptions.put(CompilerConfiguration.MEM_STUB, Boolean.TRUE);
         configuration.setJointCompilationOptions(jointOptions);
         GroovyClassLoader loader = loaderFor(settings, parentLoader, configuration);
         if (!prepareJavacOutput(configuration)) {
-            return new CompilationUnit(configuration, null, loader);
+            return withConversionTransforms(new CompilationUnit(configuration, null, loader));
         }
         JavaAwareCompilationUnit unit = new JavaAwareCompilationUnit(configuration, loader);
         unit.setCompilerFactory(javaCompiler);
+        return unit;
+    }
+
+    /**
+     * Makes a plain unit run the local transforms of the {@code CONVERSION}
+     * phase, which the compiler otherwise runs only in a joint compile.
+     * Those are the stubbers that add a placeholder for each member a
+     * later transform will generate, so the members are in the tree when
+     * the compile stops at semantic analysis.
+     * <p>
+     * The steps are those of {@link JavaAwareCompilationUnit}, which a
+     * compile with Java sources already takes: resolve the class outline
+     * without reporting errors, collect the transforms, run the ones for
+     * {@code CONVERSION}, and leave the imports to be resolved again so
+     * that semantic analysis reports them.
+     *
+     * @param unit a unit that is not a {@link JavaAwareCompilationUnit}
+     * @return {@code unit}
+     */
+    private static CompilationUnit withConversionTransforms(final CompilationUnit unit) {
+        unit.addPhaseOperation((final SourceUnit source, final GeneratorContext context, final ClassNode classNode) -> {
+            ResolveVisitor resolveVisitor = new JavaAwareResolveVisitor(unit);
+            resolveVisitor.setClassNodeResolver(unit.getClassNodeResolver());
+            resolveVisitor.startResolving(classNode, source);
+            new AnnotationConstantsVisitor().visitClass(classNode, source);
+        }, Phases.CONVERSION);
+        unit.addPhaseOperation((final SourceUnit source, final GeneratorContext context, final ClassNode classNode) ->
+                new ASTTransformationCollectorCodeVisitor(source, unit.getTransformLoader()).visitClass(classNode),
+                Phases.CONVERSION);
+        unit.addPhaseOperation((final SourceUnit source, final GeneratorContext context, final ClassNode classNode) ->
+                ASTTransformationVisitor.invokeTransformsForClass(
+                        CompilePhase.CONVERSION, unit.getASTTransformationsContext(), source, classNode),
+                Phases.CONVERSION);
+        unit.addPhaseOperation((final SourceUnit source) -> {
+            if (source.getAST() != null) {
+                source.getAST().setImportsResolved(false);
+            }
+        }, Phases.CONVERSION);
         return unit;
     }
 
@@ -346,7 +441,7 @@ public final class GroovyCompiler implements AutoCloseable {
         return withProcessFlags(effective, () -> {
             ModuleNode found = null;
             try (GroovyClassLoader loader = new GroovyClassLoader(parent, configuration)) {
-                CompilationUnit unit = new CompilationUnit(configuration, null, loader);
+                CompilationUnit unit = withConversionTransforms(new CompilationUnit(configuration, null, loader));
                 unit.addSource(name == null ? "fragment.groovy" : name, source == null ? "" : source);
                 try {
                     unit.compile(phase);
@@ -432,6 +527,7 @@ public final class GroovyCompiler implements AutoCloseable {
             classpathLoader = null;
         }
         loaderKey = null;
+        classpathTypes = null;
         deleteJavacOutput();
     }
 

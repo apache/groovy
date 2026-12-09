@@ -30,7 +30,6 @@ import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.PropertyNode;
-import org.codehaus.groovy.ast.expr.ArgumentListExpression;
 import org.codehaus.groovy.ast.expr.BinaryExpression;
 import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.Expression;
@@ -53,12 +52,14 @@ import static org.apache.groovy.ast.tools.ClassNodeUtils.addGeneratedMethod;
 import static org.codehaus.groovy.ast.ClassHelper.make;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.andX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.arrayX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.assignS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callSuperX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callThisX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.declS;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.eqX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.equalsNullX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.findDeclaredMethod;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.getAllProperties;
@@ -75,7 +76,6 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.ifElseS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ifS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.isInstanceOfX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.isTrueX;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.isZeroX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.localVarX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.notIdenticalX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.notX;
@@ -252,7 +252,8 @@ public class EqualsAndHashCodeASTTransformation extends AbstractASTTransformatio
             markAsInternal(hashField);
             final Expression hash = varX(hashField);
             body.addStatement(ifS(
-                    isZeroX(hash),
+                    // a primitive 0, so the int field is compared without boxing
+                    eqX(hash, constX(0, true)),
                     calculateHashStatements(cNode, hash, includeFields, callSuper, excludes, includes, allNames, allProperties, pojo, useGetter)
             ));
             body.addStatement(returnS(hash));
@@ -334,23 +335,24 @@ public class EqualsAndHashCodeASTTransformation extends AbstractASTTransformatio
             fList.addAll(getInstanceNonPropertyFields(cNode));
         }
         final BlockStatement body = new BlockStatement();
-        final ArgumentListExpression args = new ArgumentListExpression();
+        // an explicit Object[] selects Arrays.hashCode(Object[]), whatever the value types
+        final List<Expression> values = new ArrayList<>();
         for (PropertyNode pNode : pList) {
             if (shouldSkipUndefinedAware(pNode, excludes, includes, allNames)) continue;
             if (useGetter) {
-                args.addExpression(getterThisX(cNode, pNode));
+                values.add(getterThisX(cNode, pNode));
             } else {
-                args.addExpression(propX(varX("this"), pNode.getName()));
+                values.add(propX(varX("this"), pNode.getName()));
             }
         }
         for (FieldNode fNode : fList) {
             if (shouldSkipUndefinedAware(fNode, excludes, includes, allNames)) continue;
-            args.addExpression(varX(fNode));
+            values.add(varX(fNode));
         }
         if (callSuper) {
-            args.addExpression(varX("super"));
+            values.add(callSuperX(HASH_CODE));
         }
-        Expression calcHash = callX(ARRAYS_TYPE, HASH_CODE, args);
+        Expression calcHash = callX(ARRAYS_TYPE, HASH_CODE, arrayX(OBJECT_TYPE, values));
         if (hash != null) {
             body.addStatement(assignS(hash, calcHash));
         } else {

@@ -156,7 +156,25 @@ call. Wrong edits are worse for an agent than a refused rename.
   When `.java` files are present, the unit is a
   `JavaAwareCompilationUnit` with `memStub`: Parrot to CONVERSION,
   in-memory Java stubs, `javax.tools` javac (`-proc:none`), then Groovy
-  semantic analysis. Javac `.class` output is a private directory from
+  semantic analysis. A compile without `.java` files also runs the
+  local transforms of the CONVERSION phase, which the compiler otherwise
+  runs only in a joint compile (`GroovyCompiler.withConversionTransforms`
+  takes the steps `JavaAwareCompilationUnit` takes). Those are the
+  stubbers: each adds a placeholder for a member that its transform
+  generates in a later phase. So the `toString()` of `@ToString` or a
+  constructor of `@TupleConstructor` is in the snapshot, although the
+  compile stops before the transform runs. A placeholder has no source
+  position, and rename and symbols do not report one. The definition of
+  a generated member (`NavigationService.generatedLink`) is the
+  annotation that produced it, read with `StubberSupport.stubSource`,
+  where the source writes that annotation, and otherwise the class that
+  declares the member. It is never the call site. A
+  stubber copies types into its placeholders, so the compiler reports
+  an unresolved type once more for each copy;
+  `DiagnosticConverter.withoutRepeats` leaves those repeats out. The
+  single-buffer compile that repairs a member access for completion
+  (`compileFragment`) runs the stubbers too.
+  Javac `.class` output is a private directory from
   `Files.createTempDirectory` with owner-only POSIX permissions when the
   filesystem supports them, deleted on the next compile. It is not
   written under the user home directory. Errors are
@@ -190,6 +208,52 @@ call. Wrong edits are worse for an agent than a refused rename.
   Completions, semantic tokens and signature help are URI queries on an
   open buffer. Semantic tokens on that path are absolute spans; the
   protocol delta-encoding stays in `SemanticTokensService.encode`.
+  Three engine queries take a declaration name and no position:
+  `locate`, `describeSymbol` and `signaturesOf`. The name is
+  `[package.]Type[.Nested | $Nested][#member][(ParamType, ...)]`, and
+  `SymbolLookup` parses and matches it. A type is looked up in the
+  snapshot's sources first, then on the classpath as written, then
+  under `ResolveVisitor.DEFAULT_IMPORTS`. `locate` returns the site of
+  each source declaration's name, which the position queries accept.
+  The other two answer from the node, so they also cover the
+  classpath. A classpath type comes from
+  `CompilationSnapshot.classpathType`, which asks the
+  `ClassNodeResolver` of the compile that built the snapshot. That
+  resolver reads the class file, and a class it has to load is loaded
+  without being initialized. A source file found for the name is not
+  compiled. Extension methods come from
+  `ExtensionCatalog.applicable`, which filters the static catalog by
+  receiver type. It does not create a metaclass for the named class,
+  because a metaclass introspects the class and can load its
+  `BeanInfo` companion. Parameter names missing from the class file's
+  `MethodParameters` are read from its `LocalVariableTable`, which
+  loads the class and does not initialize it.
+  `outline` lists one buffer's declarations as a tree, built by
+  `OutlineService`. It is not `textDocument/documentSymbol`, which
+  keeps its flat list of written members. A node has the range of the
+  declaration, the range of its name, and the label `locate` returns
+  for it, taken from `SymbolLookup`. A member without a source
+  position is generated. Property accessors are not in the AST at
+  these phases, so they are never listed. A default constructor, the
+  members every enum is given, and synthetic members are left out; a
+  trait is the exception, because the compiler replaces its properties
+  with synthetic accessors. `outline` reads the snapshot and compiles
+  nothing. The snapshot stops at `SEMANTIC_ANALYSIS`, before most
+  transforms add their members, so what it holds for such a transform
+  is the placeholders of its stubber (see Compile). A placeholder
+  records the annotation it comes from, and `OutlineService` reads it
+  with `StubberSupport.stubSource`: `generatedBy` is that annotation's
+  name as the source writes it, and `range` is where it is written.
+  The annotations an alias expands to keep the position of the alias,
+  so a member of `@Canonical` is attributed to `Canonical`. When the
+  source writes no annotation, as for the constructors of a `record`,
+  `generatedBy` is the simple name of the annotation type and there is
+  no `range`. A generated member that is not a placeholder has no
+  `generatedBy`: the transform added it by `SEMANTIC_ANALYSIS`, as the
+  record transform does, or the transform has no stubber. A member
+  that a transform adds later and its stubber does not announce, such
+  as the comparators of `@Sortable`, is not in the snapshot and is not
+  listed.
   Groovy Console and groovysh dogfood this server the way a remote editor
   does. Both use `GroovyLanguageClient` in this package. It constructs
   `GroovyLanguageServer`, connects itself as the `LanguageClient`,

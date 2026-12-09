@@ -18,15 +18,20 @@
  */
 package org.apache.groovy.mcp.internal;
 
+import groovy.json.JsonOutput;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Candidate;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Change;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Declaration;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Hit;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Outline;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.OutlineNode;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Refs;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Rename;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Signature;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.SignatureSet;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Site;
+import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Span;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Symbol;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Token;
 import org.apache.groovy.lsp.internal.util.Uris;
@@ -36,8 +41,10 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Turns MCP arguments into {@link GroovyLanguageEngine} queries.
@@ -58,6 +65,9 @@ public final class EngineBridge {
     static final int MAX_IDENTIFIER = 200;
     static final int DEFAULT_MAX_RESULTS = 50;
     static final int MAX_RESULTS = 200;
+    static final int CANDIDATE_CAP = 20;
+    static final int OUTLINE_NODE_CAP = 500;
+    static final int MAX_OUTLINE_DEPTH = 64;
     private static final int MAX_URI_PART = 200;
 
     private final GroovyLanguageEngine engine;
@@ -92,6 +102,9 @@ public final class EngineBridge {
      * @return hover markdown
      */
     public Map<String, Object> describe(final ArgumentMap args) {
+        if (bySymbol(args)) {
+            return ordered("markdown", engine.describeSymbol(args.requiredString("symbol")));
+        }
         URI uri = openForQuery(args, true);
         return ordered("markdown", engine.describe(uri, line(args), character(args)));
     }
@@ -101,8 +114,11 @@ public final class EngineBridge {
      * @return definition sites
      */
     public Map<String, Object> definition(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
-        return sites("definitions", engine.definition(uri, line(args), character(args)));
+        Set<Site> found = new LinkedHashSet<>();
+        for (At at : each(args)) {
+            found.addAll(engine.definition(at.uri(), at.line(), at.character()));
+        }
+        return sites("definitions", List.copyOf(found));
     }
 
     /**
@@ -110,8 +126,11 @@ public final class EngineBridge {
      * @return implementation sites
      */
     public Map<String, Object> implementations(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
-        return sites("implementations", engine.implementations(uri, line(args), character(args)));
+        Set<Site> found = new LinkedHashSet<>();
+        for (At at : each(args)) {
+            found.addAll(engine.implementations(at.uri(), at.line(), at.character()));
+        }
+        return sites("implementations", List.copyOf(found));
     }
 
     /**
@@ -119,9 +138,9 @@ public final class EngineBridge {
      * @return references, already capped by the engine
      */
     public Map<String, Object> references(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
+        At at = one(args);
         int max = args.optionalInt("maxResults", DEFAULT_MAX_RESULTS, 1, MAX_RESULTS);
-        Refs refs = engine.references(uri, line(args), character(args), max);
+        Refs refs = engine.references(at.uri(), at.line(), at.character(), max);
         List<Map<String, Object>> locations = new ArrayList<>();
         for (Site site : refs.locations()) {
             locations.add(site(site));
@@ -155,6 +174,93 @@ public final class EngineBridge {
     }
 
     /**
+     * The declarations of one buffer as a tree. At most
+     * {@link #OUTLINE_NODE_CAP} nodes are returned, parents before children
+     * in document order, and fewer when the JSON would otherwise pass the
+     * result limit.
+     *
+     * @param args tool arguments
+     * @return the tree, the package, and how many diagnostics the buffer has
+     */
+    public Map<String, Object> outline(final ArgumentMap args) {
+        URI uri = openForQuery(args, true);
+        int depth = args.optionalInt("maxDepth", MAX_OUTLINE_DEPTH, 1, MAX_OUTLINE_DEPTH);
+        boolean generated = args.optionalBoolean("includeGenerated", true);
+        Outline outline = engine.outline(uri, depth, generated, OUTLINE_NODE_CAP);
+        int diagnostics = engine.diagnostics(uri).size();
+        int budget = OUTLINE_NODE_CAP;
+        while (true) {
+            // {nodes still allowed, 1 once a node was left out}
+            int[] left = {budget, 0};
+            List<Map<String, Object>> nodes = outlineNodes(outline.nodes(), left);
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("uri", outline.uri().toString());
+            if (outline.packageName() != null) {
+                map.put("package", outline.packageName());
+            }
+            map.put("outline", nodes);
+            map.put("truncated", outline.truncated() || left[1] != 0);
+            map.put("diagnosticCount", diagnostics);
+            int kept = budget - left[0];
+            int length = kept == 0 ? 0 : JsonOutput.toJson(map).length();
+            if (length <= config.maxResultChars()) {
+                return map;
+            }
+            // keep the share of nodes that fits, and at least one fewer than before
+            budget = (int) Math.min(kept - 1L, (long) kept * config.maxResultChars() / length);
+        }
+    }
+
+    private static List<Map<String, Object>> outlineNodes(final List<OutlineNode> nodes, final int[] left) {
+        List<Map<String, Object>> maps = new ArrayList<>();
+        for (OutlineNode node : nodes) {
+            if (left[0] == 0) {
+                left[1] = 1;
+                break;
+            }
+            left[0]--;
+            maps.add(outlineNode(node, left));
+        }
+        return List.copyOf(maps);
+    }
+
+    /** Empty and absent values are left out, so a node is no longer than what it says. */
+    private static Map<String, Object> outlineNode(final OutlineNode node, final int[] left) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("name", node.name());
+        map.put("kind", node.kind());
+        if (node.detail() != null) {
+            map.put("detail", node.detail());
+        }
+        if (!node.modifiers().isEmpty()) {
+            map.put("modifiers", node.modifiers());
+        }
+        if (!node.annotations().isEmpty()) {
+            map.put("annotations", node.annotations());
+        }
+        if (node.symbol() != null) {
+            map.put("symbol", node.symbol());
+        }
+        if (node.generated()) {
+            map.put("generated", Boolean.TRUE);
+        }
+        if (node.generatedBy() != null) {
+            map.put("generatedBy", node.generatedBy());
+        }
+        if (node.range() != null) {
+            map.put("range", range(node.range()));
+        }
+        if (node.selection() != null) {
+            map.put("selection", range(node.selection()));
+        }
+        List<Map<String, Object>> children = outlineNodes(node.children(), left);
+        if (!children.isEmpty()) {
+            map.put("children", children);
+        }
+        return map;
+    }
+
+    /**
      * @param args tool arguments
      * @return completion candidates
      */
@@ -172,8 +278,13 @@ public final class EngineBridge {
      * @return signature help
      */
     public Map<String, Object> signatures(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
-        SignatureSet set = engine.signatures(uri, line(args), character(args));
+        SignatureSet set;
+        if (bySymbol(args)) {
+            set = engine.signaturesOf(args.requiredString("symbol"));
+        } else {
+            URI uri = openForQuery(args, true);
+            set = engine.signatures(uri, line(args), character(args));
+        }
         List<Map<String, Object>> signatures = new ArrayList<>();
         for (Signature signature : set.signatures()) {
             signatures.add(signature(signature));
@@ -222,12 +333,12 @@ public final class EngineBridge {
      * @return rename edits, empty when the binding is not proven
      */
     public Map<String, Object> rename(final ArgumentMap args) {
-        URI uri = openForQuery(args, true);
+        At at = one(args);
         String name = args.requiredString("newName");
         if (!identifier(name)) {
             throw new ToolFailure("newName must be an identifier");
         }
-        Rename rename = engine.rename(uri, line(args), character(args), name);
+        Rename rename = engine.rename(at.uri(), at.line(), at.character(), name);
         List<Map<String, Object>> changes = new ArrayList<>();
         for (Change change : rename.changes()) {
             changes.add(change(change));
@@ -311,6 +422,87 @@ public final class EngineBridge {
         throw new ToolFailure("text, path, or uri is required");
     }
 
+    /**
+     * Whether the call names a declaration. A source argument given with
+     * {@code symbol} is opened first, and the lookup then spans every open
+     * buffer.
+     */
+    private boolean bySymbol(final ArgumentMap args) {
+        boolean position = args.has("line") || args.has("character");
+        if (!args.has("symbol")) {
+            if (!position) {
+                throw new ToolFailure("symbol, or line and character, is required");
+            }
+            return false;
+        }
+        if (position) {
+            throw new ToolFailure("pass symbol or line and character, not both");
+        }
+        openForQuery(args, false);
+        return true;
+    }
+
+    /** Every position the call addresses: the one given, or each buffer declaration the symbol names. */
+    private List<At> each(final ArgumentMap args) {
+        if (!bySymbol(args)) {
+            return List.of(new At(openForQuery(args, true), line(args), character(args)));
+        }
+        List<At> places = new ArrayList<>();
+        for (Declaration declaration : inBuffers(args)) {
+            places.add(at(declaration));
+        }
+        return places;
+    }
+
+    /** The one position the call addresses. A symbol that names several declarations is refused. */
+    private At one(final ArgumentMap args) {
+        if (!bySymbol(args)) {
+            return new At(openForQuery(args, true), line(args), character(args));
+        }
+        List<Declaration> found = inBuffers(args);
+        if (found.stream().allMatch(Declaration::constructor)) {
+            // a constructor is used through its class, whose references are not proven complete
+            throw new ToolFailure("references and rename do not accept a constructor");
+        }
+        if (found.size() == 1) {
+            return at(found.get(0));
+        }
+        // the labels are the declarations' own names, not the argument
+        StringBuilder message = new StringBuilder("symbol names ").append(found.size())
+                .append(" declarations; add parameter types or the package. Candidates: ");
+        int listed = Math.min(found.size(), CANDIDATE_CAP);
+        for (int i = 0; i < listed; i++) {
+            message.append(i == 0 ? "" : "; ").append(found.get(i).label());
+        }
+        if (found.size() > listed) {
+            message.append("; and ").append(found.size() - listed).append(" more");
+        }
+        throw new ToolFailure(message.toString());
+    }
+
+    private List<Declaration> inBuffers(final ArgumentMap args) {
+        List<Declaration> named = new ArrayList<>();
+        boolean classpath = false;
+        for (Declaration declaration : engine.locate(args.requiredString("symbol"))) {
+            if (declaration.site() != null) {
+                named.add(declaration);
+            }
+            classpath |= declaration.classpath();
+        }
+        if (named.isEmpty()) {
+            throw new ToolFailure(classpath
+                    ? "only groovy_describe and groovy_signatures accept classpath symbols"
+                    : "symbol is not named in an open buffer");
+        }
+        return named;
+    }
+
+    // a site is already in the engine's 0-based numbering
+    private static At at(final Declaration declaration) {
+        Site site = declaration.site();
+        return new At(site.uri(), site.startLine(), site.startCharacter());
+    }
+
     private URI bufferUri(final String text) {
         URI uri = parseUri(text);
         if (!"groovy-buffer".equals(uri.getScheme())) {
@@ -350,12 +542,13 @@ public final class EngineBridge {
         }
     }
 
+    // MCP positions are 1-based; the engine's are 0-based (LSP numbering)
     private static int line(final ArgumentMap args) {
-        return args.requiredInt("line", 0, MAX_LINE);
+        return args.requiredInt("line", 1, MAX_LINE) - 1;
     }
 
     private static int character(final ArgumentMap args) {
-        return args.requiredInt("character", 0, MAX_CHARACTER);
+        return args.requiredInt("character", 1, MAX_CHARACTER) - 1;
     }
 
     static boolean identifier(final String name) {
@@ -384,6 +577,10 @@ public final class EngineBridge {
         map.put("total", total);
         map.put("truncated", total > cap);
         return map;
+    }
+
+    /** A 0-based engine position. */
+    private record At(URI uri, int line, int character) {
     }
 
     private static Map<String, Object> ordered(final String key, final Object value) {
@@ -416,10 +613,17 @@ public final class EngineBridge {
                                             final int endLine, final int endCharacter) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("uri", uri == null ? "" : uri.toString());
-        map.put("startLine", startLine);
-        map.put("startCharacter", startCharacter);
-        map.put("endLine", endLine);
-        map.put("endCharacter", endCharacter);
+        map.putAll(range(new Span(startLine, startCharacter, endLine, endCharacter)));
+        return map;
+    }
+
+    // the one place a 0-based engine range becomes a 1-based MCP range
+    private static Map<String, Object> range(final Span span) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("startLine", span.startLine() + 1);
+        map.put("startCharacter", span.startCharacter() + 1);
+        map.put("endLine", span.endLine() + 1);
+        map.put("endCharacter", span.endCharacter() + 1);
         return map;
     }
 
@@ -451,8 +655,8 @@ public final class EngineBridge {
 
     private static Map<String, Object> token(final Token token) {
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("line", token.line());
-        map.put("character", token.character());
+        map.put("line", token.line() + 1);
+        map.put("character", token.character() + 1);
         map.put("length", token.length());
         map.put("type", token.type());
         map.put("modifiers", token.modifiers());

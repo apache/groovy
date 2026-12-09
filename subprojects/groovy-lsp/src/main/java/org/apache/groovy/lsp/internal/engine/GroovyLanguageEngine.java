@@ -24,13 +24,16 @@ import org.apache.groovy.lsp.internal.compile.CompilerSettings;
 import org.apache.groovy.lsp.internal.compile.ScriptNames;
 import org.apache.groovy.lsp.internal.diagnostic.DiagnosticConverter;
 import org.apache.groovy.lsp.internal.feature.LanguageFeatures;
+import org.apache.groovy.lsp.internal.feature.OutlineService;
 import org.apache.groovy.lsp.internal.feature.SemanticTokensService;
+import org.apache.groovy.lsp.internal.feature.SymbolLookup;
 import org.apache.groovy.lsp.internal.position.PositionEncoding;
 import org.apache.groovy.lsp.internal.position.Positions;
 import org.apache.groovy.lsp.internal.util.GroovyKeywords;
 import org.apache.groovy.lsp.internal.util.GroovySourceTokens;
 import org.apache.groovy.lsp.internal.util.Uris;
 import org.apache.groovy.lsp.internal.workspace.TextDocument;
+import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.ResolveVisitor;
 import org.eclipse.lsp4j.CompletionItem;
@@ -57,6 +60,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +95,10 @@ public final class GroovyLanguageEngine implements AutoCloseable {
      * Semantic-token legend names. Same list the protocol advertises.
      */
     public static final List<String> TOKEN_TYPES = List.copyOf(SemanticTokensService.TOKEN_TYPES);
+    /**
+     * Longest declaration name {@link #locate} accepts, in UTF-16 units.
+     */
+    public static final int MAX_SYMBOL_LENGTH = SymbolLookup.MAX_LENGTH;
 
     private final LanguageServerContext context;
     private final LanguageFeatures features;
@@ -611,6 +619,123 @@ public final class GroovyLanguageEngine implements AutoCloseable {
     }
 
     /**
+     * Declarations named by {@code symbol}, in the open buffers and on the
+     * compile classpath. The syntax is
+     * {@code [package.]Type[.Nested | $Nested][#member][(ParamType, ...)]};
+     * see {@link SymbolLookup}. A buffer declaration carries the site of
+     * its name, which the position queries accept.
+     *
+     * @param symbol declaration name
+     * @return declarations, never empty
+     * @throws IllegalArgumentException when the name is malformed or matches nothing
+     */
+    public List<Declaration> locate(final String symbol) {
+        SymbolLookup lookup = features.symbolLookup();
+        List<SymbolLookup.Match> matches = matches(symbol);
+        Map<String, Integer> labels = new HashMap<>();
+        for (SymbolLookup.Match match : matches) {
+            labels.merge(lookup.label(match), 1, Integer::sum);
+        }
+        List<Declaration> found = new ArrayList<>();
+        for (SymbolLookup.Match match : matches) {
+            String label = lookup.label(match);
+            // overloads whose parameter types share a simple name keep the packages
+            if (labels.get(label) > 1) {
+                label = lookup.label(match, true);
+            }
+            Range range = lookup.nameRange(match, encoding());
+            Site site = range == null ? null : toSite(match.document().getUri(), range);
+            found.add(new Declaration(label, !match.inSource(), site, match.node() instanceof ConstructorNode));
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * Hover markdown for every declaration {@code symbol} names. The
+     * answer is rendered from the declaration, so a classpath class or
+     * method is described as well. A classpath class is read, not
+     * initialized.
+     *
+     * @param symbol declaration name, as for {@link #locate}
+     * @return markdown, one section for each declaration
+     * @throws IllegalArgumentException when the name is malformed or matches nothing
+     */
+    public String describeSymbol(final String symbol) {
+        return features.symbolLookup().markdown(matches(symbol));
+    }
+
+    /**
+     * Call signatures of every method or constructor {@code symbol} names.
+     * A type lists its constructors. A field or property has none.
+     *
+     * @param symbol declaration name, as for {@link #locate}
+     * @return signatures; the active indexes are 0
+     * @throws IllegalArgumentException when the name is malformed or matches nothing
+     */
+    public SignatureSet signaturesOf(final String symbol) {
+        List<Signature> signatures = features.symbolLookup().signatures(matches(symbol)).stream()
+                .map(GroovyLanguageEngine::toSignature)
+                .toList();
+        return new SignatureSet(0, 0, List.copyOf(signatures));
+    }
+
+    private List<SymbolLookup.Match> matches(final String symbol) {
+        // recompile() no-ops when nothing changed; see ensureFresh
+        context.recompile();
+        List<SymbolLookup.Match> matches = features.symbolLookup().find(symbol, context.getSnapshot());
+        if (matches.isEmpty()) {
+            throw new IllegalArgumentException("symbol not found");
+        }
+        return matches;
+    }
+
+    /**
+     * The declarations of an open buffer as a tree: each type with its
+     * members and nested types, and a script with its methods and
+     * top-level variables. A node carries the range of the whole
+     * declaration, the range of its name, and the name {@link #locate}
+     * accepts for it.
+     * <p>
+     * The tree is the one the session compiled, so no query compiles
+     * anything. That compile stops before the phase in which most
+     * transforms add their members. With {@code includeGenerated} the
+     * members listed for such a transform are the placeholders its
+     * stubber leaves, and a transform without a stubber shows only what
+     * it has added by semantic analysis.
+     *
+     * @param uri buffer identity
+     * @param maxDepth levels to list: 1 is top-level types only
+     * @param includeGenerated whether to list members the source does not write
+     * @param maxNodes most nodes to return, parents before children, in document order
+     * @return the tree, empty when the buffer did not parse
+     */
+    public Outline outline(final URI uri, final int maxDepth, final boolean includeGenerated, final int maxNodes) {
+        TextDocument document = documentAt(uri);
+        CompiledDocument compiled = context.getSnapshot().get(document);
+        if (compiled == null || compiled.getModule() == null) {
+            return new Outline(document.getUri(), null, List.of(), false);
+        }
+        OutlineService.Outline found = features.outline().outline(compiled, maxDepth, includeGenerated, maxNodes,
+                encoding());
+        return new Outline(compiled.getUri(), found.packageName(), toOutlineNodes(found.nodes()), found.truncated());
+    }
+
+    private static List<OutlineNode> toOutlineNodes(final List<OutlineService.Node> nodes) {
+        List<OutlineNode> mapped = new ArrayList<>();
+        for (OutlineService.Node node : nodes) {
+            mapped.add(new OutlineNode(node.name(), node.kind(), node.detail(), node.modifiers(), node.annotations(),
+                    node.symbol(), toSpan(node.range()), toSpan(node.selection()), node.generated(),
+                    node.generatedBy(), toOutlineNodes(node.children())));
+        }
+        return List.copyOf(mapped);
+    }
+
+    private static Span toSpan(final Range range) {
+        return range == null ? null : new Span(range.getStart().getLine(), range.getStart().getCharacter(),
+                range.getEnd().getLine(), range.getEnd().getCharacter());
+    }
+
+    /**
      * Indent-only format of an open buffer.
      *
      * @param uri buffer identity
@@ -959,6 +1084,48 @@ public final class GroovyLanguageEngine implements AutoCloseable {
      */
     public record Site(URI uri, int startLine, int startCharacter, int endLine, int endCharacter,
                        String snippet) {
+    }
+
+    /**
+     * A declaration found by name. {@code label} is its qualified name.
+     * {@code site} is where a buffer names it, and is {@code null} for a
+     * classpath declaration and for a class the source does not name,
+     * such as the class of a script. {@code constructor} marks a
+     * constructor, which is called by the name of its class.
+     */
+    public record Declaration(String label, boolean classpath, Site site, boolean constructor) {
+    }
+
+    /**
+     * The declarations of one buffer. {@code packageName} is {@code null}
+     * for the default package. {@code truncated} says the node limit left
+     * declarations out.
+     */
+    public record Outline(URI uri, String packageName, List<OutlineNode> nodes, boolean truncated) {
+    }
+
+    /**
+     * One declaration of an {@link Outline}. {@code kind} is one of
+     * {@code class}, {@code interface}, {@code trait}, {@code enum},
+     * {@code record}, {@code script}, {@code property}, {@code field},
+     * {@code method}, {@code constructor}, {@code recordComponent} and
+     * {@code variable}. {@code detail} is a type, a signature or the
+     * supertypes. {@code symbol} is the name {@link #locate} accepts, and
+     * {@code selection} is where the buffer writes the name; either is
+     * {@code null} when there is none. A {@code generated} node is not
+     * written in the source: {@code generatedBy} is the annotation that
+     * produced it, and its {@code range} is where the source writes that
+     * annotation. Either is {@code null} when it is not known.
+     */
+    public record OutlineNode(String name, String kind, String detail, List<String> modifiers,
+                              List<String> annotations, String symbol, Span range, Span selection,
+                              boolean generated, String generatedBy, List<OutlineNode> children) {
+    }
+
+    /**
+     * A range in 0-based UTF-16 coordinates. The end is exclusive.
+     */
+    public record Span(int startLine, int startCharacter, int endLine, int endCharacter) {
     }
 
     /**
