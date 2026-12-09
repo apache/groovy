@@ -48,6 +48,7 @@ groovymcp [--stdio] [--root <dir>] [--classpath <path>] [--version] [--help]
 
 `--stdio` is accepted and changes nothing. Stdio is the only transport.
 `--root` confines every `path` argument to that directory. The directory is not scanned.
+A file has to be inside the root after symlinks are followed. A root given through a symlink also accepts the real paths the server reports.
 Without `--root`, `path` is rejected and in-memory `text` still works.
 `--classpath` is a compile classpath, separated by the platform path separator. It is not a list of sources.
 `--help` prints usage and exits 0, including when other arguments are present.

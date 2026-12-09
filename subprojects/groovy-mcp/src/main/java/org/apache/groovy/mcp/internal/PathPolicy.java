@@ -24,9 +24,12 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 
 /**
- * Confines file access to one workspace root. The lexical path and the
- * real path both have to stay inside the root, so a symlink cannot step
- * outside it. The root is not walked.
+ * Confines file access to one workspace root. The real path has to stay
+ * inside the root's real path, so a symlink cannot step outside it. The
+ * path as written has to be under the root as given or under its real
+ * path, so a root reached through a symlink, such as {@code /tmp} on
+ * macOS, still accepts the real-path URIs the server reports. The root is
+ * not walked.
  */
 public final class PathPolicy {
 
@@ -74,7 +77,7 @@ public final class PathPolicy {
             throw new ToolFailure("path is outside the workspace root");
         }
         Path absolute = path.toAbsolutePath().normalize();
-        if (!inside(root, absolute)) {
+        if (!underRoot(absolute)) {
             throw new ToolFailure("path is outside the workspace root");
         }
         return realInside(absolute);
@@ -94,10 +97,21 @@ public final class PathPolicy {
             throw new ToolFailure("path is not valid");
         }
         Path absolute = (candidate.isAbsolute() ? candidate : root.resolve(candidate)).normalize();
-        if (!inside(root, absolute)) {
+        if (!underRoot(absolute)) {
             throw new ToolFailure("path is outside the workspace root");
         }
         return absolute;
+    }
+
+    private boolean underRoot(final Path absolute) {
+        if (inside(root, absolute)) {
+            return true;
+        }
+        try {
+            return inside(root.toRealPath(), absolute);
+        } catch (IOException ex) {
+            return false;
+        }
     }
 
     private Path realInside(final Path absolute) {
