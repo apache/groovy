@@ -272,7 +272,7 @@ public class StaticTypesMethodReferenceExpressionWriter extends MethodReferenceE
         methodCall.setMethodTarget(mn);
         methodCall.putNodeMetaData(StaticTypesMarker.DIRECT_METHOD_CALL_TARGET, mn);
 
-        String methodName = "class$" + classType.getNameWithoutPackage() + "$" + mn.getName() + "$" + System.nanoTime();
+        String methodName = createSyntheticMethodName("class", classType, mn.getName());
 
         ClassNode returnType = resolveClassNodeGenerics(Map.of(new GenericsType.GenericsTypeName("T"), new GenericsType(classType)), null, mn.getReturnType());
 
@@ -314,7 +314,7 @@ public class StaticTypesMethodReferenceExpressionWriter extends MethodReferenceE
         methodCall.setMethodTarget(mn);
         methodCall.putNodeMetaData(StaticTypesMarker.DIRECT_METHOD_CALL_TARGET, mn);
 
-        String methodName = "adapt$" + mn.getDeclaringClass().getNameWithoutPackage() + "$" + mn.getName() + "$" + System.nanoTime();
+        String methodName = createSyntheticMethodName("adapt", mn.getDeclaringClass(), mn.getName());
 
         MethodNode delegateMethod = addSyntheticMethod(methodName, mn.getReturnType(), methodCall, parameters, mn.getExceptions());
         if (!isStaticTarget && !mn.isStatic()) delegateMethod.setModifiers(delegateMethod.getModifiers() & ~Opcodes.ACC_STATIC);
@@ -469,6 +469,10 @@ public class StaticTypesMethodReferenceExpressionWriter extends MethodReferenceE
         controller.getSourceUnit().addFatalError(msg, node);
         // GRECLIPSE: addFatalError won't throw for quick parse
         throw new MultipleCompilationErrorsException(controller.getSourceUnit().getErrorCollector());
+    }
+
+    private String createSyntheticMethodName(final String prefix, final ClassNode owner, final String name) {
+        return prefix + "$" + owner.getNameWithoutPackage() + "$" + name + "$" + controller.getNextHelperMethodIndex();
     }
 
     //--------------------------------------------------------------------------
