@@ -30,7 +30,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Combinators for joining multiple async sources ({@code all}, {@code any},
@@ -68,31 +67,24 @@ final class AwaitCombinators {
 
     // ---- non-blocking ---------------------------------------------------
 
+    @SuppressWarnings("unchecked")
     static Awaitable<List<Object>> allAsync(Object... sources) {
         CompletableFuture<?>[] futures = toFutures(expand(sources));
-
-        // allOf is fail-fast but does not guarantee which exception propagates
-        // when several futures fail; track the temporally-first error ourselves.
-        var firstError = new AtomicReference<Throwable>();
-        for (CompletableFuture<?> future : futures) {
-            future.whenComplete((value, error) -> {
-                if (error != null) {
-                    firstError.compareAndSet(null, error);
-                }
-            });
+        if (futures.length == 0) {
+            return GroovyPromise.of(CompletableFuture.completedFuture(new ArrayList<>()));
         }
 
-        CompletableFuture<List<Object>> combined = CompletableFuture.allOf(futures)
+        // CompletableFuture.allOf waits for every source even after one fails, so race it
+        // against one future per source that settles only if that source fails. Only
+        // CompletableFuture's own stages are used, so completion through deeply nested
+        // combinators does not grow the stack.
+        CompletableFuture<?>[] racers = new CompletableFuture<?>[futures.length + 1];
+        for (int i = 0; i < futures.length; i++) {
+            racers[i] = futures[i].thenCompose(value -> new CompletableFuture<>());
+        }
+        racers[futures.length] = CompletableFuture.allOf(futures)
                 .thenApply(ignored -> getJoinedResults(futures));
-
-        CompletableFuture<List<Object>> withFirstError = combined.exceptionally(error -> {
-            Throwable first = firstError.get();
-            if (first != null && first != error && first != error.getCause()) {
-                throw asCompletionException(first);
-            }
-            throw asCompletionException(error);
-        });
-        return GroovyPromise.of(withFirstError);
+        return GroovyPromise.of(CompletableFuture.anyOf(racers).thenApply(r -> (List<Object>) r));
     }
 
     @SuppressWarnings("unchecked")
