@@ -77,6 +77,53 @@ class ReproducibleBytecodeBugs extends StaticTypeCheckingTestCase implements Sta
         }
     }
 
+    // GROOVY-12874
+    void testShouldNameVariadicMethodReferenceAdapterDeterministically() {
+        String bytecode = null
+        2.times {
+            assertScript '''
+                import java.nio.file.Files
+                import java.nio.file.Path
+
+                class Check {
+                    static long test(List<Path> paths) {
+                        paths.stream().filter(Files::isRegularFile).count()
+                    }
+                }
+
+                assert Check.test([Path.of("does-not-exist")]) == 0
+            '''
+
+            String current = astTrees['Check'][1]
+            assert current.contains('adapt$Files$isRegularFile$1(Ljava/nio/file/Path;)Z') : "Unexpected adapter method name in iteration $it"
+            assert bytecode == null || bytecode == current : "Bytecode differs in iteration $it"
+            bytecode = current
+        }
+    }
+
+    // GROOVY-12874
+    void testShouldNameClassMethodReferenceDeterministically() {
+        String bytecode = null
+        2.times {
+            assertScript '''
+                import java.util.stream.Collectors
+
+                class Check {
+                    static List<Number> test(List<Integer> numbers) {
+                        numbers.stream().map(Number::cast).collect(Collectors.toList())
+                    }
+                }
+
+                assert Check.test([1, 2, 3]) == [1, 2, 3]
+            '''
+
+            String current = astTrees['Check'][1]
+            assert current.contains('class$Number$cast$1(') : "Unexpected synthetic method name in iteration $it"
+            assert bytecode == null || bytecode == current : "Bytecode differs in iteration $it"
+            bytecode = current
+        }
+    }
+
     private static void assertOrdered(int iteration, String bytecode, String... strings) {
         int start = 0
         strings.eachWithIndex { string, index ->
