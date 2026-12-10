@@ -205,8 +205,4 @@ final class AwaitCombinators {
         }
         return results;
     }
-
-    private static CompletionException asCompletionException(Throwable error) {
-        return error instanceof CompletionException ce ? ce : new CompletionException(error);
-    }
 }

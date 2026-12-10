@@ -4900,4 +4900,23 @@ final class AsyncAwaitTest {
         '''
     }
 
+    @Test
+    void testAllReportsFirstFailureInArgumentOrderWhenAlreadyFailed() {
+        assertScript '''
+            import groovy.concurrent.Awaitable
+
+            def all = Awaitable.all(
+                Awaitable.of('a'),
+                Awaitable.failed(new IllegalStateException('first')),
+                Awaitable.failed(new IllegalArgumentException('second'))
+            )
+            try {
+                await all
+                assert false : 'should have thrown'
+            } catch (IllegalStateException e) {
+                assert e.message == 'first'
+            }
+        '''
+    }
+
 }
