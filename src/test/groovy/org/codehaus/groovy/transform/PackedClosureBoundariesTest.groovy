@@ -161,6 +161,50 @@ final class PackedClosureBoundariesTest {
         }
     }
 
+    @Test
+    void reportNamesTheFreeNameThatKeepsDynamicCodeUnpacked() {
+        // dynamic code packs only closures with no free names; the report says which name it was
+        // rather than "not eligible", and how to pack the closure anyway
+        [
+            ['implicit-this call', 'def m(List<Integer> xs) { xs.each { println it } }',                  'the implicit-this call println(...)'],
+            ['field-bound name',   'int field = 1\ndef m(List<Integer> xs) { xs.collect { it + field } }', 'the field or property field'],
+            ['this-property',      'int field = 1\ndef m(List<Integer> xs) { xs.collect { it + this.field } }', 'the property this.field'],
+            ['explicit this',      'def m() { def c = { -> this }; c() }',                                 'this'],
+        ].each { desc, body, name ->
+            def messages = reported("class C {\n${body}\n}")
+            assert messages.any { it.contains("in dynamic code, $name could be answered by a caller-set delegate") && it.contains('@PackedClosures') },
+                    "$desc: ${messages}"
+            assert !messages.any { it.contains('not eligible') }, "$desc: ${messages}"
+        }
+    }
+
+    @Test
+    void reportCountsClosuresNestedInAnotherClosure() {
+        // the outer closure isn't packed (println is a free name), and neither is the one inside it:
+        // both are reported, so the report accounts for every closure class left
+        def messages = reported('class C {\ndef m(List<List<Integer>> xss) { xss.each { xs -> println xs.collect { x -> x * 2 } } }\n}')
+        assert messages.count { it.contains('closure was not packed') } == 2, "${messages}"
+        assert messages.any { it.contains('it is nested in another closure') }, "${messages}"
+    }
+
+    @Test
+    void annotatedWarnAndStrictStillIgnoreNestedClosures() {
+        // no nested closure can be packed yet, so WARN and STRICT don't report one
+        def cu = compile('@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)\n'
+                + 'class C {\ndef m(List<List<Integer>> xss) { xss.collect { xs -> xs.collect { x -> x * 2 } } }\n}')
+        assert !cu.errorCollector.hasErrors()
+    }
+
+    /** the closure packing report's warnings for a source, with the report property on */
+    private static List<String> reported(String src) {
+        System.setProperty(CompilerConfiguration.CLOSURE_PACKING_REPORT, 'true')
+        try {
+            (compile(src).errorCollector.warnings ?: [])*.message.findAll { it.contains('closure packing') }
+        } finally {
+            System.clearProperty(CompilerConfiguration.CLOSURE_PACKING_REPORT)
+        }
+    }
+
     private static boolean packs(String src) {
         compile(src).classes.every { !it.name.contains('_closure') }
     }
