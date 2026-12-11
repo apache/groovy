@@ -1337,6 +1337,8 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         }
 
         final Object[] arguments = originalArguments == null ? EMPTY_ARGUMENTS : originalArguments;
+        // a packed closure's literal is checked against the cast types, which getMetaMethod unwraps
+        final Object[] castArguments = (object instanceof PackedClosure && hasCast(arguments)) ? arguments.clone() : null;
 
         MetaMethod method = getMetaMethod(sender, object, methodName, isCallToSuper, arguments);
 
@@ -1352,14 +1354,17 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                     return ownerMetaClass.invokeMethod(owner, methodName, ((CurriedClosure) closure).getUncurriedArguments(arguments));
                 } else if (closure instanceof PackedClosure packed && !isCallToSuper && (method == null || isPackedDoCall(method))) {
                     // nothing but the adapter's own doCall, whose parameters are erased: the
-                    // literal's declared signature decides, as on a generated closure class. One
-                    // exception: this selection refuses a lone null that no doCall takes with a
-                    // MissingMethodException, where ClosureMetaClass, whose rule the adapter follows,
-                    // raises a NullPointerException.
-                    if (arguments.length == 1 && arguments[0] == null
-                            && !new ParameterTypes(packed.getParameterTypes()).isValidMethod(arguments)) {
-                        return invokeMissingMethod(object, methodName, arguments);
-                    }
+                    // literal's declared signature decides, as on a generated closure class. A call
+                    // it does not take, as it stands or as the elements of a single List, is a
+                    // missing method for this selection, which a methodMissing answers (and which
+                    // refuses a lone null with a MissingMethodException, where ClosureMetaClass,
+                    // whose rule the adapter follows, raises a NullPointerException). An argument cast
+                    // at the call site is taken as the cast types say where the literal takes them;
+                    // where it does not, this selection goes on to the values, as it does for a
+                    // closure class through its missing-method fallback.
+                    Object[] taken = (castArguments != null) ? takenAsCast(packed, castArguments) : null;
+                    if (taken != null) return packed.dispatchAll(taken);
+                    if (!takesCall(packed, arguments)) return invokeMissingMethod(object, methodName, arguments);
                     return packed.dispatchAll(arguments);
                 }
                 if (method == null) invokeMissingMethod(object, methodName, arguments);
@@ -1592,6 +1597,57 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
     }
 
     /**
+     * The arguments of a call some of which were cast at the call site, as a packed closure's
+     * literal takes them by their cast types ({@code ParameterTypes#correctArguments} decides by
+     * those whether a value for a trailing array is the array or one element of it), or
+     * {@code null} where the literal does not take the cast types.
+     */
+    private static Object[] takenAsCast(final PackedClosure packed, final Object[] arguments) {
+        ParameterTypes signature = new ParameterTypes(packed.getParameterTypes());
+        if (!signature.isValidMethod(MetaClassHelper.convertToTypeArray(arguments))) return null;
+        Object[] corrected = signature.correctArguments(arguments);
+        MetaClassHelper.unwrap(corrected); // correctArguments unwraps only what meets a trailing array
+        return corrected;
+    }
+
+    private static boolean hasCast(final Object[] arguments) {
+        if (arguments != null) {
+            for (Object argument : arguments) {
+                if (argument instanceof Wrapper) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether this metaclass is that of a member of the {@link PackedClosure} adapter family.
+     */
+    private boolean isPackedFamily() {
+        return theClass.getSuperclass() == PackedClosure.class;
+    }
+
+    /**
+     * Drops the selection of a packed adapter's erased {@code doCall} for a call of {@code call} or
+     * {@code doCall}, so the call goes to
+     * {@link #invokeMethod(Class, Object, String, Object[], boolean, boolean)}, which decides by the
+     * literal's signature. Anything else the selection finds, such as a category method, stands.
+     */
+    private static MetaMethod withoutErasedSelection(final String methodName, final MetaMethod method) {
+        return (method != null && (CALL_METHOD.equals(methodName) || DO_CALL_METHOD.equals(methodName))
+                && isPackedDoCall(method)) ? null : method;
+    }
+
+    /**
+     * Whether a packed closure's literal takes the arguments of a call, as its generated closure
+     * class's selection would: as they stand, or, for a single {@code List}, as its elements.
+     */
+    private static boolean takesCall(final PackedClosure packed, final Object[] arguments) {
+        ParameterTypes signature = new ParameterTypes(packed.getParameterTypes());
+        return signature.isValidMethod(arguments)
+                || (arguments.length == 1 && arguments[0] instanceof List<?> list && signature.isValidMethod(list.toArray()));
+    }
+
+    /**
      * Whether this metaclass is that of {@link PackedClosure.Fixed1} or {@link PackedClosure.FixedN},
      * whose erased {@code doCall(Object)} and {@code doCall(Object...)} take a null, or no argument,
      * for every literal they serve.
@@ -1716,6 +1772,8 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      */
     public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Object[] arguments, final boolean isCallToSuper) {
         MetaMethod method = selectMethodWithCaching(sender, methodName, arguments, isCallToSuper);
+        if (!isPackedFamily()) return method;
+        if (!isCallToSuper && hasCast(arguments)) return withoutErasedSelection(methodName, method);
         if (!isPackedForNull()) return method;
         return withoutNullSelection(methodName, arguments == null || arguments.length == 0 || arguments.length == 1 && arguments[0] == null, method);
     }
@@ -1775,8 +1833,9 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      */
     public MetaMethod getMethodWithCaching(final Class sender, final String methodName, final Class<?>[] params) {
         MetaMethod method = selectMethodWithCaching(sender, methodName, params);
-        if (!isPackedForNull()) return method;
-        return withoutNullSelection(methodName, params == null || params.length == 0 || params.length == 1 && params[0] == null, method);
+        // classic call sites select by these classes, where a cast argument's is its cast type,
+        // which nothing tells from a value's own class
+        return isPackedFamily() ? withoutErasedSelection(methodName, method) : method;
     }
 
     private MetaMethod selectMethodWithCaching(final Class sender, final String methodName, final Class<?>[] params) {

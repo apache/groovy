@@ -1612,13 +1612,23 @@ closure of other than one parameter and for none of one parameter. So, packed:
   binds as one element (`{ Object... a -> }((Object) null)` binds `[null]`).
   Both were taken as the value alone. A single list cast to `List` for a
   signature that does not take one is destructured; a closure class throws
-  `ClassCastException` there.
+  `ClassCastException` there. `(List) null` is a `MissingMethodException`, and
+  so is `(List) ['x']` for `{ ArrayList a -> }`: a `List` is not an
+  `ArrayList`, so the list is one to destructure, and `'x'` is no `ArrayList`
+  either. Both bound the value. `(GString[]) null` for
+  `{ String... a -> }` binds `null`, the array; it bound an empty array. The same
+  holds from classic call sites (`groovy-callsite`, with invokedynamic
+  switched off).
 - With `ExpandoMetaClass.enableGlobally()`, a packed closure has an
   `ExpandoMetaClass` and now follows the same rules as a closure class with
   one. There a lone `null` no signature takes is a `MissingMethodException`,
   not a `NullPointerException`. Before, `{ int i -> }()` and
   `{ int i -> }(null)` from dynamic code threw `GroovyCastException`, and the
-  `GString` of `{ String a, String b -> }(['a', "${x}"])` was converted.
+  `GString` of `{ String a, String b -> }(['a', "${x}"])` was converted. An
+  argument cast at the call site is taken by its cast types where the literal
+  takes them, and by its value where it does not, as by a closure class with
+  an `ExpandoMetaClass`: `{ Object... a -> }((Object) null)` binds `[null]`,
+  and `{ int i -> }((Object) null)` is a `MissingMethodException`.
 
 **Who is affected.** Code that called packed closures with a single list, a
 lone `null`, a number of another type than the parameter's, or an argument

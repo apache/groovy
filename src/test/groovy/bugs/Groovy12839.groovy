@@ -155,6 +155,10 @@ final class Groovy12839 {
     /** The dynamic routes with the argument cast to {@code Object} at the call site. */
     private static final List<String> OBJECT_CAST_ROUTES = ['dynamicCallAsObject', 'dynamicParenthesesAsObject', 'dynamicDoCallAsObject']
 
+    /** The dynamic routes with the argument cast to {@code String} at the call site, once or twice. */
+    private static final List<String> STRING_CAST_ROUTES = ['dynamicCallAsString', 'dynamicParenthesesAsString', 'dynamicDoCallAsString',
+                                                            'dynamicDoCallTwiceAsString']
+
     /** Routes that spread a list of arguments into the call. */
     private static final List<String> SPREAD_ROUTES = ['callSpread', 'dynamicSpread', 'dynamicDoCallSpread']
 
@@ -209,6 +213,12 @@ final class Groovy12839 {
     /** A category whose method answers a call of {@code doCall} without arguments on any closure. */
     static final class DoCallCategory {
         static Object doCall(Closure self) { 'category' }
+    }
+
+    /** A category whose methods answer calls of {@code doCall} with one or two {@code String} arguments on any closure. */
+    static final class StringDoCallCategory {
+        static Object doCall(Closure self, String s) { 'category:' + s }
+        static Object doCall(Closure self, String a, String b) { 'category:' + a + '|' + b }
     }
 
     private static String source(String annotations) {
@@ -275,6 +285,11 @@ final class Groovy12839 {
                 static Object dynamicParenthesesAsObject(Closure c, Object a) { c((Object) a) }
                 static Object dynamicDoCallAsObject(Closure c, Object a) { c.doCall((Object) a) }
                 static Object dynamicDoCallAsList(Closure c, Object a) { c.doCall((List) a) }
+                static Object dynamicParenthesesAsGStrings(Closure c, Object a) { c((GString[]) a) }
+                static Object dynamicCallAsString(Closure c, Object a) { c.call((String) a) }
+                static Object dynamicParenthesesAsString(Closure c, Object a) { c((String) a) }
+                static Object dynamicDoCallAsString(Closure c, Object a) { c.doCall((String) a) }
+                static Object dynamicDoCallTwiceAsString(Closure c, Object a) { c.doCall((String) a, (String) a) }
                 static Object dynamicSpread(Closure c, Object a) { c(*a) }
                 static Object dynamicDoCallSpread(Closure c, Object a) { c.doCall(*a) }
             }
@@ -338,24 +353,25 @@ final class Groovy12839 {
         if (perturbation == 'instance') {
             closures.each { name, closure -> closure.metaClass = new DelegatingMetaClass(closure.metaClass) }
         }
+        // in scope for the call alone: a category could answer the closures this method runs on
+        Class category = [category: PerturbingCategory, 'doCall category': DoCallCategory,
+                          'String doCall category': StringDoCallCategory][perturbation]
         Map<String, String> outcomes = [:]
-        Closure run = { -> closures.each { name, closure ->
+        closures.each { name, closure ->
             arguments.each { label, make ->
                 if (!applies(name, label)) return
                 routes.each { route ->
                     String result = outcome { ->
                         Object argument = make.maximumNumberOfParameters == 1 ? make(request) : make()
-                        (route.startsWith('call') ? statics : dynamics)."$route"(closure, argument)
+                        Closure call = { -> (route.startsWith('call') ? statics : dynamics)."$route"(closure, argument) }
+                        category == null ? call() : GroovyCategorySupport.use(category) { ->
+                            assertTrue(GroovyCategorySupport.hasCategoryInCurrentThread())
+                            call()
+                        }
                     }
                     outcomes["$name <- $label via $route".toString()] = result.replaceAll(/@[0-9a-f]+/, '@')
                 }
             }
-        } }
-        if (perturbation in ['category', 'doCall category']) {
-            Class category = perturbation == 'category' ? PerturbingCategory : DoCallCategory
-            GroovyCategorySupport.use(category) { -> assertTrue(GroovyCategorySupport.hasCategoryInCurrentThread()); run() }
-        } else {
-            run()
         }
         outcomes
     }
@@ -532,6 +548,8 @@ final class Groovy12839 {
             assertSameOutcomes(unpacked, packed, LISTS + [null: { -> null }], all, ROUTES)
             assertSameOutcomes(unpacked, packed, SCALARS, { String name, String label -> !name.startsWith('array') }, ROUTES)
             assertSameOutcomes(unpacked, packed, [none: { -> null }], all, NO_ARGUMENT_ROUTES)
+            assertSameOutcomes(unpacked, packed, LISTS + [null: { -> null }], all, OBJECT_CAST_ROUTES)
+            assertSameOutcomes(unpacked, packed, SCALARS, { String name, String label -> !name.startsWith('array') }, OBJECT_CAST_ROUTES)
         } finally {
             ExpandoMetaClass.disableGlobally()
             FAMILY.each { GroovySystem.metaClassRegistry.removeMetaClass(it) }
@@ -565,5 +583,61 @@ final class Groovy12839 {
         assertEquals(IllegalStateException.name, outcome { -> closures['two String'].call("${-> throw new IllegalStateException()}", 'b') })
         assertEquals(IllegalStateException.name, outcome { -> closures['one String'].call("${-> throw new IllegalStateException()}") })
         assertEquals("${MissingMethodException.name}ArrayList[String:a, Integer:1]".toString(), outcome { -> closures['array String...'].call('a', 1) })
+    }
+
+    // a category method that takes the cast argument answers the call on a closure class, and on a
+    // packed closure. Left out: a closure class's own doCall(String) hides a category
+    // doCall(Closure, String) of the same parameter types, which the packed adapter's erased
+    // doCall(Object) does not; that difference predates closure argument adaptation
+    @ParameterizedTest
+    @CsvSource(["''", '@groovy.transform.CompileStatic'])
+    void testCategoryDoCallMethodWithACastArgument(String mode) {
+        Closure<Boolean> noTie = { String name, String label -> !(name.startsWith('one String') || name == 'two String') }
+        Map<String, Closure> strings = ["'x'": { -> 'x' }, 'GString': { -> "g${1}" }]
+        assertSameOutcomes(mode, 'annotation', strings, noTie, STRING_CAST_ROUTES + OBJECT_CAST_ROUTES, 'String doCall category')
+        def (Map<String, Closure> closures, Class statics, Class dynamics) = packed(mode, 'annotation')
+        GroovyCategorySupport.use(StringDoCallCategory) { ->
+            assertEquals('category:x', dynamics.dynamicDoCallAsString(closures['one Object'], 'x'))
+            assertEquals('category:x|x', dynamics.dynamicDoCallTwiceAsString(closures['two untyped'], 'x'))
+        }
+    }
+
+    // a null cast to List is no list to destructure, and a list cast to List is selected for as a
+    // List, which an ArrayList parameter does not take, so its elements are; a null cast to an
+    // array type is that array. (Where an ArrayList parameter takes a list's elements, a closure
+    // class throws the ClassCastException testArgumentCastAtTheCallSite describes.)
+    @ParameterizedTest
+    @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
+    void testNullCastToAListOrArrayType(String mode, String how) {
+        assertSameOutcomes(mode, how, [null: { -> null }], { name, label -> true }, ['dynamicDoCallAsList', 'dynamicParenthesesAsGStrings'])
+        assertSameOutcomes(mode, how, LISTS, { String name, String label -> name == 'one ArrayList' && label == "['four']" }, ['dynamicDoCallAsList'])
+        def (Map<String, Closure> closures, Class statics, Class dynamics) = packed(mode, how)
+        assertEquals('SV:null', dynamics.dynamicParenthesesAsGStrings(closures['array String...'], null))
+        assertEquals("${MissingMethodException.name}ArrayList[ArrayList[String:four]]".toString(),
+            outcome { -> dynamics.dynamicDoCallAsList(closures['one ArrayList'], ['four']) })
+    }
+
+    // with ExpandoMetaClass, a methodMissing answers a call that no doCall of the literal takes by
+    // its number of arguments, on a closure class and on a packed closure alike
+    @ParameterizedTest
+    @CsvSource(["''", '@groovy.transform.CompileStatic'])
+    void testMethodMissingUnderExpandoMetaClass(String mode) {
+        ExpandoMetaClass.enableGlobally()
+        try {
+            FAMILY.each { GroovySystem.metaClassRegistry.removeMetaClass(it) }
+            List unpackedClasses = compile(mode, false), packedClasses = compile("$mode @groovy.transform.PackedClosures", false)
+            Closure missing = { String name, args -> 'missing:' + name }
+            instantiate(unpackedClasses)[0].each { name, Closure closure -> closure.getClass().metaClass.methodMissing = missing }
+            FAMILY.each { it.metaClass.methodMissing = missing }
+            List unpacked = instantiate(unpackedClasses), packed = instantiate(packedClasses)
+            Closure<Boolean> one = { String name, String label -> name in ['none', 'two untyped', 'two String', 'three untyped'] }
+            assertSameOutcomes(unpacked, packed, ["'x'": { -> 'x' }], one, ROUTES)
+            Closure<Boolean> two = { String name, String label -> name in ['none', 'one String', 'one untyped', 'three untyped'] }
+            assertSameOutcomes(unpacked, packed, ["'a', 'b'": { -> ['a', 'b'] }], two, ['dynamicSpread', 'dynamicDoCallSpread'])
+            assertEquals('missing:doCall', packed[2].dynamicDoCall(packed[0]['two String'], 'x'))
+        } finally {
+            ExpandoMetaClass.disableGlobally()
+            FAMILY.each { GroovySystem.metaClassRegistry.removeMetaClass(it) }
+        }
     }
 }
