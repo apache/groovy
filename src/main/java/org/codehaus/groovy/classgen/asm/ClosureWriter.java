@@ -419,12 +419,27 @@ public class ClosureWriter {
      * Conservative: any doubt returns {@code false} (keep the closure as a class).
      */
     private boolean isSyntacticallyDelegateIndependent(final ClosureExpression expression) {
+        return freeName(expression) == null;
+    }
+
+    /**
+     * The first name in the closure's body that a caller-set delegate could intercept, described for a
+     * decline report (e.g. {@code "the implicit-this call println(...)"}), or {@code null} if there is
+     * none: see {@link #isSyntacticallyDelegateIndependent}. A closure with no code has no proof and is
+     * described as such.
+     */
+    private String freeName(final ClosureExpression expression) {
         Statement code = expression.getCode();
-        if (code == null) return false;
-        boolean[] dependent = {false};
+        if (code == null) return "no code to check";
+        String[] found = {null};
+        boolean[] dependent = {false}; // the walk continues past the first, as before; only the first is described
         code.visit(new CodeVisitorSupport() {
+            private void note(final String what) {
+                dependent[0] = true;
+                if (found[0] == null) found[0] = what;
+            }
             @Override public void visitMethodCallExpression(final MethodCallExpression call) {
-                if (call.isImplicitThis()) dependent[0] = true; // foo() -> could be a delegate method
+                if (call.isImplicitThis()) note("the implicit-this call " + call.getMethodAsString() + "(...)"); // foo() -> could be a delegate method
                 super.visitMethodCallExpression(call);
             }
             @Override public void visitPropertyExpression(final PropertyExpression pexp) {
@@ -435,12 +450,12 @@ public class ClosureWriter {
                 Expression obj = pexp.getObjectExpression();
                 if (pexp.isImplicitThis()
                         || (obj instanceof VariableExpression && ((VariableExpression) obj).isThisExpression())) {
-                    dependent[0] = true;
+                    note("the property " + pexp.getText());
                 }
                 // Outer.this/Outer.super read the closure's this object (GROOVY-12670)
                 String name = pexp.getPropertyAsString();
                 if (obj instanceof ClassExpression && ("this".equals(name) || "super".equals(name))) {
-                    dependent[0] = true;
+                    note(pexp.getText());
                 }
                 super.visitPropertyExpression(pexp);
             }
@@ -450,16 +465,15 @@ public class ClosureWriter {
                 // closure resolves it through the delegate chain first under DELEGATE_FIRST, and
                 // through the MOP (e.g. an ExpandoMetaClass property) -- as is a DynamicVariable
                 Variable av = ve.getAccessedVariable();
-                if (av instanceof DynamicVariable || av instanceof FieldNode || av instanceof PropertyNode) {
-                    dependent[0] = true;
-                }
+                if (av instanceof DynamicVariable) note("the free name " + ve.getName());
+                else if (av instanceof FieldNode || av instanceof PropertyNode) note("the field or property " + ve.getName());
                 // explicit this (this, this.m(), this.@f, this.&m) is the closure's this object,
                 // which rehydrate replaces; the hoisted body's receiver cannot follow (GROOVY-12670)
-                if (ve.isThisExpression()) dependent[0] = true;
+                if (ve.isThisExpression()) note("this");
                 super.visitVariableExpression(ve);
             }
         });
-        return !dependent[0];
+        return dependent[0] ? found[0] : null;
     }
 
     /**
@@ -524,6 +538,14 @@ public class ClosureWriter {
             return "it calls a method on a closure object (a Closure method such as memoize(), or an Object or GDK "
                     + "method such as toString() in a nested closure, which asks the closure first)";
         }
+        if (annotatedMode() == null) {
+            // the flag packs dynamic code only where no name could reach a delegate
+            String name = freeName(expression);
+            if (name != null) {
+                return "in dynamic code, " + name + " could be answered by a caller-set delegate "
+                        + "(@PackedClosures on the method or class packs it, with a runtime delegate guard)";
+            }
+        }
         return null;
     }
 
@@ -581,12 +603,15 @@ public class ClosureWriter {
      * automatic {@code groovy.target.closure.pack} path is lenient by default, but setting
      * {@code groovy.target.closure.pack.report=true} alongside it surfaces every decline (with its
      * reason) as a warning — the operational way to see where the packability boundary falls in a
-     * real codebase before opting scopes in or out. A nested closure is a structural decline (its
-     * enclosing context is a generated function, not the owner class), so it is not reported.
+     * real codebase before opting scopes in or out. Build tools that don't show compiler warnings (Gradle
+     * shows only errors) can have them printed with {@code groovy.compiler.warnings=stderr}. A nested closure is a structural decline (its
+     * enclosing context is a generated function, not the owner class): the report counts it, so that it
+     * accounts for every closure class left, but {@code @PackedClosures(mode = WARN | STRICT)} does not,
+     * since no nested closure can be packed yet.
      */
     private void reportUnpacked(final ClosureExpression expression) {
-        if (controller.isInGeneratedFunction()) return;
-        PackMode mode = annotatedMode();
+        boolean nested = controller.isInGeneratedFunction();
+        PackMode mode = nested ? null : annotatedMode();
         if (mode == null) {
             if (SystemUtil.getBooleanSafe(CompilerConfiguration.CLOSURE_PACKING)
                     && SystemUtil.getBooleanSafe(CompilerConfiguration.CLOSURE_PACKING_REPORT)) {
@@ -660,6 +685,9 @@ public class ClosureWriter {
         }
         String triggerReason = triggerDeclineReason(expression);
         if (triggerReason != null) return triggerReason;
+        if (controller.isInGeneratedFunction()) {
+            return "it is nested in another closure (packing a nested closure needs owner retargeting, not yet supported)";
+        }
         // before the escape gate: a field initializer is also a field store in the constructor it is inlined into
         if (isFieldInitializer(expression)) {
             return "it initialises a field (a visible escape: the closure outlives its construction context)";
