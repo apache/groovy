@@ -3963,6 +3963,33 @@ final class ParserNegativeSyntaxTest {
         expectContains 'def y = (Math.max(1, 2))\ndef z = 1 +', "Unexpected input: '+' @ line 2, column 11."
     }
 
+    // GROOVY-12875
+    @Test
+    void 'paren groups after a syntax error are not missing parens'() {
+        // a nested call, a condition, a primitive-typed parameter and a record
+        // header all read as `( type <expr>` to the cast scan, but the parser
+        // fails before it gets to any of them
+        expectParseError 'def x = )\nprintln(foo(1))', '''\
+            |Unexpected ')' @ line 1, column 9.
+            |   def x = )
+            |           ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectParseError 'def x = 1 +* 2\nif (isOk(1)) {}', '''\
+            |Unexpected input: '+' @ line 1, column 11.
+            |   def x = 1 +* 2
+            |             ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains 'def x = ]\nvoid m(int a) {}', "Unexpected ']' @ line 1, column 9."
+        expectContains 'def x = )\nrecord Circle(double radius) {}', "Unexpected ')' @ line 1, column 9."
+        expectContains 'def x = )\nout.print(foo(1) { 2 })', "Unexpected ')' @ line 1, column 9."
+        // here the failure is at the '[', whose group ends before the call
+        expectContains 'def x = [1 2]\nprintln(foo(1))', "Unexpected input: '[1 2' @ line 1, column 12."
+    }
+
     // GROOVY-12695: a primitive type name where a variable name belongs is named,
     // with the caret on the name, whichever declaration form is used
 
