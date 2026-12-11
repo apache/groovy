@@ -156,6 +156,56 @@ public class FileSystemCompilerTest {
                 "expected the demoted (level-1) property-override warning at default level but got: " + warnings);
     }
 
+    // groovy.warnings.output: groovyc prints its warnings once, to stderr by default, to stdout, or not at all
+    @Test
+    public void testCommandLineWarningsGoToStderrByDefaultAndOnlyOnce(@TempDir Path dir) throws Exception {
+        String[] printed = commandLineWarnings(dir, null);
+        assertEquals(1, count(printed[0], "cannot override final method getFoo"), "stderr: " + printed[0]);
+        assertTrue(printed[1].isEmpty(), "stdout: " + printed[1]);
+        // asking for stderr as well doesn't print them twice
+        printed = commandLineWarnings(dir, "stderr");
+        assertEquals(1, count(printed[0], "cannot override final method getFoo"), "stderr: " + printed[0]);
+    }
+
+    @Test
+    public void testCommandLineWarningsToStdout(@TempDir Path dir) throws Exception {
+        String[] printed = commandLineWarnings(dir, "stdout");
+        assertTrue(printed[0].isEmpty(), "stderr: " + printed[0]);
+        assertEquals(1, count(printed[1], "cannot override final method getFoo"), "stdout: " + printed[1]);
+    }
+
+    @Test
+    public void testCommandLineWarningsOff(@TempDir Path dir) throws Exception {
+        String[] printed = commandLineWarnings(dir, "false");
+        assertTrue(printed[0].isEmpty() && printed[1].isEmpty(), "stderr: " + printed[0] + ", stdout: " + printed[1]);
+    }
+
+    /** groovyc on a source with a warning, with groovy.warnings.output set as given (null: unset): [stderr, stdout] */
+    private static String[] commandLineWarnings(Path dir, String output) throws Exception {
+        File file = dir.resolve("OverrideDemo.groovy").toFile();
+        Files.write(file.toPath(), ("abstract class A { final String getFoo() { 'A' } }\n"
+                + "class OverrideDemo extends A { final String foo = 'C' }\n").getBytes(StandardCharsets.UTF_8));
+        java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream(), out = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream oldErr = System.err, oldOut = System.out;
+        if (output != null) System.setProperty(CompilerConfiguration.WARNINGS_OUTPUT, output);
+        try {
+            System.setErr(new java.io.PrintStream(err, true));
+            System.setOut(new java.io.PrintStream(out, true));
+            FileSystemCompiler.commandLineCompile(new String[]{file.getPath(), "-d", dir.toString()}, false);
+        } finally {
+            System.setErr(oldErr);
+            System.setOut(oldOut);
+            System.clearProperty(CompilerConfiguration.WARNINGS_OUTPUT);
+        }
+        return new String[]{err.toString(StandardCharsets.UTF_8), out.toString(StandardCharsets.UTF_8)};
+    }
+
+    private static int count(String text, String part) {
+        int n = 0;
+        for (int i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + part.length())) n++;
+        return n;
+    }
+
     private static CompilerConfiguration warningEmittingConfiguration() {
         CompilerConfiguration configuration = new CompilerConfiguration();
         configuration.addCompilationCustomizers(new CompilationCustomizer(CompilePhase.CANONICALIZATION) {

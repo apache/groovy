@@ -201,8 +201,25 @@ public class FileSystemCompiler {
         fileNameErrors = fileNameErrors && !validateFiles(filenames);
 
         if (!fileNameErrors) {
-            doCompilation(configuration, null, filenames, lookupUnnamedFiles, new PrintWriter(System.err, true));
+            // groovyc prints the warnings itself, once, after a successful compile: to stderr unless
+            // groovy.warnings.output says stdout or false; the unit then doesn't print them as well
+            PrintWriter warnings = warningWriter(configuration.getWarningsOutput());
+            configuration.setWarningsOutput("false");
+            doCompilation(configuration, null, filenames, lookupUnnamedFiles, warnings);
         }
+    }
+
+    /**
+     * Where {@code groovyc} prints warnings: stderr unless the configuration's
+     * {@link CompilerConfiguration#getWarningsOutput() warnings output} says {@code stdout}, or
+     * {@code false} for not at all.
+     *
+     * @param output the configuration's setting: {@code stderr}, {@code stdout}, {@code false} or null (unset)
+     * @return the writer, or null for no warning output
+     */
+    static PrintWriter warningWriter(String output) {
+        if ("false".equals(output)) return null;
+        return new PrintWriter("stdout".equals(output) ? System.out : System.err, true);
     }
 
     /**
