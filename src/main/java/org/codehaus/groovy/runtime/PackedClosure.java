@@ -885,12 +885,11 @@ public abstract class PackedClosure extends Closure<Object> {
         if (arity == 1) return dispatchOne(coerceSole(provided[0]));
         Class<?>[] types = parameterTypes;
         if (arity == 2 && captured.length == 0) {
-            Object a, b;
-            try {
-                a = coerceArg(provided[0], types[0]);
-                b = coerceArg(provided[1], types[1]);
-            } catch (RuntimeException e) {
-                throw refused(e, provided);
+            Object a = provided[0], b = provided[1];
+            if (!plain(a, types[0]) || !plain(b, types[1])) {
+                Object[] converted = converted(provided, provided);
+                a = converted[0];
+                b = converted[1];
             }
             return arity2.dispatch2(id, receiver, a, b);
         }
@@ -920,14 +919,10 @@ public abstract class PackedClosure extends Closure<Object> {
     final Object dispatchTwo(final Object a, final Object b) {
         if (captured.length != 0) return dispatchArray(new Object[]{a, b}, 2);
         Class<?>[] types = parameterTypes;
-        Object ca, cb;
-        try {
-            ca = coerceArg(a, types[0]);
-            cb = coerceArg(b, types[1]);
-        } catch (RuntimeException e) {
-            throw refused(e, new Object[]{a, b});
-        }
-        return arity2.dispatch2(id, receiver, ca, cb);
+        if (plain(a, types[0]) && plain(b, types[1])) return arity2.dispatch2(id, receiver, a, b);
+        Object[] both = {a, b};
+        Object[] converted = converted(both, both);
+        return arity2.dispatch2(id, receiver, converted[0], converted[1]);
     }
 
     /** The general shape: coerce and pack {@code [owner, captured..., args...]} for the array table. */
@@ -937,36 +932,45 @@ public abstract class PackedClosure extends Closure<Object> {
         Object[] all = new Object[base + arity];
         all[0] = receiver;
         System.arraycopy(captured, 0, all, 1, captured.length);
-        Class<?>[] types = parameterTypes;
-        try {
-            for (int i = 0; i < arity; i++) {
-                all[base + i] = coerceArg(provided[i], types[i]);
-            }
-        } catch (RuntimeException e) {
-            throw refused(e, provided);
-        }
+        System.arraycopy(converted(provided, provided), 0, all, base, arity);
         return dispatcher.dispatch(id, all);
     }
 
+    // The fast test of coerceArg: an argument the parameter takes with no conversion at all.
+    private static boolean plain(final Object arg, final Class<?> t) {
+        return t == Object.class || t.isInstance(arg) || (arg == null && !t.isPrimitive());
+    }
+
     /**
-     * The exception for a call whose arguments could not all be coerced. A generated closure
-     * class selects a {@code doCall} for all the arguments before it converts any of them, so an
-     * argument no {@code doCall} takes is a {@link MissingMethodException} for the whole call,
-     * reporting the caller's arguments, even where converting an earlier argument fails too
-     * (a float infinity for a {@code BigDecimal} parameter is a {@code NumberFormatException} of
-     * {@code CachedClass#coerceArgument}). Coercion here goes argument by argument, so a failure
-     * is settled afterwards, against the whole call: a conversion failure stands only when every
-     * argument is one a {@code doCall} takes.
+     * The arguments of a call of the declared length, each as its parameter takes it. A generated
+     * closure class selects a {@code doCall} for all the arguments before it converts any of them,
+     * so a call with an argument no {@code doCall} takes is a {@link MissingMethodException}
+     * reporting the caller's arguments, and nothing is converted for it: a lazy {@code GString}
+     * is not rendered, and a conversion that would fail (a float infinity for a {@code BigDecimal}
+     * parameter) is not tried. Once the call is taken, the conversions are those of the closure
+     * class's invocation, and what one of them throws goes to the caller as it is.
      *
-     * @param failure  what coercing one of the arguments threw
-     * @param original the caller's arguments
+     * @param args     one argument per parameter; returned as it is when no argument needs converting
+     * @param original the caller's arguments, which the closure class selects by
      */
-    private RuntimeException refused(final RuntimeException failure, final Object[] original) {
-        if (failure instanceof MissingMethodException mme && mme.getType() == getClass() && "doCall".equals(mme.getMethod())
-                || !paramInfo().isValidMethod(original)) {
-            return new MissingMethodException("doCall", getClass(), original);
+    private Object[] converted(final Object[] args, final Object[] original) {
+        Class<?>[] types = parameterTypes;
+        int i = 0;
+        while (i < args.length && takesAsItIs(args[i], types[i])) i += 1;
+        if (i == args.length) return args;
+        if (!paramInfo().isValidMethod(original)) {
+            throw new MissingMethodException("doCall", getClass(), original);
         }
-        return failure;
+        Object[] converted = args.clone(); // args may be correctArguments' shared ARRAY_WITH_NULL
+        for (; i < args.length; i += 1) {
+            converted[i] = coerceArg(args[i], types[i]);
+        }
+        return converted;
+    }
+
+    // plain, or a primitive parameter's own wrapper, which the dispatch table unboxes
+    private static boolean takesAsItIs(final Object arg, final Class<?> t) {
+        return plain(arg, t) || (arg != null && t.isPrimitive() && TypeUtil.autoboxType(t).isInstance(arg));
     }
 
     // The dispatch table's case checkcasts/unboxes to the declared types; only a reference type
@@ -1097,9 +1101,8 @@ public abstract class PackedClosure extends Closure<Object> {
 
     private Object coerceArgSlow(final Object arg, final Class<?> t) {
         if (t.isPrimitive()) {
-            // no doCall applies to null for a primitive parameter (one argument among several,
-            // or the null a one-parameter closure called without arguments would default to);
-            // refused reports the caller's arguments in its place
+            // no doCall applies to null for a primitive parameter; a call with one is refused
+            // before any argument is converted (see converted), so this only guards the path
             if (arg == null) throw new MissingMethodException("doCall", getClass(), new Object[]{null});
             Class<?> ct = TypeUtil.autoboxType(t);
             return ct.isInstance(arg) ? arg : coerce(arg, ct);
@@ -1155,11 +1158,12 @@ public abstract class PackedClosure extends Closure<Object> {
         if (!closureToSam && !MetaClassHelper.isAssignableFrom(t, arg.getClass())) {
             throw new MissingMethodException("doCall", getClass(), new Object[]{arg});
         }
-        try {
-            return DefaultTypeTransformation.castToType(arg, t);
-        } catch (RuntimeException e) {
-            throw new MissingMethodException("doCall", getClass(), new Object[]{arg});
-        }
+        // taken: converted as the closure class's invocation converts it (a GString rendered for a
+        // String, a Closure made a SAM proxy), and what the conversion throws (a lazy GString's
+        // rendering) goes to the caller; a value it leaves unconverted is Method.invoke's mismatch
+        Object converted = ReflectionCache.getCachedClass(t).coerceArgument(arg);
+        if (!t.isInstance(converted)) throw new IllegalArgumentException("argument type mismatch");
+        return converted;
     }
 
     private Object doCallAdapted(Object[] provided, final int arity) {
@@ -1187,16 +1191,16 @@ public abstract class PackedClosure extends Closure<Object> {
         // ({ Object[] args -> } called with several values), and coercing each argument to its
         // declared parameter type (Closure -> SAM interface, GString -> String, number conversions)
         // as metaclass dispatch does.
-        // arguments to a zero-parameter closure are always a mismatch ({ -> } invoked by each());
-        // checked before correctArguments, which would silently drop them for a no-arg signature
-        if (arity == 0 && provided.length > 0) {
+        // The closure class selects by the caller's arguments before it adapts them, so a call its
+        // signature does not take is refused here, before correctArguments, which would drop the
+        // arguments of a zero-parameter closure ({ -> } invoked by each()) and convert a tail element
+        // no trailing array takes ({ String... a -> } called with 'a', 1) while it collects them.
+        if (!info.isValidMethod(original)) {
             throw new MissingMethodException("doCall", getClass(), original);
         }
-        try {
-            provided = info.correctArguments(provided);
-        } catch (RuntimeException ignore) {
-            // fall through to the arity check below
-        }
+        // taken, so what collecting a trailing array's elements throws (a lazy GString's rendering
+        // for a String component) goes to the caller, as from the closure class's invocation
+        provided = info.correctArguments(provided);
         // A generated closure class accepts exactly two arity adaptations beyond the vararg
         // collection above: zero arguments to a one-parameter closure ({ it -> }() and
         // { x -> }() both bind null, which correctArguments supplies), and the single-List
@@ -1206,19 +1210,10 @@ public abstract class PackedClosure extends Closure<Object> {
         if (provided.length != arity) {
             throw new MissingMethodException("doCall", getClass(), original);
         }
-        // coerced straight into the packed array, never back into provided: that may be the
-        // shared MetaClassHelper.ARRAY_WITH_NULL correctArguments returns for the missing argument
         Object[] all = new Object[base + arity];
         all[0] = receiver;
         System.arraycopy(captured, 0, all, 1, captured.length);
-        Class<?>[] types = parameterTypes;
-        try {
-            for (int i = 0; i < arity; i++) {
-                all[base + i] = coerceArg(provided[i], types[i]);
-            }
-        } catch (RuntimeException e) {
-            throw refused(e, original);
-        }
+        System.arraycopy(converted(provided, original), 0, all, base, arity);
         return dispatcher.dispatch(id, all);
     }
 }

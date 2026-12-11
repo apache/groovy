@@ -1593,6 +1593,12 @@ closure of other than one parameter and for none of one parameter. So, packed:
   rejects, such as a `float` infinity for a `BigDecimal`, throws its exception
   (`NumberFormatException` there), unless another argument of the call is one
   no signature takes, which makes it a `MissingMethodException`.
+- A call is taken or refused by all its arguments before any is converted, as
+  on a closure class. A refused call converts nothing: a lazy `GString` among
+  its arguments is not rendered, and `{ String... a -> }('a', 1)` throws
+  `MissingMethodException`, where it bound `['a', '1']`. In a call that is
+  taken, what a conversion throws, such as a lazy `GString`'s failure to
+  render, reaches the caller; it was reported as a `MissingMethodException`.
 - The conversion is the one a closure class applies when called through
   `Closure.call` (`CachedClass#coerceArgument`), on every route. A dynamic call
   site that links straight to a closure class's `doCall` converts by its own

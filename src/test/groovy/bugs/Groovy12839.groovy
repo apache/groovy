@@ -155,6 +155,23 @@ final class Groovy12839 {
     /** The dynamic routes with the argument cast to {@code Object} at the call site. */
     private static final List<String> OBJECT_CAST_ROUTES = ['dynamicCallAsObject', 'dynamicParenthesesAsObject', 'dynamicDoCallAsObject']
 
+    /** Routes that spread a list of arguments into the call. */
+    private static final List<String> SPREAD_ROUTES = ['callSpread', 'dynamicSpread', 'dynamicDoCallSpread']
+
+    /** Several arguments, by name; a lazy {@code GString} renders, or fails to, only when converted. */
+    private static final Map<String, Closure<List>> SEVERAL = [
+        "'a', 'b'"              : { -> ['a', 'b'] },
+        "'a', 1"                : { -> ['a', 1] },
+        "1, 'a'"                : { -> [1, 'a'] },
+        "'a', 'b', 1"           : { -> ['a', 'b', 1] },
+        "GString, 'b'"          : { -> ["g${1}", 'b'] },
+        'GString, 1'            : { -> ["g${1}", 1] },
+        "throwing GString, 'b'" : { -> ["${-> throw new IllegalStateException('render')}", 'b'] },
+        'throwing GString, 1'   : { -> ["${-> throw new IllegalStateException('render')}", 1] },
+        "failing GString, 'b'"  : { -> ["${-> throw new AssertionError('render')}", 'b'] },
+        'failing GString, 1'    : { -> ["${-> throw new AssertionError('render')}", 1] },
+    ]
+
     /** A single argument that is no {@code List}, by name. */
     private static final Map<String, Closure> SCALARS = [
         "'x'"     : { -> 'x' },
@@ -227,6 +244,15 @@ final class Groovy12839 {
                         throw e.cause
                     }
                 }
+                static Object callSpread(Closure c, Object a) {
+                    Object[] varargs = new Object[1]
+                    varargs[0] = ((List) a).toArray()
+                    try {
+                        CALL.invoke(c, varargs)
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.cause
+                    }
+                }
                 static Object callNone(Closure c, Object ignored) { c.call() }
                 static Object callArrayNone(Closure c, Object ignored) {
                     Object[] varargs = new Object[1]
@@ -249,6 +275,8 @@ final class Groovy12839 {
                 static Object dynamicParenthesesAsObject(Closure c, Object a) { c((Object) a) }
                 static Object dynamicDoCallAsObject(Closure c, Object a) { c.doCall((Object) a) }
                 static Object dynamicDoCallAsList(Closure c, Object a) { c.doCall((List) a) }
+                static Object dynamicSpread(Closure c, Object a) { c(*a) }
+                static Object dynamicDoCallSpread(Closure c, Object a) { c.doCall(*a) }
             }
             [Literals, Static, Dynamic, { String path -> new Request(path: path) }]
         """
@@ -297,6 +325,7 @@ final class Groovy12839 {
     /** A value as the outcomes compare it: a closure is any closure, whatever its class. */
     private static String described(Object value) {
         if (value instanceof Closure) return 'closure'
+        if (value instanceof GString) return 'GString' // rendering it may be what fails
         if (value instanceof Object[]) return value.getClass().componentType.simpleName + '[]' + value.collect { described(it) }
         if (value instanceof List) return value.getClass().simpleName + value.collect { described(it) }
         value == null ? 'null' : "${value.getClass().simpleName}:${value}"
@@ -507,5 +536,34 @@ final class Groovy12839 {
             ExpandoMetaClass.disableGlobally()
             FAMILY.each { GroovySystem.metaClassRegistry.removeMetaClass(it) }
         }
+    }
+
+    // a call is taken or refused by all its arguments before any is converted, as on a closure
+    // class: a later argument no doCall takes refuses the call without rendering an earlier lazy
+    // GString, and a trailing array does not convert an element its component type refuses; once
+    // the call is taken, what a conversion throws propagates
+    @ParameterizedTest
+    @CsvSource(["'',annotation", "'',property", '@groovy.transform.CompileStatic,annotation', '@groovy.transform.CompileStatic,property'])
+    void testSeveralArguments(String mode, String how) {
+        assertSameOutcomes(mode, how, SEVERAL, { name, label -> true }, SPREAD_ROUTES)
+
+        int renders = 0
+        GString lazy = "${-> renders += 1; 'g'}"
+        Map<String, List> refused = ['two String': [lazy, 1], 'five String': ['a', 'b', 'c', lazy, 1],
+                                     'rest String, String...': [lazy, 1], 'array String...': [lazy, 1]]
+        [evaluate(mode, false), packed(mode, how)].each { List compiled ->
+            def (Map<String, Closure> closures, Class statics, Class dynamics) = compiled
+            refused.each { name, arguments ->
+                SPREAD_ROUTES.each { route ->
+                    String result = outcome { -> (route.startsWith('call') ? statics : dynamics)."$route"(closures[name], arguments) }
+                    assertTrue(result.startsWith(MissingMethodException.name), "$name via $route: $result")
+                }
+            }
+        }
+        assertEquals(0, renders)
+        def (Map<String, Closure> closures) = packed(mode, how)
+        assertEquals(IllegalStateException.name, outcome { -> closures['two String'].call("${-> throw new IllegalStateException()}", 'b') })
+        assertEquals(IllegalStateException.name, outcome { -> closures['one String'].call("${-> throw new IllegalStateException()}") })
+        assertEquals("${MissingMethodException.name}ArrayList[String:a, Integer:1]".toString(), outcome { -> closures['array String...'].call('a', 1) })
     }
 }
