@@ -55,6 +55,7 @@ import static org.apache.groovy.parser.antlr4.GroovyParser.RBRACK
 import static org.apache.groovy.parser.antlr4.GroovyParser.RPAREN
 import static org.apache.groovy.parser.antlr4.GroovyParser.StringLiteral
 import static org.junit.jupiter.api.Assertions.assertEquals
+import static org.junit.jupiter.api.Assertions.assertNotEquals
 import static org.junit.jupiter.api.Assertions.assertNotNull
 import static org.junit.jupiter.api.Assertions.assertNull
 import static org.junit.jupiter.api.Assertions.assertTrue
@@ -433,6 +434,48 @@ final class MissingDelimiterDiagnosticTest {
         assertEquals "Missing ')'", hit.message
     }
 
+    // GROOVY-12875
+    @Test
+    void 'cast-like group after the failure was never reached'() {
+        // `(foo(1` reads as a cast to foo, but the parser failed at the extra
+        // closer on the line before it
+        def tokens = tokenStream('def x = )\nprintln(foo(1))')
+        def closer = findFirst(tokens) { it.type == RPAREN }
+        assertNull MissingDelimiterDiagnostic.locate(tokens, stubException(setOf(COMMA), closer))
+    }
+
+    @Test
+    void 'cast-like group after the failure does not hide an unclosed delimiter'() {
+        def tokens = tokenStream('1 2\nprintln(foo(1))\n[3')
+        def one = findFirst(tokens) { it.type == IntegerLiteral }
+        def hit = MissingDelimiterDiagnostic.locate(tokens, stubException(setOf(COMMA), one))
+        assertNotNull hit
+        assertEquals "Missing ']'", hit.message
+    }
+
+    @Test
+    void 'cast-like group inside the group that the offending token opens reports the paren'() {
+        // the parser names the opener of a group whose content it cannot accept
+        ['((int 1)', '[(int 1]', '{ (int 1 }', '([(int 1)])'].each { source ->
+            def tokens = tokenStream(source)
+            def opener = tokens.get(0)
+            def one = findFirst(tokens) { it.type == IntegerLiteral }
+            def hit = MissingDelimiterDiagnostic.locate(tokens, stubException(setOf(COMMA), opener))
+            assertNotNull hit, source
+            assertEquals "Missing ')'", hit.message, source
+            assertEquals one.charPositionInLine, hit.at.charPositionInLine, source
+        }
+    }
+
+    @Test
+    void 'cast-like group after the group that the offending token opens was never reached'() {
+        ['[1 2]\nprintln(foo(1))', '{ [1 2 }\nprintln(foo(1))'].each { source ->
+            def tokens = tokenStream(source)
+            def hit = MissingDelimiterDiagnostic.locate(tokens, stubException(setOf(COMMA), tokens.get(0)))
+            assertNotEquals "Missing ')'", hit?.message, source
+        }
+    }
+
     //--------------------------------------------------------------------------
     // Strategy 3 — delimiter stack
     //--------------------------------------------------------------------------
@@ -664,12 +707,12 @@ final class MissingDelimiterDiagnosticTest {
         // LPAREN + bare AT (no annotation name) → skipAnnotations returns -1 → continue
         def tokens = [tok(LPAREN, '('), tok(AT, '@')]
         assertEquals (-1), invoke('skipAnnotations', tokens, 1)
-        assertNull invoke('fromCastPattern', tokens, Integer.MAX_VALUE)
+        assertNull invoke('fromCastPattern', tokens, Integer.MAX_VALUE, Integer.MAX_VALUE)
 
         // also with EOF sentinel
         def withEof = [tok(LPAREN, '('), tok(AT, '@'), tok(Token.EOF, null)]
         assertEquals (-1), invoke('skipAnnotations', withEof, 1)
-        assertNull invoke('fromCastPattern', withEof, Integer.MAX_VALUE)
+        assertNull invoke('fromCastPattern', withEof, Integer.MAX_VALUE, Integer.MAX_VALUE)
     }
 
     @Test
@@ -677,14 +720,14 @@ final class MissingDelimiterDiagnosticTest {
         // skipAnnotations returns index == n (empty type region)
         def tokens = [tok(LPAREN, '(')]
         assertEquals 1, invoke('skipAnnotations', tokens, 1) // start==n
-        assertNull invoke('fromCastPattern', tokens, Integer.MAX_VALUE)
+        assertNull invoke('fromCastPattern', tokens, Integer.MAX_VALUE, Integer.MAX_VALUE)
     }
 
     @Test
     void 'fromCastPattern afterType at end of list without EOF sentinel'() {
         // No room for operand token → afterType >= n
         def tokens = [tok(LPAREN, '('), tok(BuiltInPrimitiveType, 'int')]
-        def hit = (MissingDelimiterDiagnostic.Hit) invoke('fromCastPattern', tokens, Integer.MAX_VALUE)
+        def hit = (MissingDelimiterDiagnostic.Hit) invoke('fromCastPattern', tokens, Integer.MAX_VALUE, Integer.MAX_VALUE)
         assertNotNull hit
         assertEquals "Missing ')'", hit.message
     }
@@ -697,7 +740,7 @@ final class MissingDelimiterDiagnosticTest {
                          [tok(LBRACK, '['), tok(IntegerLiteral, '0')]]) {
             def tokens = base + next
             // continues cast loop; no high-confidence hit → null from cast alone
-            assertNull invoke('fromCastPattern', tokens, Integer.MAX_VALUE)
+            assertNull invoke('fromCastPattern', tokens, Integer.MAX_VALUE, Integer.MAX_VALUE)
         }
     }
 
@@ -705,11 +748,11 @@ final class MissingDelimiterDiagnosticTest {
     void 'fromCastPattern well-formed cast and intersection continue'() {
         assertNull invoke('fromCastPattern', [
             tok(LPAREN, '('), tok(BuiltInPrimitiveType, 'int'), tok(RPAREN, ')'), tok(IntegerLiteral, '1')
-        ], Integer.MAX_VALUE)
+        ], Integer.MAX_VALUE, Integer.MAX_VALUE)
         assertNull invoke('fromCastPattern', [
             tok(LPAREN, '('), tok(CapitalizedIdentifier, 'A'), tok(BITAND, '&'), tok(CapitalizedIdentifier, 'B'),
             tok(RPAREN, ')'), tok(IntegerLiteral, '1')
-        ], Integer.MAX_VALUE)
+        ], Integer.MAX_VALUE, Integer.MAX_VALUE)
     }
 
     @Test
