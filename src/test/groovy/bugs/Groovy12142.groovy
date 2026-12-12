@@ -435,10 +435,14 @@ final class Groovy12142 {
      * Keeping the default Groovy methods for the {@code ClassInfo} that replaces a removed one
      * must not undo what the documented sweep is for: the class loader of a discarded Groovy
      * runtime must still be released.
+     * <p>
+     * The JVM flags keep references the sweep does not control out of the check: the JDK's
+     * JavaBeans cache holds classes softly, and a JIT compilation in progress can hold the
+     * class loader of the method it compiles.
      */
     // GROOVY-12580
     @Test
-    @ForkedJvm(jvmArgs = ['-Xmx256m'])
+    @ForkedJvm(jvmArgs = ['-Xmx256m', '-Xint', '-XX:SoftRefLRUPolicyMSPerMB=0'])
     void testDocumentedSweepReleasesAnIsolatedRuntime() {
         assertLoaderCollected(runIsolatedRuntimeAndSweep(null))
     }
@@ -449,7 +453,7 @@ final class Groovy12142 {
      */
     // GROOVY-12580
     @Test
-    @ForkedJvm(jvmArgs = ['-Xmx256m'])
+    @ForkedJvm(jvmArgs = ['-Xmx256m', '-Xint', '-XX:SoftRefLRUPolicyMSPerMB=0'])
     void testDocumentedGroovySweepReleasesAnIsolatedRuntime() {
         assertLoaderCollected(runIsolatedRuntimeAndSweep('''
             import groovy.transform.CompileStatic
