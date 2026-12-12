@@ -336,9 +336,9 @@ public class StaticInvocationWriter extends InvocationWriter {
      * class out to that outer class. {@code receiverType} is the type that the
      * receiver is written with here, {@code selectedType} the type that the type
      * checker selected the method for, which a safe or spread call writes as a
-     * wider type.
+     * wider type. The method reference writer uses it for a reference too.
      */
-    private static Expression enclosingInstanceExpression(final Expression receiver, final ClassNode receiverType, final ClassNode selectedType, final MethodNode method) {
+    static Expression enclosingInstanceExpression(final Expression receiver, final ClassNode receiverType, final ClassNode selectedType, final MethodNode method) {
         ClassNode outer = StaticTypeCheckingSupport.findEnclosingInstanceTypeWithMethod(selectedType, method);
         if (outer == null) throw new GroovyBugError("no enclosing instance with " + method.getTypeDescriptor() + " for " + selectedType.getName());
         Expression expr = receiverType.equals(selectedType) ? receiver : castX(selectedType, receiver);

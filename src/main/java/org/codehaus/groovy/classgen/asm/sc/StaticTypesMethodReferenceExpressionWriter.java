@@ -219,6 +219,12 @@ public class StaticTypesMethodReferenceExpressionWriter extends MethodReferenceE
             typeOrTargetRef = classX(targetType);
             typeOrTargetRef.setSourcePosition(methodReferenceExpression.getExpression());
             classExpression = true;
+        } else if (!classExpression && methodReferenceExpression.getNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER) instanceof ClassNode selectedType
+                && methodReferenceExpression.getNodeMetaData(MethodNode.class) instanceof List<?> candidates && !candidates.isEmpty()) {
+            // GROOVY-12510: the method is one of an enclosing instance of the receiver, which dynamic Groovy references
+            typeOrTargetRef = StaticInvocationWriter.enclosingInstanceExpression(typeOrTargetRef, targetType, selectedType, (MethodNode) candidates.get(0));
+            typeOrTargetRef.setSourcePosition(methodReferenceExpression.getExpression());
+            targetType = typeOrTargetRef.getType();
         }
 
         return new MethodReferenceTarget(typeOrTargetRef, targetType, classExpression, false);
@@ -686,7 +692,9 @@ public class StaticTypesMethodReferenceExpressionWriter extends MethodReferenceE
      * enum of an enum constant body is kept, which the meta-class of the body finds, and so is a private static
      * method of a class that encloses the type, which dynamic Groovy finds in the outer class. Unlike a call, any
      * other private static method, a reference made in the declaring class and one on an anonymous class created in
-     * a static context are no exception, because dynamic Groovy fails on those.
+     * a static context are no exception, because dynamic Groovy fails on those. A method of an enclosing instance of
+     * the receiver is looked up here on the class of that instance, which the reference is then made on, see
+     * {@link StaticTypesMarker#ENCLOSING_INSTANCE_OF_RECEIVER}.
      */
     private List<MethodNode> findVisibleMethods(final String name, final ClassNode type, final Expression typeOrTargetRef) {
         List<MethodNode> methods = type.getMethods(name);

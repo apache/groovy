@@ -5019,6 +5019,24 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
             }
 
+            ClassNode enclosingInstanceOfReceiver = null;
+            if (candidates.isEmpty() && receiverType != null && !(expression.getExpression() instanceof ClassExpression)) {
+                // GROOVY-12510: dynamic Groovy looks a method that the receiver lacks up on its enclosing instance, from the nearest one out
+                for (ClassNode type = receiverType; !hasNoEnclosingInstance(type) && (type = type.getOuterClass()) != null; ) {
+                    List<MethodNode> outerMethods = removeInheritedPrivateMethods(findMethodsWithGenerated(type, nameText), type, null, false);
+                    if (outerMethods.size() > 1) {
+                        outerMethods = filterMethodCandidates(outerMethods, expression.getExpression(), expression.getNodeMetaData(CLOSURE_ARGUMENTS));
+                    }
+                    if (!outerMethods.isEmpty()) {
+                        enclosingInstanceOfReceiver = receiverType;
+                        receiverType = type;
+                        candidates = outerMethods;
+                        break;
+                    }
+                }
+            }
+            expression.putNodeMetaData(ENCLOSING_INSTANCE_OF_RECEIVER, enclosingInstanceOfReceiver); // not kept from an earlier visit
+
             if (candidates.isEmpty()) {
                 candidates = extension.handleMissingMethod(
                     getType(expression.getExpression()), nameText, null, null, null);
@@ -9327,7 +9345,8 @@ trying: for (ClassNode[] signature : signatures) {
      * These rules are for calls. A method pointer or reference ({@code x.&m},
      * {@code x::m}) is resolved elsewhere, with the exceptions for an enum constant
      * body and a static method of an enclosing class only, because dynamic Groovy
-     * fails on the others.
+     * fails on the others. Like a call, it may name a method that the receiver lacks
+     * and one of its enclosing instances has, nearest first.
      */
     protected List<MethodNode> findMethod(ClassNode receiver, final String name, final ClassNode... args) {
         if (isPrimitiveType(receiver)) receiver = getWrapper(receiver);

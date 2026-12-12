@@ -3196,6 +3196,41 @@ final class MethodReferenceTest {
         """
     }
 
+    // GROOVY-12510: dynamic Groovy looks a method that the receiver lacks up on its
+    // enclosing instance, also for a method pointer or reference: through an inner
+    // subclass and an anonymous subclass created in an instance method, a private
+    // method of the outer class is that of the enclosing instance
+    @ParameterizedTest
+    @ValueSource(strings=['@CompileDynamic','@TypeChecked','@CompileStatic'])
+    void testPrivateMethodReferenceThroughEnclosingInstanceOfReceiver(String tag) {
+        assertScript shell, """
+            $tag
+            class Box {
+                String id
+                Box(String id) { this.id = id }
+                private String im() { 'im:' + id }
+                Sub make(String id) { new Sub(id) }
+                List viaOther(Sub other) { [((Supplier<String>) other::im).get(), other.&im()] }
+                List viaAnonymous() {
+                    def anon = new Box('anon') {
+                        List test() { [((Supplier<String>) this::im).get(), this.&im()] }
+                    }
+                    anon.test()
+                }
+                class Sub extends Box {
+                    Sub(String id) { super(id) }
+                    List viaThis() { [((Supplier<String>) this::im).get(), this.&im()] }
+                    List viaOther(Sub other) { [((Supplier<String>) other::im).get(), other.&im()] }
+                }
+            }
+            def sub = new Box('outer').make('sub'), other = new Box('other').make('sub2')
+            assert sub.viaThis() == ['im:outer', 'im:outer']
+            assert sub.viaOther(other) == ['im:other', 'im:other']
+            assert new Box('box').viaOther(other) == ['im:other', 'im:other']
+            assert new Box('outer').viaAnonymous() == ['im:outer', 'im:outer']
+        """
+    }
+
     // GROOVY-12510
     @ParameterizedTest
     @ValueSource(strings=['@CompileDynamic','@TypeChecked','@CompileStatic'])
