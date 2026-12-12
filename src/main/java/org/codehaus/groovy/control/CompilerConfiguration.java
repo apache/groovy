@@ -155,10 +155,20 @@ public class CompilerConfiguration {
 
     /**
      * System-property name for the GEP-27 incubating option that, on the {@link #CLOSURE_PACKING}
-     * path, reports (as compiler warnings) each closure that could not be packed and why.
+     * path, reports (as compiler warnings) each closure that could not be packed and why. Build tools that
+     * don't show compiler warnings can have them printed with {@link #WARNINGS_OUTPUT}.
      */
     @Incubating
     public static final String CLOSURE_PACKING_REPORT = "groovy.target.closure.pack.report";
+
+    /**
+     * System-property name for {@link #getWarningsOutput()}: where a compilation prints the
+     * warnings it collects ({@code stderr}, {@code stdout} or {@code false}).
+     *
+     * @since 6.0.2
+     */
+    @Incubating
+    public static final String WARNINGS_OUTPUT = "groovy.warnings.output";
 
     /**
      * System-property name for the GEP-27 incubating option that hoists eligible SAM lambdas to a
@@ -422,6 +432,11 @@ public class CompilerConfiguration {
         }
 
         @Override
+        public void setWarningsOutput(final String warningsOutput) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void setTargetPhase(final int targetPhase) {
             throw new UnsupportedOperationException();
         }
@@ -628,6 +643,9 @@ public class CompilerConfiguration {
      */
     private ErrorFormat errorFormat = ErrorFormat.FULL;
 
+    /** where a compilation prints its warnings: {@code stderr}, {@code stdout}, {@code false} (nowhere) or null (unset) */
+    private String warningsOutput;
+
     private final List<CompilationCustomizer> compilationCustomizers = new LinkedList<>();
 
     /**
@@ -685,6 +703,7 @@ public class CompilerConfiguration {
         minimumRecompilationInterval = 100;
         warningLevel = WarningMessage.LIKELY_ERRORS;
         parameters = getBooleanSafe("groovy.parameters");
+        warningsOutput = warningsOutput(getSystemPropertySafe(WARNINGS_OUTPUT));
         previewFeatures = getBooleanSafe("groovy.preview.features");
         logClassgen = getBooleanSafe("groovy.log.classgen");
         logClassgenStackTraceMaxDepth = getIntegerSafe("groovy.log.classgen.stacktrace.max.depth", 0);
@@ -772,6 +791,7 @@ public class CompilerConfiguration {
         setTargetBytecode(configuration.getTargetBytecode());
         setTargetPhase(configuration.getTargetPhase());
         setErrorFormat(configuration.getErrorFormat());
+        setWarningsOutput(configuration.getWarningsOutput());
         setPreviewFeatures(configuration.isPreviewFeatures());
         setLogClassgen(configuration.isLogClassgen());
         setLogClassgenStackTraceMaxDepth(configuration.getLogClassgenStackTraceMaxDepth());
@@ -827,6 +847,7 @@ public class CompilerConfiguration {
      * <table summary="Groovy Compiler Configuration Properties">
      *   <tr><th>Property Key</th><th>Related Property Getter</th></tr>
      *   <tr><td><code>groovy.warnings</code></td><td>{@link #getWarningLevel}</td></tr>
+     *   <tr><td><code>groovy.warnings.output</code></td><td>{@link #getWarningsOutput}</td></tr>
      *   <tr><td><code>groovy.source.encoding</code> (defaulting to <code>file.encoding</code>)</td><td>{@link #getSourceEncoding}</td></tr>
      *   <tr><td><code>groovy.target.directory</code></td><td>{@link #getTargetDirectory}</td></tr>
      *   <tr><td><code>groovy.target.bytecode</code></td><td>{@link #getTargetBytecode}</td></tr>
@@ -1010,6 +1031,9 @@ public class CompilerConfiguration {
         int numeric;
 
         numeric = getWarningLevel();
+        text = configuration.getProperty(WARNINGS_OUTPUT);
+        if (text != null) setWarningsOutput(text);
+
         text = configuration.getProperty("groovy.warnings", "likely errors");
         try {
             numeric = Integer.parseInt(text);
@@ -1873,5 +1897,41 @@ public class CompilerConfiguration {
      */
     public void setErrorFormat(final ErrorFormat errorFormat) {
         this.errorFormat = (errorFormat != null ? errorFormat : ErrorFormat.FULL);
+    }
+
+    /**
+     * Where a compilation prints the warnings it collects: {@code "stderr"} or {@code "stdout"}; or
+     * {@code "false"} or {@code null} (unset) for not at all, leaving them to the caller, who can read
+     * the {@link ErrorCollector}. At the end of each {@code CompilationUnit.compile} the
+     * warnings not printed before are written to that stream in the {@link #getErrorFormat() error
+     * format}, whether or not the compilation succeeds. This lets warnings reach users of build
+     * tools that don't show them (Gradle's Groovy compilation reports only errors). Set from the
+     * {@code groovy.warnings.output} system property. {@code groovyc} prints its warnings itself,
+     * once, after a successful compilation: to {@code stderr} when this is unset, to {@code stdout}
+     * for {@code "stdout"}, and not at all for {@code "false"}.
+     *
+     * @return {@code "stderr"}, {@code "stdout"}, {@code "false"} or {@code null} (unset)
+     * @since 6.0.2
+     */
+    public String getWarningsOutput() {
+        return this.warningsOutput;
+    }
+
+    /**
+     * Sets where a compilation prints the warnings it collects: see {@link #getWarningsOutput()}.
+     * Case is ignored; any value other than {@code "stderr"} and {@code "stdout"} is {@code "false"},
+     * not at all, and {@code null} unsets it.
+     *
+     * @param warningsOutput {@code "stderr"}, {@code "stdout"}, {@code "false"} or {@code null}
+     * @since 6.0.2
+     */
+    public void setWarningsOutput(final String warningsOutput) {
+        this.warningsOutput = warningsOutput(warningsOutput);
+    }
+
+    /** a warnings output value normalised: {@code stderr}, {@code stdout}, {@code false} or null */
+    private static String warningsOutput(final String value) {
+        String v = value == null ? null : value.trim().toLowerCase(Locale.ROOT);
+        return (v == null || "stderr".equals(v) || "stdout".equals(v)) ? v : "false";
     }
 }

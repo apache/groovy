@@ -72,7 +72,8 @@ import java.lang.annotation.Target;
  * free name. Use {@link #mode()} to have declines
  * reported (or to opt a scope out); on the un-annotated flag path,
  * {@code groovy.target.closure.pack.report=true} reports every decline with its reason as a
- * compiler warning — the operational way to see where the packability boundary falls in a codebase.
+ * compiler warning — the operational way to see where the packability boundary falls in a codebase
+ * (with {@code groovy.compiler.warnings=stderr} where the build tool doesn't show compiler warnings).
  * <p>
  * Because every packed closure is an instance of a small fixed-arity adapter family
  * ({@code PackedClosure$Fixed0..4}, {@code $FixedIt}, {@code $FixedN}) rather than its own class,
