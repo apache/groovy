@@ -32,8 +32,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.StringWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
@@ -185,12 +187,12 @@ public class FileSystemCompilerTest {
         File file = dir.resolve("OverrideDemo.groovy").toFile();
         Files.write(file.toPath(), ("abstract class A { final String getFoo() { 'A' } }\n"
                 + "class OverrideDemo extends A { final String foo = 'C' }\n").getBytes(StandardCharsets.UTF_8));
-        java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream(), out = new java.io.ByteArrayOutputStream();
-        java.io.PrintStream oldErr = System.err, oldOut = System.out;
+        ByteArrayOutputStream err = new ByteArrayOutputStream(), out = new ByteArrayOutputStream();
+        PrintStream oldErr = System.err, oldOut = System.out;
         if (output != null) System.setProperty(CompilerConfiguration.WARNINGS_OUTPUT, output);
         try {
-            System.setErr(new java.io.PrintStream(err, true));
-            System.setOut(new java.io.PrintStream(out, true));
+            System.setErr(new PrintStream(err, true));
+            System.setOut(new PrintStream(out, true));
             FileSystemCompiler.commandLineCompile(new String[]{file.getPath(), "-d", dir.toString()}, false);
         } finally {
             System.setErr(oldErr);
