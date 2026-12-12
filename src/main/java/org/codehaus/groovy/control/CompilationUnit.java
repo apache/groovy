@@ -66,18 +66,23 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.CodeSource;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -108,6 +113,14 @@ public class CompilationUnit extends ProcessingUnit {
     /** The classes generated during classgen. */
     private List<GroovyClass> generatedClasses = new ArrayList<>();
 
+    /** The non-class resources staged during compilation, keyed by validated path. */
+    private final Map<String, CompilationResource> generatedResources = new LinkedHashMap<>();
+
+    /** Tracks single-run compilation-unit operations that have already executed. */
+    private final Set<ICompilationUnitOperation> completedUnitOperations = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private boolean processingPhase;
+
     private Deque<PhaseOperation>[] phaseOperations;
     private Deque<PhaseOperation>[] newPhaseOperations;
     {
@@ -127,6 +140,8 @@ public class CompilationUnit extends ProcessingUnit {
 
     /** A callback called during the {@code classgen} phase of compilation */
     protected ClassgenCallback classgenCallback;
+    /** A callback called during {@link Phases#OUTPUT} for each generated resource */
+    protected ResourceCallback resourceCallback;
     /** A callback for use during {@link #compile()} */
     protected ProgressCallback progressCallback;
 
@@ -372,9 +387,20 @@ public class CompilationUnit extends ProcessingUnit {
             }
         }, Phases.CLASS_GENERATION);
 
-        addPhaseOperation(groovyClass -> {
+        addPhaseOperation((final GroovyClass groovyClass) -> {
             try {
                 writeClassFile(groovyClass);
+            } catch (IOException e) {
+                getErrorCollector().addError(Message.create(e.getMessage(), this));
+            }
+        });
+
+        phaseOperations[Phases.OUTPUT].addLast((IGeneratedResourceOperation) resource -> {
+            if (resourceCallback != null) {
+                resourceCallback.call(resource);
+            }
+            try {
+                writeResource(resource);
             } catch (IOException e) {
                 getErrorCollector().addError(Message.create(e.getMessage(), this));
             }
@@ -447,6 +473,35 @@ public class CompilationUnit extends ProcessingUnit {
         }
     }
 
+    /**
+     * Writes one generated non-class resource under {@link CompilerConfiguration#getTargetDirectory()}.
+     * Called during {@link Phases#OUTPUT} for each staged resource, after {@link #writeClassFile(GroovyClass)}
+     * and after {@link #getResourceCallback()} (if set).
+     * <p>
+     * Does nothing when {@link CompilerConfiguration#getTargetDirectory()} is {@code null}.
+     * Joint compilation overrides this when outputs are kept in memory.
+     *
+     * @param resource the generated resource
+     * @throws IOException if the resource cannot be written or escapes the target directory
+     * @since 7.0.0
+     */
+    protected void writeResource(final CompilationResource resource) throws IOException {
+        File targetDir = getConfiguration().getTargetDirectory();
+        if (targetDir == null) {
+            return;
+        }
+        Path root = targetDir.toPath().toAbsolutePath().normalize();
+        Path output = root.resolve(resource.getPath()).normalize();
+        if (!output.startsWith(root)) {
+            throw new IOException("Resource path escapes target directory: " + resource.getPath());
+        }
+        Path parent = output.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Files.write(output, resource.getBytes());
+    }
+
     private void applyCompilationCustomizers() {
         for (CompilationCustomizer customizer : getConfiguration().getCompilationCustomizers()) {
             if (customizer instanceof CompilationUnitAware) {
@@ -463,6 +518,40 @@ public class CompilationUnit extends ProcessingUnit {
      */
     public void addPhaseOperation(final IGroovyClassOperation op) {
         phaseOperations[Phases.OUTPUT].addFirst(op);
+    }
+
+    /**
+     * Adds a generated-resource operation to the output phase.
+     * Operations added here run before the default resource writer.
+     *
+     * @param op the operation to run for generated resources
+     * @throws NullPointerException if {@code op} is {@code null}
+     * @since 7.0.0
+     */
+    public void addPhaseOperation(final IGeneratedResourceOperation op) {
+        Objects.requireNonNull(op, "op");
+        phaseOperations[Phases.OUTPUT].addFirst(op);
+    }
+
+    /**
+     * Adds an operation that runs once for this compilation unit during the supplied phase.
+     * If registered while that phase is currently executing, the operation runs before the
+     * phase finishes.
+     *
+     * @param op    the compilation-unit operation to add
+     * @param phase the phase in which to run it
+     * @throws NullPointerException     if {@code op} is {@code null}
+     * @throws IllegalArgumentException if {@code phase} is unknown
+     * @since 7.0.0
+     */
+    public void addCompilationUnitOperation(final ICompilationUnitOperation op, final int phase) {
+        Objects.requireNonNull(op, "op");
+        validatePhase(phase);
+        if (processingPhase && this.phase == phase) {
+            newPhaseOperations[phase].add(op);
+        } else {
+            phaseOperations[phase].add(op);
+        }
     }
 
     /**
@@ -554,6 +643,61 @@ public class CompilationUnit extends ProcessingUnit {
      */
     public List<GroovyClass> getClasses() {
         return generatedClasses;
+    }
+
+    /**
+     * Stages a generated non-class resource to be emitted during {@link Phases#OUTPUT}.
+     * Fails fast if another resource has already been registered for the same path; use
+     * {@link #putResource(CompilationResource)} to explicitly replace or merge an existing entry.
+     *
+     * @param resource the resource to add
+     * @throws NullPointerException  if {@code resource} is {@code null}
+     * @throws IllegalStateException if a resource with the same path is already registered
+     * @since 7.0.0
+     */
+    public void addResource(final CompilationResource resource) {
+        Objects.requireNonNull(resource, "resource");
+        CompilationResource existing = generatedResources.putIfAbsent(resource.getPath(), resource);
+        if (existing != null) {
+            throw new IllegalStateException("Duplicate generated resource path: " + resource.getPath());
+        }
+    }
+
+    /**
+     * Stages a generated non-class resource, replacing any existing resource at the same path.
+     *
+     * @param resource the resource to store
+     * @return the previously registered resource at that path, or {@code null} if none
+     * @throws NullPointerException if {@code resource} is {@code null}
+     * @since 7.0.0
+     */
+    public CompilationResource putResource(final CompilationResource resource) {
+        Objects.requireNonNull(resource, "resource");
+        return generatedResources.put(resource.getPath(), resource);
+    }
+
+    /**
+     * Returns the staged generated resource for {@code path}, or {@code null} if none.
+     *
+     * @param path relative resource path
+     * @return the staged resource, or {@code null}
+     * @throws NullPointerException if {@code path} is {@code null}
+     * @since 7.0.0
+     */
+    public CompilationResource getResource(final String path) {
+        Objects.requireNonNull(path, "path");
+        return generatedResources.get(path);
+    }
+
+    /**
+     * Returns an unmodifiable snapshot of the non-class resources staged in this compilation unit,
+     * in registration order.
+     *
+     * @return an unmodifiable list of staged resources
+     * @since 7.0.0
+     */
+    public List<CompilationResource> getResources() {
+        return Collections.unmodifiableList(new ArrayList<>(generatedResources.values()));
     }
 
     /**
@@ -785,6 +929,46 @@ public class CompilationUnit extends ProcessingUnit {
     }
 
     /**
+     * A callback interface invoked during {@link Phases#OUTPUT} for each generated
+     * {@link CompilationResource} before it is written by {@link #writeResource(CompilationResource)}.
+     * Build tools can install a callback to back up overwritten resources and record
+     * incremental compilation provenance.
+     *
+     * @since 7.0.0
+     */
+    @FunctionalInterface
+    public interface ResourceCallback {
+        /**
+         * Called during {@link Phases#OUTPUT} before a generated resource is written.
+         *
+         * @param resource the generated resource
+         * @throws CompilationFailedException if callback processing fails
+         */
+        void call(CompilationResource resource) throws CompilationFailedException;
+    }
+
+    /**
+     * Returns the callback invoked during {@link Phases#OUTPUT} for each generated resource.
+     *
+     * @return the resource callback, or {@code null}
+     * @since 7.0.0
+     */
+    public ResourceCallback getResourceCallback() {
+        return resourceCallback;
+    }
+
+    /**
+     * Sets a {@link ResourceCallback}. Only one callback may be installed; passing
+     * {@code null} removes any existing callback.
+     *
+     * @param callback the resource callback, or {@code null}
+     * @since 7.0.0
+     */
+    public void setResourceCallback(final ResourceCallback callback) {
+        this.resourceCallback = callback;
+    }
+
+    /**
      * A callback interface you can use to get a callback after every
      * unit of the compile process.  You will be called-back with a
      * ProcessingUnit and a phase indicator.  Use setProgressCallback()
@@ -912,31 +1096,43 @@ public class CompilationUnit extends ProcessingUnit {
 
     private void processPhaseOperations(final int phase) {
         PhaseOperation[] operations = phaseOperations[phase].toArray(PhaseOperation[]::new);
-        for (PhaseOperation operation : operations) {
-            if (operation instanceof IModuleInfoOperation moduleOperation && moduleOperation.runsBeforeClasses()) {
-                moduleOperation.doPhaseOperation(this);
+        boolean previous = processingPhase;
+        processingPhase = true;
+        try {
+            for (PhaseOperation operation : operations) {
+                if (operation instanceof IModuleInfoOperation moduleOperation && moduleOperation.runsBeforeClasses()) {
+                    moduleOperation.doPhaseOperation(this);
+                }
             }
-        }
-        for (PhaseOperation operation : operations) {
-            if (operation instanceof IModuleInfoOperation moduleOperation && moduleOperation.runsBeforeClasses()) {
-                continue;
+            for (PhaseOperation operation : operations) {
+                if (operation instanceof IModuleInfoOperation moduleOperation && moduleOperation.runsBeforeClasses()) {
+                    continue;
+                }
+                operation.doPhaseOperation(this);
             }
-            operation.doPhaseOperation(this);
+        } finally {
+            processingPhase = previous;
         }
     }
 
     private void processNewPhaseOperations(final int phase) {
-        recordPhaseOpsInAllOtherPhases(phase);
-        Deque<PhaseOperation> currentPhaseNewOps = newPhaseOperations[phase];
-        while (!currentPhaseNewOps.isEmpty()) {
-            PhaseOperation operation = currentPhaseNewOps.removeFirst();
-            // push this operation to master list and then process it
-            phaseOperations[phase].add(operation);
-            operation.doPhaseOperation(this);
-            // if this operation has brought in more phase ops for ast transforms, keep recording them
-            // in master list of other phases and keep processing them for this phase
+        boolean previous = processingPhase;
+        processingPhase = true;
+        try {
             recordPhaseOpsInAllOtherPhases(phase);
-            currentPhaseNewOps = newPhaseOperations[phase];
+            Deque<PhaseOperation> currentPhaseNewOps = newPhaseOperations[phase];
+            while (!currentPhaseNewOps.isEmpty()) {
+                PhaseOperation operation = currentPhaseNewOps.removeFirst();
+                // push this operation to master list and then process it
+                phaseOperations[phase].add(operation);
+                operation.doPhaseOperation(this);
+                // if this operation has brought in more phase ops for ast transforms, keep recording them
+                // in master list of other phases and keep processing them for this phase
+                recordPhaseOpsInAllOtherPhases(phase);
+                currentPhaseNewOps = newPhaseOperations[phase];
+            }
+        } finally {
+            processingPhase = previous;
         }
     }
 
@@ -1413,6 +1609,97 @@ public class CompilationUnit extends ProcessingUnit {
                     this.call(groovyClass);
                 } catch (CompilationFailedException e) {
                     // fall through
+                } catch (NullPointerException npe) {
+                    throw npe;
+                } catch (GroovyBugError e) {
+                    unit.changeBugText(e, null);
+                    throw e;
+                } catch (Exception e) {
+                    throw new GroovyBugError(e);
+                }
+            }
+            unit.getErrorCollector().failIfErrors();
+        }
+    }
+
+    /**
+     * Performs an operation once for the entire {@link CompilationUnit} during a phase,
+     * regardless of how many source units or primary classes are being compiled.
+     *
+     * @since 7.0.0
+     */
+    @FunctionalInterface
+    public interface ICompilationUnitOperation extends PhaseOperation {
+        /**
+         * Performs the operation for the compilation unit.
+         *
+         * @param unit the compilation unit
+         * @throws CompilationFailedException if processing fails
+         */
+        void call(CompilationUnit unit) throws CompilationFailedException;
+
+        /**
+         * Runs this operation once on {@code unit} if it has not already completed.
+         *
+         * @param unit the compilation unit
+         * @throws CompilationFailedException if processing fails
+         */
+        @Override
+        default void doPhaseOperation(final CompilationUnit unit) throws CompilationFailedException {
+            if (!unit.completedUnitOperations.add(this)) {
+                return;
+            }
+            try {
+                this.call(unit);
+            } catch (ResolveVisitor.Interrupt e) {
+                unit.completedUnitOperations.remove(this);
+                throw e;
+            } catch (CompilationFailedException e) {
+                throw e;
+            } catch (GroovyBugError e) {
+                unit.changeBugText(e, null);
+                throw e;
+            } catch (Exception e) {
+                GroovyBugError gbe = new GroovyBugError(e);
+                unit.changeBugText(gbe, null);
+                throw gbe;
+            }
+            unit.getErrorCollector().failIfErrors();
+        }
+    }
+
+    /**
+     * Performs an operation for each generated {@link CompilationResource} during {@link Phases#OUTPUT}.
+     *
+     * @since 7.0.0
+     */
+    @FunctionalInterface
+    public interface IGeneratedResourceOperation extends PhaseOperation {
+        /**
+         * Performs the operation for one generated resource.
+         *
+         * @param resource the generated resource to process
+         * @throws CompilationFailedException if processing fails
+         */
+        void call(CompilationResource resource) throws CompilationFailedException;
+
+        /**
+         * Applies this operation to all staged generated resources in the compilation unit.
+         *
+         * @param unit the compilation unit supplying generated resources
+         * @throws CompilationFailedException if processing fails
+         */
+        @Override
+        default void doPhaseOperation(final CompilationUnit unit) throws CompilationFailedException {
+            if (unit.phase != Phases.OUTPUT && !(unit.phase == Phases.CLASS_GENERATION && unit.phaseComplete)) {
+                throw new GroovyBugError("CompilationUnit not ready for output(). Current phase=" + unit.getPhaseDescription());
+            }
+
+            for (CompilationResource resource : unit.getResources()) {
+                try {
+                    this.call(resource);
+                } catch (CompilationFailedException e) {
+                    throw e;
                 } catch (NullPointerException npe) {
                     throw npe;
                 } catch (GroovyBugError e) {
