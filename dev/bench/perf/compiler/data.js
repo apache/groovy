@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796972750103,
+  "lastUpdate": 1797058859394,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -11242,6 +11242,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 381.42999999999995,
             "range": "±18.88",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "68357e67c039662b5e7a307e6382f6137a94e2f0",
+          "message": "GROOVY-12633: groovy-mcp accepts its own URIs when --root is reached through a symlink\n\nA file's real path still has to be inside the root's real path. The path\nas written may now be under the root as given or under its real path, so\na root such as /tmp on macOS takes back the real-path URIs the server\nreports.",
+          "timestamp": "2026-12-09T09:21:23Z",
+          "url": "https://github.com/apache/groovy/commit/68357e67c039662b5e7a307e6382f6137a94e2f0"
+        },
+        "date": 1797058852244,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 339.0566666666667,
+            "range": "±11.68",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 512.35,
+            "range": "±171.88",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 453.8266666666667,
+            "range": "±120.11",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 360.14333333333326,
+            "range": "±17.49",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 368.0666666666667,
+            "range": "±18.7",
             "unit": "ms",
             "extra": "6.0.0"
           }
