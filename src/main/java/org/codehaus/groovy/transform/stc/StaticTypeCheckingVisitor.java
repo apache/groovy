@@ -581,6 +581,14 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * class and member visit gets its own set, dropped when the visit ends, see {@link #pushInstanceOfGuards()}.
      */
     private Set<Expression> instanceOfGuards = Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * The argument types of the lookups of an operator's methods that are under way, by identity.
+     * An operator's receiver is its operand, never an implicit this, so for such a lookup
+     * {@link #findMethod(ClassNode, String, ClassNode...)} does not add the methods of the outer
+     * classes of a receiver whose class encloses the code. Any other lookup made meanwhile, such
+     * as one by an override of findMethod or by an extension, has argument types of its own.
+     */
+    private final Set<ClassNode[]> operatorLookups = Collections.newSetFromMap(new IdentityHashMap<>());
 
     /**
      * Creates a static type-checking visitor for the supplied source and class.
@@ -1247,7 +1255,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                         ClassNode rhsType = isNullConstant(rightExpression)
                                 ? UNKNOWN_PARAMETER_TYPE
                                 : getInferredTypeFromTempInfo(rightExpression, getType(rightExpression));
-                        List<MethodNode> candidates = findMethod(lhsType, assignName, rhsType);
+                        List<MethodNode> candidates = findOperatorMethod(lhsType, assignName, rhsType);
                         if (candidates.size() == 1) {
                             MethodNode target = candidates.get(0);
                             expression.putNodeMetaData(COMPOUND_ASSIGN_TARGET, target);
@@ -1372,21 +1380,21 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 if (!lType.isArray()
                         && enclosingBinaryExpression != null
                         && enclosingBinaryExpression.getLeftExpression() == expression
-                        && isAssignment(enclosingBinaryExpression.getOperation().getType())) {
+                        && isAssignment(enclosingBinaryExpression.getOperation().getType())
+                        // static compilation calls the *Assign method of a compound assignment on the element, and writes nothing back
+                        && !(isStaticDispatchScope() && enclosingBinaryExpression.getNodeMetaData(COMPOUND_ASSIGN_TARGET) != null)) {
                     // left hand side of a subscript assignment: map['key'] = ...
-                    Expression enclosingExpressionRHS = enclosingBinaryExpression.getRightExpression();
-                    if (!(enclosingExpressionRHS instanceof ClosureExpression)) {
-                        enclosingExpressionRHS.visit(this);
-                    }
-                    ClassNode[] arguments = {rType, isNullConstant(enclosingExpressionRHS) // GROOVY-11621
-                                ? UNKNOWN_PARAMETER_TYPE : getType(enclosingExpressionRHS)};
-                    List<MethodNode> methods = findMethod(lType, "putAt", arguments);
-                    if (methods.isEmpty()) {
-                        addNoMatchingMethodError(lType, "putAt", arguments, enclosingBinaryExpression);
-                    } else if (methods.size() == 1
-                            // GROOVY-12535: the assignment converts a value that only the tagged putAt accepts
-                            && mapValueTypeToConvertTo(lType, arguments[0], arguments[1]) == null) {
-                        typeCheckMethodsWithGenericsOrFail(lType, arguments, methods.get(0), enclosingExpressionRHS);
+                    if (enclosingBinaryExpression.getNodeMetaData("increment") != null) {
+                        // "a[i]++" or "--a[i]" writes the value of next() or previous(), so its putAt is checked with that
+                        enclosingBinaryExpression.putNodeMetaData("increment", new ClassNode[]{lType, rType});
+                    } else {
+                        Expression enclosingExpressionRHS = enclosingBinaryExpression.getRightExpression();
+                        if (!(enclosingExpressionRHS instanceof ClosureExpression)) {
+                            enclosingExpressionRHS.visit(this);
+                        }
+                        ClassNode[] arguments = {rType, isNullConstant(enclosingExpressionRHS) // GROOVY-11621
+                                    ? UNKNOWN_PARAMETER_TYPE : getType(enclosingExpressionRHS)};
+                        checkSubscriptWrite(lType, arguments, enclosingExpressionRHS, enclosingBinaryExpression);
                     }
                 }
             }
@@ -2862,14 +2870,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             return null;
         }
         ClassNode[] args = {keyType, valueType};
-        for (MethodNode putAt : findMethod(mapType, "putAt", args)) {
+        for (MethodNode putAt : findOperatorMethod(mapType, "putAt", args)) {
             if (typeCheckMethodsWithGenerics(mapType, args, putAt)) return null; // the value is of the value type
         }
         // only the putAt whose token the compiler supplies accepts the value: it converts the value
         ClassTagSupport.ClassTagMatch tagged = ClassTagSupport.matchAdditive(this, List.of(Receiver.<String>make(mapType)), "putAt", args);
         if (tagged == null) return null;
         ClassNode[] taggedArgs = tagged.expandArgumentTypes(args);
-        for (MethodNode putAt : findMethod(mapType.getPlainNodeReference(), "putAt", taggedArgs)) {
+        for (MethodNode putAt : findOperatorMethod(mapType.getPlainNodeReference(), "putAt", taggedArgs)) {
             if (typeCheckMethodsWithGenerics(mapType, taggedArgs, putAt)) return mapValueType;
         }
         return null;
@@ -4104,7 +4112,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else if (typeRe.equals(PATTERN_TYPE)) {
             resultType = PATTERN_TYPE;
         } else {
-            MethodNode mn = findMethodOrFail(expression, type, "bitwiseNegate");
+            MethodNode mn = findOperatorMethodOrFail(expression, type, "bitwiseNegate");
             if (mn != null) {
                 resultType = mn.getReturnType();
             } else {
@@ -4147,7 +4155,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private void visitPrefixOrPostixExpression(final Expression origin, final Expression operand, final int operator) {
         Optional<Token> token = TokenUtil.asAssignment(operator);
         // push "operand += 1" or "operand -= 1" onto stack for LHS checks
-        token.ifPresent(value -> typeCheckingContext.pushEnclosingBinaryExpression(binX(operand, value, constX(1))));
+        token.ifPresent(value -> {
+            BinaryExpression increment = binX(operand, value, constX(1));
+            increment.putNodeMetaData("increment", Boolean.TRUE);
+            typeCheckingContext.pushEnclosingBinaryExpression(increment);
+        });
         try {
             blockFinalFieldFlow(operand);
             operand.visit(this);
@@ -4181,22 +4193,25 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
             if (name != null && isNumberType(operandType)) {
                 if (!isPrimitiveType(operandType)) {
-                    MethodNode node = findMethodOrFail(varX("_dummy_", operandType), operandType, name);
+                    MethodNode node = findOperatorMethodOrFail(varX("_dummy_", operandType), operandType, name);
                     if (node != null) {
                         storeTargetMethod(origin, node);
                         storeType(origin, isPostfix ? operandType : getMathWideningClassNode(operandType));
+                        checkSubscriptIncrement(origin, operandType);
                         return;
                     }
                 }
                 storeType(origin, operandType);
+                checkSubscriptIncrement(origin, operandType);
                 return;
             }
             if (name != null && operandType.isDerivedFrom(Number_TYPE)) {
                 // special case for numbers, improve type checking as we can expect ++ and -- to return the same type
-                MethodNode node = findMethodOrFail(receiver, operandType, name);
+                MethodNode node = findOperatorMethodOrFail(receiver, operandType, name);
                 if (node != null) {
                     storeTargetMethod(origin, node);
                     storeType(origin, getMathWideningClassNode(operandType));
+                    checkSubscriptIncrement(origin, operandType);
                     return;
                 }
             }
@@ -4205,13 +4220,26 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 return;
             }
 
-            MethodNode node = findMethodOrFail(receiver, operandType, name);
+            MethodNode node = findOperatorMethodOrFail(receiver, operandType, name);
             if (node != null) {
+                ClassNode next = inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS);
                 storeTargetMethod(origin, node);
-                storeType(origin, isPostfix ? operandType : inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS));
+                storeType(origin, isPostfix ? operandType : next);
+                checkSubscriptIncrement(origin, next);
             }
         } finally {
             if (token.isPresent()) typeCheckingContext.popEnclosingBinaryExpression();
+        }
+    }
+
+    /**
+     * Checks the putAt with which a subscript operand of "++" or "--" is written. The value
+     * is that of next() or previous(), which for a number is of the number's own type.
+     */
+    private void checkSubscriptIncrement(final Expression origin, final ClassNode value) {
+        BinaryExpression increment = typeCheckingContext.getEnclosingBinaryExpression();
+        if (increment != null && increment.getNodeMetaData("increment") instanceof ClassNode[] subscript) {
+            checkSubscriptWrite(subscript[0], new ClassNode[]{subscript[1], value}, origin, origin);
         }
     }
 
@@ -4240,7 +4268,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else if (typeRe.equals(ArrayList_TYPE)) {
             resultType = ArrayList_TYPE;
         } else {
-            MethodNode mn = findMethodOrFail(expression, type, name);
+            MethodNode mn = findOperatorMethodOrFail(expression, type, name);
             if (mn != null) {
                 resultType = mn.getReturnType();
             } else {
@@ -6842,7 +6870,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     for (Receiver<String> currentReceiver : receivers) {
                         ClassNode receiverType = currentReceiver.getType();
                         if (isClassType(receiverType)) receiverType = receiverType.getPlainNodeReference();
-                        mn = findMethod(receiverType, name, args);
+                        mn = isOperatorCall(call) ? findOperatorMethod(receiverType, name, args) : findMethod(receiverType, name, args);
                         if (!mn.isEmpty()) {
                             first = mn.get(0); // capture for error reporting
                             chosenReceiver = currentReceiver;
@@ -6872,7 +6900,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                             ClassNode[] taggedArgs = tagged.expandArgumentTypes(args);
                             ClassNode taggedReceiverType = tagged.receiver.getType();
                             if (isClassType(taggedReceiverType)) taggedReceiverType = taggedReceiverType.getPlainNodeReference();
-                            List<MethodNode> taggedMn = findMethod(taggedReceiverType, name, taggedArgs);
+                            List<MethodNode> taggedMn = isOperatorCall(call)
+                                    ? findOperatorMethod(taggedReceiverType, name, taggedArgs) : findMethod(taggedReceiverType, name, taggedArgs);
                             // the tagged overload must accept the call with its generics, else the call stays as written
                             taggedMn.removeIf(taggedMethod -> !typeCheckMethodsWithGenerics(tagged.receiver.getType(), taggedArgs, taggedMethod));
                             if (!taggedMn.isEmpty()) {
@@ -7523,7 +7552,7 @@ trying: for (ClassNode[] signature : signatures) {
             MethodCallExpression call = callX(dummyReceiver, "isCase", args(dummySelector));
             call.setImplicitThis(false);
             call.setSourcePosition(caseValue);
-            visitMethodCallExpression(call);
+            visitOperatorCall(call);
             MethodNode target = call.getNodeMetaData(DIRECT_METHOD_CALL_TARGET);
             if (target == null) {
                 MethodNode enclosing = typeCheckingContext.getEnclosingMethod();
@@ -8629,6 +8658,38 @@ trying: for (ClassNode[] signature : signatures) {
     }
 
     /**
+     * Checks the putAt that writes a subscript with the types of its index and of the value
+     * written. As for the call of an operator, a choice between several candidates that are
+     * equally specific is reported as ambiguous.
+     */
+    private void checkSubscriptWrite(final ClassNode receiver, final ClassNode[] arguments, final Expression value, final Expression write) {
+        List<MethodNode> methods = findOperatorMethod(receiver, "putAt", arguments);
+        if (methods.isEmpty()) {
+            addNoMatchingMethodError(receiver, "putAt", arguments, write);
+            return;
+        }
+        methods = disambiguateMethods(methods, receiver, arguments, write);
+        if (methods.size() != 1) {
+            addAmbiguousErrorMessage(methods, "putAt", arguments, write);
+        } else if (mapValueTypeToConvertTo(receiver, arguments[0], arguments[1]) == null) {
+            // GROOVY-12535: the assignment converts a value that only the tagged putAt accepts
+            typeCheckMethodsWithGenericsOrFail(receiver, arguments, methods.get(0), value);
+        }
+    }
+
+    /**
+     * Tells whether a subscript is the target of a plain assignment, which writes it
+     * with putAt and does not read it.
+     */
+    private boolean isTargetOfPlainAssignment(final BinaryExpression subscript) {
+        List<BinaryExpression> enclosing = typeCheckingContext.getEnclosingBinaryExpressionStack();
+        if (enclosing.size() < 2 || enclosing.get(0) != subscript) return false;
+        BinaryExpression assignment = enclosing.get(1); // null while a setter call is checked
+        return assignment != null && assignment.getLeftExpression() == subscript
+                && assignment.getOperation().getType() == EQUAL;
+    }
+
+    /**
      * Computes the result type of a binary operation.
      */
     protected ClassNode getResultType(ClassNode left, final int op, final ClassNode right, final BinaryExpression expr) {
@@ -8722,9 +8783,13 @@ trying: for (ClassNode[] signature : signatures) {
                 return existsProperty(prop, !typeCheckingContext.isTargetOfEnclosingAssignment(expr))
                             ? getType(prop) : getTypeForMapPropertyExpression(left, prop);
             }
+            // the target of a plain assignment is not read: its putAt is checked with the assignment
+            if (isTargetOfPlainAssignment(expr) && findOperatorMethod(left, "getAt", rightRedirect).isEmpty()) {
+                return OBJECT_TYPE;
+            }
             Expression copy = binX(leftExpression, expr.getOperation(), rightExpression);
             copy.setSourcePosition(expr); // do not propagate BINARY_EXP_TARGET, etc.
-            MethodNode method = findMethodOrFail(copy, left, "getAt", rightRedirect);
+            MethodNode method = findOperatorMethodOrFail(copy, left, "getAt", rightRedirect);
             if (method != null && !isNumberCategory(getWrapper(rightRedirect))) {
                 return inferReturnTypeGenerics(left, method, rightExpression);
             }
@@ -8749,12 +8814,12 @@ trying: for (ClassNode[] signature : signatures) {
         if (leftExpression instanceof ClassExpression) {
             left = CLASS_Type.getPlainNodeReference();
         }
-        MethodNode method = findMethodOrFail(expr, left, operationName, right);
+        MethodNode method = findOperatorMethodOrFail(expr, left, operationName, right);
         if (method != null) {
             if (op == COMPARE_NOT_IN && isDefaultExtension(method)) {
                 // GROOVY-10915: a user-defined isCase still drives `in` (GROOVY-9848 only
                 // changes Map/CharSequence), so fall back to dynamic dispatch when present.
-                MethodNode isCase = findMethodOrFail(expr, left, "isCase", right);
+                MethodNode isCase = findOperatorMethodOrFail(expr, left, "isCase", right);
                 if (isCase != null && !isDefaultExtension(isCase)) return null; // require dynamic dispatch
             }
 
@@ -8944,7 +9009,7 @@ trying: for (ClassNode[] signature : signatures) {
         mce.setImplicitThis(false);
         typeCheckingContext.pushErrorCollector();
         try {
-            visitMethodCallExpression(mce);
+            visitOperatorCall(mce);
         } finally {
             typeCheckingContext.popErrorCollector();
         }
@@ -8974,7 +9039,7 @@ trying: for (ClassNode[] signature : signatures) {
 
             typeCheckingContext.pushErrorCollector();
             try {
-                visitMethodCallExpression(mce);
+                visitOperatorCall(mce);
             } finally {
                 typeCheckingContext.popErrorCollector();
             }
@@ -8992,6 +9057,58 @@ trying: for (ClassNode[] signature : signatures) {
             }
         }
         return componentType;
+    }
+
+    /**
+     * Finds the candidate methods of an operator through {@link #findMethod(ClassNode, String, ClassNode...)},
+     * which leaves out the methods of the receiver's outer classes for this lookup only.
+     */
+    private List<MethodNode> findOperatorMethod(final ClassNode receiver, final String name, final ClassNode... args) {
+        ClassNode[] lookup = startOperatorLookup(args);
+        try {
+            return findMethod(receiver, name, lookup);
+        } finally {
+            operatorLookups.remove(lookup);
+        }
+    }
+
+    /**
+     * Finds the method of an operator through {@link #findMethodOrFail(Expression, ClassNode, String, ClassNode...)},
+     * which leaves out the methods of the receiver's outer classes for this lookup only.
+     */
+    private MethodNode findOperatorMethodOrFail(final Expression expr, final ClassNode receiver, final String name, final ClassNode... args) {
+        ClassNode[] lookup = startOperatorLookup(args);
+        try {
+            return findMethodOrFail(expr, receiver, name, lookup);
+        } finally {
+            operatorLookups.remove(lookup);
+        }
+    }
+
+    /**
+     * Registers the argument types of a lookup of an operator's methods, as a copy that no
+     * other lookup has.
+     */
+    private ClassNode[] startOperatorLookup(final ClassNode[] args) {
+        ClassNode[] lookup = (args != null ? args.clone() : new ClassNode[0]);
+        operatorLookups.add(lookup);
+        return lookup;
+    }
+
+    /**
+     * Visits a call made on an operand for an operator, such as the getAt that types a
+     * subscript or the isCase of a case label, with the operand as its only receiver. The
+     * call is marked, so the lookup of its own method is an operator's lookup also when it
+     * is visited again; the hooks of an extension, and any other call visited meanwhile,
+     * look up methods as usual.
+     */
+    private void visitOperatorCall(final MethodCallExpression call) {
+        call.putNodeMetaData("operator call", Boolean.TRUE);
+        visitMethodCallExpression(call);
+    }
+
+    private static boolean isOperatorCall(final MethodCallExpression call) {
+        return Boolean.TRUE.equals(call.getNodeMetaData("operator call"));
     }
 
     /**
@@ -9156,7 +9273,7 @@ trying: for (ClassNode[] signature : signatures) {
                     methods.add(callMethod);
                 }
             }
-            if (typeCheckingContext.getEnclosingClassNodes().contains(receiver)) {
+            if (!operatorLookups.contains(args) && typeCheckingContext.getEnclosingClassNodes().contains(receiver)) {
                 boolean staticOnly = hasNoEnclosingInstance(receiver);
                 for (ClassNode outer = receiver; (outer = outer.getOuterClass()) != null;
                         staticOnly = staticOnly || hasNoEnclosingInstance(outer)) {
@@ -10456,7 +10573,7 @@ trying: for (ClassNode[] signature : signatures) {
                             ClassNode type = lowestUpperBound(classNodes);
                             String message = getOperationName(((BinaryExpression) expression).getOperation().getType());
                             if (message != null) {
-                                List<MethodNode> methods = findMethod(type, message, getType(((BinaryExpression) expression).getRightExpression()));
+                                List<MethodNode> methods = findOperatorMethod(type, message, getType(((BinaryExpression) expression).getRightExpression()));
                                 if (methods.isEmpty()) {
                                     String methSpec = toMethodParametersString(message, getType(((BinaryExpression) expression).getRightExpression()));
                                     String stcError = String.format("The closure shared variable \"%s\" has been assigned with various types and the method %s does not exist in the lowest upper bound of those types: %s", target.getName(), methSpec, prettyPrintTypeName(type));
