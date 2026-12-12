@@ -559,6 +559,45 @@ class MethodCallsSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12510: through an instance of a subclass, dynamic Groovy finds a private
+    // static method of the superclass only where the subclass is nested in it, as it
+    // looks the method up in the outer class; elsewhere it throws MissingMethodException
+    @Test
+    void testCallToPrivateStaticMethodOfSuperclassThroughInstanceOfSubclass() {
+        assertScript '''
+            class Box {
+                private static String sm() { 'sm' }
+                static class Sub extends Box {
+                    String test(Sub other) { other.sm() + new Sub().sm() }
+                }
+                static class Other {
+                    static String test() { new Sub().sm() }
+                }
+            }
+            assert new Box.Sub().test(new Box.Sub()) == 'smsm'
+            assert Box.Other.test() == 'sm'
+        '''
+
+        for (code in ['static String test(Sub other) { other.sm() }', 'static String test(Sub other) { def c = { -> other.sm() }; c() }']) {
+            for (where in ['sub', 'other']) {
+                shouldFailWithMessages """
+                    class Outer {
+                        static class Box {
+                            private static String sm() { 'sm' }
+                        }
+                        static class Sub extends Box {
+                            ${where == 'sub' ? code : ''}
+                        }
+                        static class Other {
+                            ${where == 'other' ? code : ''}
+                        }
+                    }
+                """,
+                'Cannot find matching method Outer$Sub#sm()'
+            }
+        }
+    }
+
     /**
      * Calls a private method through a receiver whose static type declares it.
      * Run by the static compilation test; @TypeChecked dispatches these calls

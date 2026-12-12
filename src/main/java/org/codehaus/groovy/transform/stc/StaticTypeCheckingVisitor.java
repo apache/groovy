@@ -588,6 +588,8 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
     private Set<Expression> instanceOfGuards = Collections.newSetFromMap(new IdentityHashMap<>());
     /** Declared type of the variable whose method {@link #findMethod} is looking up, if any. */
     private ClassNode declaredReceiverType;
+    /** Set while {@link #findMethod} looks up a call written on an instance, not on a class, "this" or "super". */
+    private boolean instanceReceiver;
     /**
      * Set for a receiver that offers only its static methods, such as the class that
      * a {@code Class} receiver wraps or the class in a static method, and read once
@@ -7026,13 +7028,16 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     if (mn.isEmpty() || ClassTagSupport.isPreemptionPossible(this)) {
                         ClassTagSupport.ClassTagMatch tagged;
                         ClassNode previousDeclaredType = declaredReceiverType;
+                        boolean previousInstanceReceiver = instanceReceiver;
                         declaredReceiverType = getDeclaredReceiverType(objectExpression); // candidates as findMethod sees them
+                        instanceReceiver = isInstanceReceiver(objectExpression);
                         try {
                             tagged = mn.isEmpty()
                                 ? ClassTagSupport.matchAdditive(this, receivers, name, args)
                                 : ClassTagSupport.matchPreemption(this, chosenReceiver, mn, name, args);
                         } finally {
                             declaredReceiverType = previousDeclaredType;
+                            instanceReceiver = previousInstanceReceiver;
                         }
                         if (tagged != null) {
                             ClassNode[] taggedArgs = tagged.expandArgumentTypes(args);
@@ -9328,7 +9333,8 @@ trying: for (ClassNode[] signature : signatures) {
      * does not find it there either. It stays one when it is declared by the declared
      * type of the receiver variable, which flow typing may have narrowed to a subclass
      * (this type is known only under static compilation, where the call is made
-     * through it), when it is static, when the call is made in its declaring class,
+     * through it), when it is static and the call is not written on an instance of
+     * a class outside its declaring class, when the call is made in its declaring class,
      * and when the receiver is an enum constant body or an anonymous class created in
      * a static context nested in its declaring class, which calls it on itself, see
      * {@link #removeInheritedPrivateMethods}.
@@ -9500,7 +9506,8 @@ trying: for (ClassNode[] signature : signatures) {
      * reference or pointer: a private method of the enum of an enum constant body,
      * which the meta-class of the body finds, and a private static method of a class
      * that encloses {@code type}, which dynamic Groovy finds in the outer class. For
-     * a call, also any other private static method, a private method called from its
+     * a call, also any other private static method, unless the call is written on an
+     * instance, whose meta-class does not offer it, a private method called from its
      * declaring class, and one called on an anonymous class created in a static
      * context that is nested in the declaring class, which has no enclosing instance
      * and calls the method on itself. For a method reference or pointer these are
@@ -9512,7 +9519,7 @@ trying: for (ClassNode[] signature : signatures) {
                 && hasNoEnclosingInstance(enclosingClass) && !Modifier.isStatic(enclosingClass.getModifiers());
         Predicate<MethodNode> inherited = method -> isInheritedPrivateMethod(method, type)
                 && !method.getDeclaringClass().equals(declaredType)
-                && !(method.isStatic() && (call || type.getOuterClasses().contains(method.getDeclaringClass())))
+                && !(method.isStatic() && ((call && !instanceReceiver) || type.getOuterClasses().contains(method.getDeclaringClass())))
                 && !isPrivateMethodOfEnumOfConstantBody(method, type)
                 && !(call && (method.getDeclaringClass().equals(enclosingClass)
                         || (selfWithoutEnclosingInstance && enclosingClass.getOuterClasses().contains(method.getDeclaringClass()))));
@@ -9591,22 +9598,36 @@ trying: for (ClassNode[] signature : signatures) {
      * reach a private method of its declared type, see {@link #getDeclaredReceiverType}.
      */
     private List<MethodNode> findMethodThrough(final Expression objectExpression, final ClassNode receiver, final String name, final ClassNode... args) {
-        return findMethodWithDeclaredType(getDeclaredReceiverType(objectExpression), receiver, name, args);
+        return findMethodWithDeclaredType(getDeclaredReceiverType(objectExpression), isInstanceReceiver(objectExpression), receiver, name, args);
+    }
+
+    /**
+     * Determines if a call through {@code objectExpression} is written on an instance,
+     * not on a class, "this" or "super": dynamic Groovy then looks the method up on the
+     * meta-class of that instance, see {@link #removeInheritedPrivateMethods}.
+     */
+    private static boolean isInstanceReceiver(final Expression objectExpression) {
+        return objectExpression != null && !(objectExpression instanceof ClassExpression)
+                && !isThisExpression(objectExpression) && !isSuperExpression(objectExpression);
     }
 
     /**
      * Finds the methods as {@link #findMethod} does, with {@code declaredType} as the
      * declared type of the receiver variable: a private method that it declares is
      * kept although the receiver only inherits it. With {@code null}, none is kept for
-     * that reason, see {@link #removeInheritedPrivateMethods}.
+     * that reason, see {@link #removeInheritedPrivateMethods}. {@code instance} tells
+     * if the call is written on an instance, see {@link #isInstanceReceiver}.
      */
-    private List<MethodNode> findMethodWithDeclaredType(final ClassNode declaredType, final ClassNode receiver, final String name, final ClassNode... args) {
+    private List<MethodNode> findMethodWithDeclaredType(final ClassNode declaredType, final boolean instance, final ClassNode receiver, final String name, final ClassNode... args) {
         ClassNode previous = declaredReceiverType;
+        boolean previousInstance = instanceReceiver;
         declaredReceiverType = declaredType;
+        instanceReceiver = instance;
         try {
             return findMethod(receiver, name, args);
         } finally {
             declaredReceiverType = previous;
+            instanceReceiver = previousInstance;
         }
     }
 
@@ -9619,7 +9640,7 @@ trying: for (ClassNode[] signature : signatures) {
         ClassNode enclosingClass = wrapper.getEnclosingClass();
         if (enclosingClass != null) typeCheckingContext.pushEnclosingClassNode(enclosingClass);
         try {
-            return findMethodWithDeclaredType(wrapper.getDeclaredReceiverType(), receiver, name, args);
+            return findMethodWithDeclaredType(wrapper.getDeclaredReceiverType(), true, receiver, name, args); // the receiver is a variable
         } finally {
             if (enclosingClass != null) typeCheckingContext.popEnclosingClassNode();
         }
