@@ -898,6 +898,24 @@ class MethodCallsSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12511: an extension method of the receiver is one it has, so a more specific
+    // method of an outer class does not take its place, as in dynamic Groovy
+    @Test
+    void testExtensionMethodOfInnerSubclassBeforeMethodOfEnclosingInstance() {
+        assertScript '''
+            class Outer {
+                boolean is(String s) { true }
+                class Child extends Base {
+                }
+                Child make() { new Child() }
+            }
+            class Base {
+                boolean test(Outer.Child c) { c.is('x') }
+            }
+            assert !new Base().test(new Outer().make())
+        '''
+    }
+
     // GROOVY-12511: a method that the receiver lacks but an outer class has is the method
     // of the receiver's enclosing instance, as in dynamic Groovy: also for a plain inner
     // class, a public method, "this" in a safe call, a closure delegate, a subclass of

@@ -9381,7 +9381,10 @@ trying: for (ClassNode[] signature : signatures) {
             if (isTypeOfEnclosingClass(receiver)
                     // dynamic Groovy turns to the enclosing instance only for a method the receiver lacks, and javac to the innermost
                     // class; a receiver that is the class itself, as in a static method, has only its static methods
-                    && (args == null || chooseBestMethod(receiver, filterMethodsByVisibility(allowStaticAccessToMember(methods, staticOnlyReceiver), typeCheckingContext.getEnclosingClassNode()), args).isEmpty())) {
+                    && (args == null || (chooseBestMethod(receiver, filterMethodsByVisibility(allowStaticAccessToMember(methods, staticOnlyReceiver), typeCheckingContext.getEnclosingClassNode()), args).isEmpty()
+                        // nor for an extension method of an inner subclass of this class, such as println; one of this class itself competes with the outer methods, as before
+                        && (typeCheckingContext.getEnclosingClassNodes().contains(receiver)
+                            || chooseBestMethod(receiver, findDGMMethodsForClassNode(getSourceUnit().getClassLoader(), receiver, name), args).isEmpty())))) {
                 boolean staticOnly = staticOnlyReceiver || hasNoEnclosingInstance(receiver);
                 for (ClassNode outer = receiver; (outer = outer.getOuterClass()) != null;
                         staticOnly = staticOnly || hasNoEnclosingInstance(outer)) {
