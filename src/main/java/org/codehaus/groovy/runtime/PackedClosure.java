@@ -871,7 +871,7 @@ public abstract class PackedClosure extends Closure<Object> {
         Class<?>[] types = parameterTypes;
         if (arity == 2 && captured.length == 0) {
             Object a = provided[0], b = provided[1];
-            if (!plain(a, types[0]) || !plain(b, types[1])) {
+            if (!takesAsItIs(a, types[0]) || !takesAsItIs(b, types[1])) {
                 Object[] converted = converted(provided, provided);
                 a = converted[0];
                 b = converted[1];
@@ -904,7 +904,7 @@ public abstract class PackedClosure extends Closure<Object> {
     final Object dispatchTwo(final Object a, final Object b) {
         if (captured.length != 0) return dispatchArray(new Object[]{a, b}, 2);
         Class<?>[] types = parameterTypes;
-        if (plain(a, types[0]) && plain(b, types[1])) return arity2.dispatch2(id, receiver, a, b);
+        if (takesAsItIs(a, types[0]) && takesAsItIs(b, types[1])) return arity2.dispatch2(id, receiver, a, b);
         Object[] both = {a, b};
         Object[] converted = converted(both, both);
         return arity2.dispatch2(id, receiver, converted[0], converted[1]);
