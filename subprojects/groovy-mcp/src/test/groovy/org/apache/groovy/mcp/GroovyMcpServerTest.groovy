@@ -20,6 +20,7 @@ package org.apache.groovy.mcp
 
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import org.apache.groovy.lsp.internal.util.Uris
 import org.apache.groovy.mcp.internal.JsonValues
 import org.apache.groovy.mcp.internal.ProtocolException
 import org.apache.groovy.mcp.internal.ToolFailure
@@ -493,7 +494,8 @@ final class GroovyMcpServerTest {
         def opened = tool('groovy_outline', [path: 'A.groovy'])
         assert opened.isError == false
         def reported = opened.structuredContent.uri as String
-        assert reported == real.toRealPath().resolve('A.groovy').toUri().toString()
+        // normalized as the server does it: a Windows drive letter is lower case
+        assert reported == Uris.normalize(real.toRealPath().resolve('A.groovy').toUri()).toString()
         for (uri in [reported, root.resolve('A.groovy').toUri().toString()]) {
             def again = tool('groovy_outline', [uri: uri])
             assert again.isError == false, uri
