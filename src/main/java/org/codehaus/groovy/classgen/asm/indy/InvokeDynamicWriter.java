@@ -18,6 +18,7 @@
  */
 package org.codehaus.groovy.classgen.asm.indy;
 
+import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.expr.CastExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
@@ -29,15 +30,18 @@ import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.tools.WideningCategories;
 import org.codehaus.groovy.classgen.AsmClassGenerator;
+import org.codehaus.groovy.classgen.asm.BytecodeHelper;
 import org.codehaus.groovy.classgen.asm.CompileStack;
 import org.codehaus.groovy.classgen.asm.InvocationWriter;
 import org.codehaus.groovy.classgen.asm.MethodCallerMultiAdapter;
 import org.codehaus.groovy.classgen.asm.OperandStack;
 import org.codehaus.groovy.classgen.asm.WriterController;
 import org.codehaus.groovy.runtime.wrappers.Wrapper;
+import org.codehaus.groovy.transform.sc.StaticCompilationVisitor;
 import org.codehaus.groovy.vmplugin.v8.IndyInterface;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
 import java.lang.invoke.CallSite;
@@ -69,8 +73,13 @@ import static org.codehaus.groovy.vmplugin.v8.IndyInterface.IMPLICIT_THIS;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.SAFE_NAVIGATION;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.SPREAD_CALL;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.THIS_CALL;
+import static org.objectweb.asm.Opcodes.CHECKCAST;
+import static org.objectweb.asm.Opcodes.DUP;
+import static org.objectweb.asm.Opcodes.GOTO;
 import static org.objectweb.asm.Opcodes.H_INVOKESTATIC;
+import static org.objectweb.asm.Opcodes.IFEQ;
 import static org.objectweb.asm.Opcodes.IFNULL;
+import static org.objectweb.asm.Opcodes.INSTANCEOF;
 
 /**
  * This Writer is used to generate the call invocation byte codes
@@ -386,9 +395,49 @@ public class InvokeDynamicWriter extends InvocationWriter {
     public void castToNonPrimitiveIfNecessary(final ClassNode sourceType, final ClassNode targetType) {
         if (WideningCategories.implementsInterfaceOrSubclassOf(getWrapper(sourceType), targetType)) {
             controller.getOperandStack().box();
-        } else {
+        } else if (isPrimitiveType(sourceType) || isWrapperBoolean(targetType) || !isStaticallyCompiledCode()) {
             writeIndyCast(sourceType, targetType);
+        } else { // GROOVY-12876
+            writeInstanceCheckedCast(sourceType, targetType);
         }
+    }
+
+    /**
+     * A Groovy cast whose value is {@code null} or already an instance of the target type returns the value as it
+     * is: only other values are converted (numbers, collections, closures to SAM types, constructor calls). So the
+     * cast tests for those first, inline, and leaves only the rest to the {@code cast} call site. A cast to a class
+     * then costs a {@code checkcast}, not a call site lookup, which the JIT inlines and which threads don't contend
+     * on. {@code Boolean} targets are excluded: an instance goes through {@code asBoolean}.
+     * <pre>
+     * DUP; IFNULL fast; DUP; INSTANCEOF T; IFEQ slow
+     * fast: CHECKCAST T; GOTO done
+     * slow: INVOKEDYNAMIC cast(S)T
+     * done:
+     * </pre>
+     */
+    private void writeInstanceCheckedCast(final ClassNode sourceType, final ClassNode targetType) {
+        MethodVisitor mv = controller.getMethodVisitor();
+        String type = targetType.isArray() ? getTypeDescription(targetType) : BytecodeHelper.getClassInternalName(targetType);
+        Label fast = new Label(), slow = new Label(), done = new Label();
+        mv.visitInsn(DUP);
+        mv.visitJumpInsn(IFNULL, fast);
+        mv.visitInsn(DUP);
+        mv.visitTypeInsn(INSTANCEOF, type);
+        mv.visitJumpInsn(IFEQ, slow);
+        mv.visitLabel(fast);
+        mv.visitTypeInsn(CHECKCAST, type);
+        mv.visitJumpInsn(GOTO, done);
+        mv.visitLabel(slow);
+        writeIndyCast(sourceType, targetType);
+        mv.visitLabel(done);
+    }
+
+    /** whether the code being written is statically compiled: a dynamic method keeps the plain call site */
+    private boolean isStaticallyCompiledCode() {
+        AnnotatedNode node = controller.getMethodNode();
+        if (node == null) node = controller.getConstructorNode();
+        if (node == null) node = controller.getClassNode();
+        return StaticCompilationVisitor.isStaticallyCompiled(node);
     }
 
     /** {@inheritDoc} */
