@@ -350,6 +350,8 @@ public class StaticTypesMethodReferenceExpressionWriter extends MethodReferenceE
                 }
                 if (ClassHelper.isStringType(targetType) && StaticInvocationWriter.mayHoldGString(referenceTarget.expression(), heldType)) {
                     StaticInvocationWriter.castToStringConvertingGString(controller.getMethodVisitor());
+                } else if (controller.getInvocationWriter() instanceof StaticInvocationWriter writer && writer.mayHoldUnconvertedClosure(heldType, targetType)) {
+                    controller.getOperandStack().doGroovyCast(targetType);
                 } else {
                     controller.getMethodVisitor().visitTypeInsn(CHECKCAST, getClassInternalName(targetType));
                 }
