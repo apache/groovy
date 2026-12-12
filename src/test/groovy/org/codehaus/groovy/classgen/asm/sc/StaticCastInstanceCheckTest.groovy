@@ -19,6 +19,7 @@
 package org.codehaus.groovy.classgen.asm.sc
 
 import org.codehaus.groovy.classgen.asm.AbstractBytecodeTestCase
+import org.codehaus.groovy.runtime.typehandling.GroovyCastException
 import org.junit.jupiter.api.Test
 
 import static groovy.test.GroovyAssert.assertScript
@@ -121,7 +122,7 @@ final class StaticCastInstanceCheckTest extends AbstractBytecodeTestCase {
 
     @Test
     void testAValueThatCannotBeConvertedFailsAsBefore() {
-        shouldFail org.codehaus.groovy.runtime.typehandling.GroovyCastException, '''
+        shouldFail GroovyCastException, '''
             @groovy.transform.CompileStatic
             class C {
                 static Object hide(Object x) { x }
