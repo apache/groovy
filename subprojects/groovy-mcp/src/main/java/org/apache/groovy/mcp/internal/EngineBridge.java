@@ -18,7 +18,6 @@
  */
 package org.apache.groovy.mcp.internal;
 
-import groovy.json.JsonOutput;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Candidate;
 import org.apache.groovy.lsp.internal.engine.GroovyLanguageEngine.Change;
