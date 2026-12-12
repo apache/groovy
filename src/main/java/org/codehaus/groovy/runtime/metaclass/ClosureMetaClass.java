@@ -286,6 +286,9 @@ public final class ClosureMetaClass extends MetaClassImpl {
 
         if (CLOSURE_DO_CALL_METHOD.equals(methodName) || CLOSURE_CALL_METHOD.equals(methodName)) {
             method = pickClosureMethod(argClasses);
+            // A lone null argument no doCall accepts makes argClasses[0] null here, so this test
+            // throws NullPointerException, not the MissingMethodException below. Packed closures
+            // replicate that (PackedClosure#loneNullRefused): change both together.
             if (method == null && argClasses.length == 1 && List.class.isAssignableFrom(argClasses[0])) {
                 var list = (theArguments[0] instanceof Wrapper wrapper ? wrapper.unwrap() : theArguments[0]);
                 if (list != null) {
