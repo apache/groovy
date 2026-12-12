@@ -1931,7 +1931,7 @@ public class CompilerConfiguration {
 
     /** a warnings output value normalised: {@code stderr}, {@code stdout}, {@code false} or null */
     private static String warningsOutput(final String value) {
-        String v = value == null ? null : value.trim().toLowerCase(java.util.Locale.ROOT);
+        String v = value == null ? null : value.trim().toLowerCase(Locale.ROOT);
         return (v == null || "stderr".equals(v) || "stdout".equals(v)) ? v : "false";
     }
 }
