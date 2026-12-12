@@ -169,7 +169,7 @@ The definition of a member that an AST transformation generates is the annotatio
 |Import edits.
 
 |`groovy_rename`
-|Edits when the compiler can prove the binding. An empty edit list means the binding is not proven. `newName` has to be an identifier. `symbol` has to name one open-buffer declaration.
+|Edits when the compiler can prove the binding. An empty edit list means the binding is not proven. `newName` has to be an identifier. `symbol` has to name one open-buffer declaration. A class is renamed everywhere an open buffer writes its name, including its constructors and qualified names such as `Order.Line`. It is not renamed when an open Java source names it.
 
 |`groovy_close`
 |Drops an open buffer. Does not delete a file.

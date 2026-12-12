@@ -29,6 +29,7 @@ import org.apache.groovy.lsp.internal.util.Uris;
 import org.apache.groovy.lsp.internal.workspace.TextDocument;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassNode;
+import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.InnerClassNode;
 import org.codehaus.groovy.ast.ModuleNode;
 import org.eclipse.lsp4j.FileRename;
@@ -55,6 +56,10 @@ import java.util.Map;
  * Prepare-rename and rename using reference locations. Calls whose
  * {@code methodTarget} is empty are refused: a name-and-arity guess is
  * good enough for hover, not for rewriting source.
+ * <p>
+ * A class is renamed wherever {@link TypeReferences} finds its name. That
+ * needs an AST for every buffer that mentions it, so a class named in a
+ * Java buffer, or in a buffer that did not parse, is not renamed.
  */
 public final class RenameService {
 
@@ -75,11 +80,24 @@ public final class RenameService {
         if (compiled == null || compiled.getModule() == null) {
             return null;
         }
+        TypeReferences.Segment written = NavigationService.typeSegmentAt(compiled, document, position, encoding);
+        if (written != null) {
+            if (!renamable(written.type(), snapshot)) {
+                return null;
+            }
+            Range range = Positions.toRange(written.line(), written.column(), written.line(), written.lastColumn(),
+                    compiled.getText(), encoding);
+            return Either.forRight(new PrepareRenameResult(range, TypeReferences.simpleName(written.type())));
+        }
         ASTNode node = AstQuery.nodeAt(compiled.getModule(), document, position, encoding);
         if (!MethodBinding.isRenameSafe(node, snapshot)) {
             return null;
         }
-        String name = Identifiers.nameOf(node);
+        ClassNode declared = declaredClass(node);
+        if (declared != null && !renamable(declared, snapshot)) {
+            return null;
+        }
+        String name = declared == null ? Identifiers.nameOf(node) : TypeReferences.simpleName(declared);
         if (name == null) {
             return null;
         }
@@ -100,14 +118,7 @@ public final class RenameService {
      */
     public WorkspaceEdit rename(final TextDocument document, final CompilationSnapshot snapshot,
                                 final Position position, final String newName, final PositionEncoding encoding) {
-        ASTNode node = renameTarget(document, snapshot, position, newName, encoding);
-        if (node == null) {
-            return emptyEdit();
-        }
-        Map<String, List<TextEdit>> changes = referenceEdits(document, snapshot, position, encoding, newName);
-        WorkspaceEdit edit = new WorkspaceEdit(changes);
-        addFileRename(edit, document, node, newName, changes);
-        return edit;
+        return renameText(document, snapshot, position, newName, encoding, true);
     }
 
     /**
@@ -171,30 +182,101 @@ public final class RenameService {
             return emptyEdit();
         }
         TextDocument document = compiled.toTextDocument();
-        return renameText(document, snapshot, nameRange.getStart(), newStem, encoding);
+        // the client is already moving the file
+        return renameText(document, snapshot, nameRange.getStart(), newStem, encoding, false);
     }
 
     private WorkspaceEdit renameText(final TextDocument document, final CompilationSnapshot snapshot,
                                      final Position position, final String newName,
-                                     final PositionEncoding encoding) {
-        if (renameTarget(document, snapshot, position, newName, encoding) == null) {
+                                     final PositionEncoding encoding, final boolean moveFile) {
+        if (document == null || newName == null || newName.isBlank() || !isIdentifier(newName)) {
             return emptyEdit();
+        }
+        CompiledDocument compiled = snapshot == null ? null : snapshot.get(document);
+        if (compiled == null || compiled.getModule() == null) {
+            return emptyEdit();
+        }
+        TypeReferences.Segment written = NavigationService.typeSegmentAt(compiled, document, position, encoding);
+        if (written != null) {
+            return renameClass(written.type(), compiled, snapshot, newName, encoding, moveFile);
+        }
+        ASTNode node = AstQuery.nodeAt(compiled.getModule(), document, position, encoding);
+        if (!MethodBinding.isRenameSafe(node, snapshot)) {
+            return emptyEdit();
+        }
+        ClassNode declared = declaredClass(node);
+        if (declared != null) {
+            return renameClass(declared, compiled, snapshot, newName, encoding, moveFile);
         }
         return new WorkspaceEdit(referenceEdits(document, snapshot, position, encoding, newName));
     }
 
-    private ASTNode renameTarget(final TextDocument document, final CompilationSnapshot snapshot,
-                                 final Position position, final String newName,
-                                 final PositionEncoding encoding) {
-        if (document == null || newName == null || newName.isBlank() || !isIdentifier(newName)) {
-            return null;
+    private WorkspaceEdit renameClass(final ClassNode type, final CompiledDocument origin,
+                                      final CompilationSnapshot snapshot, final String newName,
+                                      final PositionEncoding encoding, final boolean moveFile) {
+        if (!renamable(type, snapshot)) {
+            return emptyEdit();
         }
-        CompiledDocument compiled = snapshot == null ? null : snapshot.get(document);
-        if (compiled == null || compiled.getModule() == null) {
-            return null;
+        Map<String, List<TextEdit>> changes = new HashMap<>();
+        for (Location location : navigation.typeReferences(type, snapshot, encoding, true)) {
+            changes.computeIfAbsent(location.getUri(), key -> new ArrayList<>())
+                    .add(new TextEdit(location.getRange(), newName));
         }
-        ASTNode node = AstQuery.nodeAt(compiled.getModule(), document, position, encoding);
-        return MethodBinding.isRenameSafe(node, snapshot) ? node : null;
+        WorkspaceEdit edit = new WorkspaceEdit(changes);
+        if (moveFile) {
+            addFileRename(edit, declares(origin, type) ? origin : declaringDocument(type, snapshot), type, newName,
+                    changes);
+        }
+        return edit;
+    }
+
+    /**
+     * A class can be renamed when an open buffer declares it and every
+     * buffer that writes its name has an AST to find the name in.
+     */
+    private static boolean renamable(final ClassNode type, final CompilationSnapshot snapshot) {
+        if (declaringDocument(type, snapshot) == null) {
+            return false;
+        }
+        String name = TypeReferences.simpleName(type);
+        for (CompiledDocument document : snapshot.documents()) {
+            if (document.getModule() == null && Identifiers.containsWord(document.getText(), name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static CompiledDocument declaringDocument(final ClassNode type, final CompilationSnapshot snapshot) {
+        for (CompiledDocument document : snapshot.documents()) {
+            if (declares(document, type)) {
+                return document;
+            }
+        }
+        return null;
+    }
+
+    private static boolean declares(final CompiledDocument document, final ClassNode type) {
+        if (document.getModule() == null) {
+            return false;
+        }
+        for (ClassNode classNode : document.getModule().getClasses()) {
+            if (classNode.getLineNumber() > 0 && classNode.getName().equals(type.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The class a declaration renames: a class declaration, or the class of
+     * a constructor, whose name is the class's name.
+     */
+    private static ClassNode declaredClass(final ASTNode node) {
+        if (node instanceof ConstructorNode constructor) {
+            return constructor.getDeclaringClass();
+        }
+        return node instanceof ClassNode classNode ? classNode.redirect() : null;
     }
 
     private Map<String, List<TextEdit>> referenceEdits(final TextDocument document,
@@ -245,9 +327,10 @@ public final class RenameService {
         return oldPath.substring(0, oldSlash).equals(newPath.substring(0, newSlash));
     }
 
-    private static void addFileRename(final WorkspaceEdit edit, final TextDocument document, final ASTNode node,
-                                      final String newName, final Map<String, List<TextEdit>> changes) {
-        if (!(node instanceof ClassNode classNode)) {
+    private static void addFileRename(final WorkspaceEdit edit, final CompiledDocument document,
+                                      final ClassNode classNode, final String newName,
+                                      final Map<String, List<TextEdit>> changes) {
+        if (classNode.getOuterClass() != null) {
             return;
         }
         String fileName = Uris.fileName(document.getUri());
