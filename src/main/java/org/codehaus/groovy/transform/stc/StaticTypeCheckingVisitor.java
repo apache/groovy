@@ -3402,7 +3402,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         if (isThisExpression(objectExpression) && !(pexp instanceof AttributeExpression)) { // this.@name is a field of this class
             Iterator<ClassNode> iter = enclosingTypes.iterator(); // first enclosing is "this" type
             ClassNode thisType = iter.next(); // an enum constant body has no enclosing instance either
-            boolean staticOnly = hasNoEnclosingInstance(thisType) || thisType.redirect() instanceof EnumConstantClassNode || typeCheckingContext.isInStaticContext;
+            boolean staticOnly = hasNoEnclosingInstance(thisType) || typeCheckingContext.isInStaticContext;
             while (iter.hasNext()) {
                 ClassNode outer = iter.next();
                 // GROOVY-12511: an explicit "this.name" is the enclosing instance's property only where this
@@ -9378,7 +9378,7 @@ trying: for (ClassNode[] signature : signatures) {
                     methods.add(callMethod);
                 }
             }
-            if (isTypeOfEnclosingClass(receiver)
+            if (receiver.getOuterClass() != null && isTypeOfEnclosingClass(receiver)
                     // dynamic Groovy turns to the enclosing instance only for a method the receiver lacks, and javac to the innermost
                     // class; a receiver that is the class itself, as in a static method, has only its static methods
                     && (args == null || (chooseBestMethod(receiver, filterMethodsByVisibility(allowStaticAccessToMember(methods, staticOnlyReceiver), typeCheckingContext.getEnclosingClassNode()), args).isEmpty()
