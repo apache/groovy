@@ -120,9 +120,11 @@ import org.codehaus.groovy.ast.tools.GenericsUtils;
 import org.codehaus.groovy.ast.tools.WideningCategories;
 import org.codehaus.groovy.classgen.ReturnAdder;
 import org.codehaus.groovy.classgen.asm.InvocationWriter;
+import org.codehaus.groovy.control.CompilationFailedException;
 import org.codehaus.groovy.control.CompilationUnit;
 import org.codehaus.groovy.control.CompilerConfiguration;
 import org.codehaus.groovy.control.ErrorCollector;
+import org.codehaus.groovy.control.MultipleCompilationErrorsException;
 import org.codehaus.groovy.control.ResolveVisitor;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.control.messages.Message;
@@ -581,6 +583,22 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * class and member visit gets its own set, dropped when the visit ends, see {@link #pushInstanceOfGuards()}.
      */
     private Set<Expression> instanceOfGuards = Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * For the member being checked again, the common type of the types assigned to each closure shared
+     * variable that is assigned values of more than one type: a closure or lambda reads the variable as
+     * that type, as it may run when the variable holds any of those values, see {@link #checkWithSharedVariableTypes}.
+     */
+    private Map<Variable, ClassNode> sharedVariableTypes = Collections.emptyMap();
+    /**
+     * The types assigned to each closure shared variable of the member being checked, after the type
+     * of the value a parameter is passed.
+     */
+    private Map<Variable, List<ClassNode>> sharedVariableAssignments = new IdentityHashMap<>();
+    /**
+     * The lists of {@code closureSharedVariablesAssignmentTypes} the member being checked added a type to,
+     * in order, so that a new check of the member does not add it again.
+     */
+    private List<List<ClassNode>> sharedVariableTypesAdded = new ArrayList<>();
 
     /**
      * Creates a static type-checking visitor for the supplied source and class.
@@ -1057,6 +1075,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
             return;
         }
 
+        if (addSharedVariableError(expression, "the " + (expression instanceof AttributeExpression ? "attribute " : "property ") + expression.getPropertyAsString(), false, false)) return;
         var objectExpression = expression.getObjectExpression();
         var objectExpressionType = findCurrentInstanceOfClass(objectExpression, getType(objectExpression));
 
@@ -1452,6 +1471,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                     }
                 }
 
+                recordSharedVariableAssignment(leftExpression, resultType);
                 storeType(leftExpression, resultType);
                 recordFinalFieldAssignment(leftExpression, resultType);
 
@@ -3772,7 +3792,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             currentField = node;
             SharedVariableExpressionRewriter.rewrite(node);
             visitAnnotations(node);
-            visitInitialExpression(node.getInitialExpression(), new FieldExpression(node), node);
+            checkWithSharedVariableTypes(null, node.getInitialExpression(), () -> visitInitialExpression(node.getInitialExpression(), new FieldExpression(node), node));
         } finally {
             currentField = null;
             typeCheckingContext.popTemporaryTypeInfo();
@@ -4795,7 +4815,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else {
             typeCheckingContext.delegationMetadata = newDelegationMetadata(typeCheckingContext.getEnclosingClassNode(), Closure.OWNER_FIRST);
         }
-        expression.getCode().visit(this);
+        Map<Variable, ClassNode> typesBeforeClosure = readSharedVariablesAsCommonTypes(expression);
+        try {
+            expression.getCode().visit(this);
+        } finally {
+            restoreSharedVariableTypes(typesBeforeClosure);
+        }
         typeCheckingContext.delegationMetadata = typeCheckingContext.delegationMetadata.getParent();
 
         returnAdder.visitMethod(new MethodNode("dummy", 0, OBJECT_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, expression.getCode()));
@@ -5091,6 +5116,311 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     }
 
     /**
+     * Gives each closure shared variable that a closure or lambda uses and that is assigned values of
+     * more than one type the common type of those types, see {@link #sharedVariableTypes}, and keeps the
+     * {@code instanceof} checks made before the closure from narrowing it there, as they may no longer
+     * hold when it runs; returns the types the variables had before.
+     */
+    private Map<Variable, ClassNode> readSharedVariablesAsCommonTypes(final ClosureExpression closure) {
+        if (sharedVariableTypes.isEmpty()) return Collections.emptyMap();
+        Map<Variable, ClassNode> typesBefore = new IdentityHashMap<>();
+        closure.getCode().visit(new CodeVisitorSupport() {
+            @Override
+            public void visitVariableExpression(final VariableExpression variable) {
+                Variable target = findTargetVariable(variable);
+                ClassNode type = sharedVariableTypes.get(target);
+                if (type != null && !typesBefore.containsKey(target)) {
+                    typesBefore.put(target, (ClassNode) ((ASTNode) target).putNodeMetaData(INFERRED_TYPE, type));
+                }
+            }
+        });
+        if (!typesBefore.isEmpty()) {
+            typeCheckingContext.pushTemporaryTypeInfo();
+            typesBefore.keySet().forEach(target -> typeCheckingContext.peekTemporaryTypeInfo(target).add(VOID_TYPE));
+        }
+        return typesBefore;
+    }
+
+    /**
+     * Records the type of a value assigned to a closure shared variable, after, for a parameter, the type of
+     * the value it is passed: its declared type, or the type a closure parameter is inferred to have.
+     */
+    private void recordSharedVariableAssignment(final Expression target, final ClassNode type) {
+        if (type != null && type != UNKNOWN_PARAMETER_TYPE // not null, GROOVY-10356
+                && target instanceof VariableExpression variable && variable.isClosureSharedVariable()) {
+            Variable accessed = findTargetVariable(variable);
+            if (accessed instanceof Parameter parameter && !sharedVariableAssignments.containsKey(parameter)) {
+                sharedVariableAssignments.put(parameter, new ArrayList<>(List.of(getType(new ParameterVariableExpression(parameter)))));
+            }
+            if (accessed instanceof VariableExpression || accessed instanceof Parameter) {
+                sharedVariableAssignments.computeIfAbsent(accessed, k -> new ArrayList<>()).add(type);
+            }
+        }
+    }
+
+    /**
+     * Gives the variables the types they had before the closure or lambda, unless it assigned them.
+     */
+    private void restoreSharedVariableTypes(final Map<Variable, ClassNode> typesBefore) {
+        if (typesBefore.isEmpty()) return;
+        Map<Object, List<ClassNode>> frame = typeCheckingContext.temporaryIfBranchTypeInformation.peek();
+        typesBefore.forEach((target, type) -> {
+            List<ClassNode> tempTypes = frame.get(target);
+            tempTypes.remove(0); // the mark that kept checks made before the closure from narrowing the variable
+            if (tempTypes.isEmpty()) frame.remove(target);
+            ASTNode node = (ASTNode) target;
+            if (node.getNodeMetaData(INFERRED_TYPE) == sharedVariableTypes.get(target)) {
+                if (type != null) {
+                    node.putNodeMetaData(INFERRED_TYPE, type);
+                } else {
+                    node.removeNodeMetaData(INFERRED_TYPE);
+                }
+            }
+        });
+        popTemporaryTypeInfoKeepingAssignments(); // an assignment the closure makes cancels what instanceof checks told
+    }
+
+    /**
+     * Checks a method, constructor or initializer, then checks it again while a closure or lambda read
+     * a closure shared variable that is assigned values of more than one type as another type than the
+     * common type of those types: the closure may run when the variable holds a value of any of them.
+     * Only the errors and warnings of the last check are reported.
+     */
+    private void checkWithSharedVariableTypes(final MethodNode method, final ASTNode code, final Runnable check) {
+        Map<Variable, ClassNode> outerTypes = sharedVariableTypes;
+        Map<Variable, List<ClassNode>> outerAssignments = sharedVariableAssignments;
+        List<List<ClassNode>> outerTypesAdded = sharedVariableTypesAdded;
+        ErrorCollector errorCollector = typeCheckingContext.getErrorCollector();
+        if (errorCollector == null) errorCollector = getSourceUnit().getErrorCollector();
+        Set<Long> reportedErrors = new TreeSet<>(typeCheckingContext.reportedErrors);
+        Set<SecondPassExpression> secondPassExpressions = new LinkedHashSet<>(typeCheckingContext.secondPassExpressions);
+        sharedVariableTypes = Collections.emptyMap();
+        try {
+            for (int checks = 1; ; checks += 1) {
+                sharedVariableAssignments = new IdentityHashMap<>();
+                sharedVariableTypesAdded = new ArrayList<>();
+                ErrorCollector collector = new ErrorCollector(errorCollector.getConfiguration()) {
+                    @Override
+                    public void addError(final Message message) { // the tolerance applies once the errors are reported
+                        addErrorAndContinue(message);
+                    }
+                };
+                typeCheckingContext.pushErrorCollector(collector);
+                typeCheckingContext.pushTemporaryTypeInfo(); // what a check finds, such as the type an assert gives a variable, is not known to the next
+                try {
+                    check.run();
+                } catch (CompilationFailedException fatal) {
+                    reportCheckResults(collector, errorCollector);
+                    throw new MultipleCompilationErrorsException(errorCollector);
+                } finally {
+                    typeCheckingContext.popTemporaryTypeInfo();
+                    typeCheckingContext.popErrorCollector();
+                }
+                Map<Variable, ClassNode> types = new IdentityHashMap<>();
+                sharedVariableAssignments.forEach((variable, assigned) -> {
+                    ClassNode type = commonTypeOfAssignments(assigned);
+                    if (type != null) types.put(variable, type);
+                });
+                if (types.equals(sharedVariableTypes) || checks == 3) {
+                    reportCheckResults(collector, errorCollector);
+                    return;
+                }
+                // check again, from the types the variables had before this check
+                sharedVariableTypes = types;
+                typeCheckingContext.reportedErrors.retainAll(reportedErrors);
+                typeCheckingContext.secondPassExpressions.retainAll(secondPassExpressions);
+                for (int i = sharedVariableTypesAdded.size() - 1; i >= 0; i -= 1) {
+                    List<ClassNode> added = sharedVariableTypesAdded.get(i);
+                    added.remove(added.size() - 1);
+                }
+                if (method != null) {
+                    for (Parameter parameter : method.getParameters()) parameter.removeNodeMetaData(INFERRED_TYPE);
+                    if (method.getNodeMetaData(RETURN_TYPES) instanceof List<?> returnTypes) returnTypes.clear();
+                }
+                if (code != null) code.visit(new CheckResultsRemover());
+            }
+        } finally {
+            sharedVariableTypes = outerTypes;
+            sharedVariableAssignments = outerAssignments;
+            sharedVariableTypesAdded = outerTypesAdded;
+        }
+    }
+
+    /**
+     * Removes what a check of a member stored on its expressions, local variables and parameters, so
+     * that a new check of it starts as the first did, see {@link #checkWithSharedVariableTypes}.
+     */
+    private static class CheckResultsRemover extends CodeVisitorSupport {
+        private static final Object[] RESULTS = {INFERRED_TYPE, DECLARATION_INFERRED_TYPE, INFERRED_RETURN_TYPE, READONLY_PROPERTY,
+            DIRECT_METHOD_CALL_TARGET, IMPLICIT_RECEIVER, PV_FIELDS_ACCESS, PV_FIELDS_MUTATION, DYNAMIC_RESOLUTION, SUPER_MOP_METHOD_REQUIRED,
+            PARAMETER_TYPE, COMPOUND_ASSIGN_TARGET, StaticCompilationMetadataKeys.BINARY_EXP_TARGET, StaticCompilationMetadataKeys.PROPERTY_OWNER,
+            StaticCompilationMetadataKeys.RECEIVER_OF_DYNAMIC_PROPERTY, StaticCompilationMetadataKeys.COMPONENT_TYPE};
+
+        private static void remove(final ASTNode node) {
+            if (node instanceof MethodCallExpression call && call.getMethodTarget() != null
+                    && call.getMethodTarget() == call.getNodeMetaData(DIRECT_METHOD_CALL_TARGET)) {
+                call.setMethodTarget(null); // set by static compilation from the target the check selected
+            }
+            for (Object key : RESULTS) node.removeNodeMetaData(key);
+        }
+
+        private static void remove(final Parameter[] parameters) {
+            if (parameters != null) {
+                for (Parameter parameter : parameters) if (parameter != null) parameter.removeNodeMetaData(INFERRED_TYPE);
+            }
+        }
+
+        @Override public void visitForLoop(final ForStatement s) { remove(new Parameter[]{s.getIndexVariable(), s.getValueVariable()}); super.visitForLoop(s); }
+        @Override public void visitCatchStatement(final CatchStatement s) { remove(new Parameter[]{s.getVariable()}); super.visitCatchStatement(s); }
+        @Override public void visitMethodCallExpression(final MethodCallExpression e) { remove(e); super.visitMethodCallExpression(e); }
+        @Override public void visitStaticMethodCallExpression(final StaticMethodCallExpression e) { remove(e); super.visitStaticMethodCallExpression(e); }
+        @Override public void visitConstructorCallExpression(final ConstructorCallExpression e) { remove(e); super.visitConstructorCallExpression(e); }
+        @Override public void visitBinaryExpression(final BinaryExpression e) { remove(e); super.visitBinaryExpression(e); }
+        @Override public void visitTernaryExpression(final TernaryExpression e) { remove(e); super.visitTernaryExpression(e); }
+        @Override public void visitShortTernaryExpression(final ElvisOperatorExpression e) { remove(e); super.visitShortTernaryExpression(e); }
+        @Override public void visitPostfixExpression(final PostfixExpression e) { remove(e); super.visitPostfixExpression(e); }
+        @Override public void visitPrefixExpression(final PrefixExpression e) { remove(e); super.visitPrefixExpression(e); }
+        @Override public void visitBooleanExpression(final BooleanExpression e) { remove(e); super.visitBooleanExpression(e); }
+        @Override public void visitNotExpression(final NotExpression e) { remove(e); super.visitNotExpression(e); }
+        @Override public void visitClosureExpression(final ClosureExpression e) { remove(e); remove(e.getParameters()); super.visitClosureExpression(e); }
+        @Override public void visitLambdaExpression(final LambdaExpression e) { remove(e); remove(e.getParameters()); super.visitLambdaExpression(e); }
+        @Override public void visitTupleExpression(final TupleExpression e) { remove(e); super.visitTupleExpression(e); }
+        @Override public void visitListExpression(final ListExpression e) { remove(e); super.visitListExpression(e); }
+        @Override public void visitArrayExpression(final ArrayExpression e) { remove(e); super.visitArrayExpression(e); }
+        @Override public void visitMapExpression(final MapExpression e) { remove(e); super.visitMapExpression(e); }
+        @Override public void visitMapEntryExpression(final MapEntryExpression e) { remove(e); super.visitMapEntryExpression(e); }
+        @Override public void visitRangeExpression(final RangeExpression e) { remove(e); super.visitRangeExpression(e); }
+        @Override public void visitSpreadExpression(final SpreadExpression e) { remove(e); super.visitSpreadExpression(e); }
+        @Override public void visitMethodPointerExpression(final MethodPointerExpression e) { remove(e); super.visitMethodPointerExpression(e); }
+        @Override public void visitMethodReferenceExpression(final MethodReferenceExpression e) { remove(e); super.visitMethodReferenceExpression(e); }
+        @Override public void visitUnaryMinusExpression(final UnaryMinusExpression e) { remove(e); super.visitUnaryMinusExpression(e); }
+        @Override public void visitUnaryPlusExpression(final UnaryPlusExpression e) { remove(e); super.visitUnaryPlusExpression(e); }
+        @Override public void visitBitwiseNegationExpression(final BitwiseNegationExpression e) { remove(e); super.visitBitwiseNegationExpression(e); }
+        @Override public void visitCastExpression(final CastExpression e) { remove(e); super.visitCastExpression(e); }
+        @Override public void visitVariableExpression(final VariableExpression e) {
+            remove(e);
+            if (e.getAccessedVariable() instanceof Parameter parameter) remove(new Parameter[]{parameter}); // also an implicit "it"
+            super.visitVariableExpression(e);
+        }
+        @Override public void visitDeclarationExpression(final DeclarationExpression e) { remove(e); super.visitDeclarationExpression(e); }
+        @Override public void visitPropertyExpression(final PropertyExpression e) { remove(e); super.visitPropertyExpression(e); }
+        @Override public void visitAttributeExpression(final AttributeExpression e) { remove(e); super.visitAttributeExpression(e); }
+        @Override public void visitFieldExpression(final FieldExpression e) { remove(e); super.visitFieldExpression(e); }
+        @Override public void visitSwitchExpression(final SwitchExpression e) { remove(e); super.visitSwitchExpression(e); }
+    }
+
+    /**
+     * Reports a use that a closure or lambda makes of a closure shared variable it reads as the common
+     * type of the types assigned to it, where that type has no method, property or constructor for the
+     * use, or more than one; tells if it did.
+     */
+    private boolean addSharedVariableError(final ASTNode origin, final String member, final boolean ambiguous, final boolean receiverHasMember) {
+        if (sharedVariableTypes.isEmpty() || typeCheckingContext.getEnclosingClosure() == null) return false;
+        Expression receiver = null;
+        List<Expression> arguments = List.of();
+        if (origin instanceof MethodCallExpression call) {
+            if (!call.isImplicitThis()) receiver = call.getObjectExpression();
+            arguments = InvocationWriter.makeArgumentList(call.getArguments()).getExpressions();
+        } else if (origin instanceof StaticMethodCallExpression || origin instanceof ConstructorCallExpression) {
+            arguments = InvocationWriter.makeArgumentList(((MethodCall) origin).getArguments()).getExpressions();
+        } else if (origin instanceof BinaryExpression binary) {
+            int op = binary.getOperation().getType();
+            boolean in = (op == KEYWORD_IN || op == COMPARE_NOT_IN); // "a in b" is "b.isCase(a)"
+            receiver = in ? binary.getRightExpression() : binary.getLeftExpression();
+            arguments = List.of(in ? binary.getLeftExpression() : binary.getRightExpression());
+        } else if (origin instanceof PropertyExpression property) {
+            receiver = property.getObjectExpression();
+        } else if (origin instanceof PrefixExpression prefix) {
+            receiver = prefix.getExpression();
+        } else if (origin instanceof PostfixExpression postfix) {
+            receiver = postfix.getExpression();
+        } else if (origin instanceof UnaryMinusExpression minus) {
+            receiver = minus.getExpression();
+        } else if (origin instanceof UnaryPlusExpression plus) {
+            receiver = plus.getExpression();
+        } else if (origin instanceof BitwiseNegationExpression negation) {
+            receiver = negation.getExpression();
+        } else if (origin instanceof VariableExpression operand) { // "x++" and "++x" look up next() or previous() on x
+            receiver = operand;
+        }
+        String problem;
+        Expression variable;
+        ClassNode type;
+        Expression argument = arguments.stream().filter(a -> commonTypeOfSharedVariable(a) != null).findFirst().orElse(null);
+        if ((type = commonTypeOfSharedVariable(receiver)) != null && (argument == null || !receiverHasMember)) {
+            variable = receiver;
+            problem = member + (ambiguous ? " is ambiguous for" : " does not exist in");
+        } else { // the receiver has the method, but not for the argument
+            if (argument == null) return false;
+            variable = argument;
+            type = commonTypeOfSharedVariable(variable);
+            problem = member + (ambiguous ? " is ambiguous for" : " does not accept");
+        }
+        addStaticTypeError(String.format("The closure shared variable \"%s\" has been assigned with various types and %s the lowest upper bound of those types: %s",
+                ((VariableExpression) variable).getName(), problem, prettyPrintTypeName(type)) + ". In general, this style of variable reuse is a bad practice because the compiler cannot determine safely what is the type of the variable at the moment of the call in a multi-threaded context.", origin);
+        return true;
+    }
+
+    /**
+     * Reports the errors and warnings of a check, an error as one error each, so that the compiler
+     * stops once it has the number of errors its tolerance allows.
+     */
+    private static void reportCheckResults(final ErrorCollector collector, final ErrorCollector target) {
+        if (collector.getWarnings() != null) collector.getWarnings().forEach(target::addWarning);
+        if (collector.getErrors() != null) {
+            for (Message error : collector.getErrors()) target.addError(error);
+        }
+    }
+
+    /**
+     * Returns the common type of the types of the values assigned to a variable, or {@code null} if they
+     * are one type. Types of one class whose type arguments differ give that class with, for each type
+     * argument, the common type of those arguments: {@code ArrayList<Sub1>} and {@code ArrayList<Sub2>}
+     * give {@code ArrayList<Base>}, which the values the variable holds may be read as.
+     */
+    private static ClassNode commonTypeOfAssignments(final List<ClassNode> types) {
+        if (types.stream().distinct().count() > 1) return lowestUpperBound(types);
+        ClassNode first = types.get(0);
+        GenericsType[] generics = first.getGenericsTypes();
+        if (generics == null || generics.length == 0) return null;
+        GenericsType[] common = new GenericsType[generics.length];
+        boolean differ = false;
+        for (int i = 0; i < generics.length; i += 1) {
+            List<ClassNode> arguments = new ArrayList<>(types.size());
+            for (ClassNode type : types) {
+                GenericsType[] typeArguments = type.getGenericsTypes();
+                if (typeArguments == null || typeArguments.length != generics.length
+                        || typeArguments[i].isWildcard() || typeArguments[i].isPlaceholder()) return null;
+                arguments.add(typeArguments[i].getType());
+            }
+            ClassNode argument = commonTypeOfAssignments(arguments);
+            if (argument == null) {
+                argument = arguments.get(0);
+            } else {
+                differ = true;
+                if (argument instanceof WideningCategories.LowestUpperBoundClassNode) argument = argument.getUnresolvedSuperClass(); // a class, not an intersection
+            }
+            common[i] = new GenericsType(argument);
+        }
+        if (!differ) return null;
+        ClassNode type = first.getPlainNodeReference();
+        type.setGenericsTypes(common);
+        return type;
+    }
+
+    /**
+     * Returns the common type a closure or lambda reads a closure shared variable as, if the expression
+     * is one that it reads as that type, or else {@code null}.
+     */
+    private ClassNode commonTypeOfSharedVariable(final Expression expression) {
+        if (expression instanceof VariableExpression variable && variable.isClosureSharedVariable()) {
+            ClassNode type = sharedVariableTypes.get(findTargetVariable(variable));
+            if (type != null && type.equals(getType(variable))) return type;
+        }
+        return null;
+    }
+
+    /**
      * Restores variable-expression metadata saved before a closure visit.
      */
     protected void restoreVariableExpressionMetadata(final Map<VariableExpression, Map<StaticTypesMarker, Object>> typesBeforeVisit) {
@@ -5218,7 +5548,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
         readClosureParameterAnnotation(node); // GROOVY-6603
         ClassTagSupport.validateParameters(this, node); // GROOVY-12115
-        doWithTypeCheckingExtensions(node, it -> super.visitConstructorOrMethod(it, isConstructor));
+        doWithTypeCheckingExtensions(node, it -> checkWithSharedVariableTypes(it, it.getCode(), () -> super.visitConstructorOrMethod(it, isConstructor)));
         if (node.hasDefaultValue()) {
             visitDefaultParameterArguments(node.getParameters());
         }
@@ -5279,7 +5609,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         typeCheckingContext.pushEnclosingMethod(init);
         typeCheckingContext.pushTemporaryTypeInfo(); // GROOVY-12166: member scope
         Set<Expression> oldGuards = pushInstanceOfGuards();
-        super.visitObjectInitializerStatements(node);
+        checkWithSharedVariableTypes(null, init.getCode(), () -> super.visitObjectInitializerStatements(node));
         instanceOfGuards = oldGuards;
         typeCheckingContext.popTemporaryTypeInfo();
         typeCheckingContext.popEnclosingMethod();
@@ -8597,6 +8927,7 @@ trying: for (ClassNode[] signature : signatures) {
             if (cn != null && var.isClosureSharedVariable()) {
                 List<ClassNode> assignedTypes = typeCheckingContext.closureSharedVariablesAssignmentTypes.computeIfAbsent(var, k -> new LinkedList<>());
                 assignedTypes.add(cn);
+                sharedVariableTypesAdded.add(assignedTypes);
             }
             if (!var.isThisExpression() && !var.isSuperExpression() && !typeCheckingContext.temporaryIfBranchTypeInformation.isEmpty()) {
                 // GROOVY-5226, GROOVY-11290: assignment voids instanceof
@@ -10343,6 +10674,8 @@ trying: for (ClassNode[] signature : signatures) {
      * Reports that no matching method or constructor could be found for the call.
      */
     protected void addNoMatchingMethodError(final ClassNode receiver, final String name, ClassNode[] args, final ASTNode origin) {
+        if (addSharedVariableError(origin, "<init>".equals(name) ? "the constructor " + prettyPrintTypeName(receiver) + toMethodParametersString("", args)
+                : "the method " + toMethodParametersString(name, args), false, !receiver.getMethods(name).isEmpty())) return;
         String classifier;
         String descriptor;
         if ("<init>".equals(name)) {
@@ -10364,6 +10697,7 @@ trying: for (ClassNode[] signature : signatures) {
      * Reports that method resolution remained ambiguous after filtering.
      */
     protected void addAmbiguousErrorMessage(final List<MethodNode> foundMethods, final String name, final ClassNode[] args, final Expression expr) {
+        if (addSharedVariableError(expr, "the method " + toMethodParametersString(name, args), true, true)) return;
         addStaticTypeError("Reference to method is ambiguous. Cannot choose between " + prettyPrintMethodList(foundMethods), expr);
     }
 
