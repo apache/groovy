@@ -297,11 +297,11 @@ public class StaticInvocationWriter extends InvocationWriter {
         }
         Expression thisExpr;
         if (isTrait(thisType.getOuterClass())) {
-            thisExpr = varX("thisObject"); // GROOVY-7242, GROOVY-8127
+            thisExpr = closureThisObject(ClassHelper.OBJECT_TYPE); // GROOVY-7242, GROOVY-8127
         } else if (controller.isStaticContext()) {
-            thisExpr = varX("thisObject", makeClassSafe0(ClassHelper.CLASS_Type, thisType.asGenericsType()));
+            thisExpr = closureThisObject(makeClassSafe0(ClassHelper.CLASS_Type, thisType.asGenericsType()));
         } else {
-            thisExpr = varX("thisObject", thisType);
+            thisExpr = closureThisObject(thisType);
             // adjust for multiple levels of nesting
             while (!isSubtype(target, thisType)) {
                 FieldNode thisZero = thisType.getDeclaredField("this$0");
@@ -315,6 +315,23 @@ public class StaticInvocationWriter extends InvocationWriter {
             }
         }
         return thisExpr;
+    }
+
+    /**
+     * The this object of the closure being generated, read with {@code getThisObject()}: never a local
+     * variable, parameter or captured variable of the closure that happens to be named
+     * {@code thisObject}. The operand stack holds it as the {@code Object} it is, since a rehydrated
+     * closure's this object may be of another type, which {@link ThisObjectOwnerOrClosureExpression}
+     * must see uncast; {@code type} is its inferred type, which the receiver and argument writers
+     * resolve and cast to where the value is used.
+     */
+    private static Expression closureThisObject(final ClassNode type) {
+        Expression thisObject = bytecodeX(ClassHelper.OBJECT_TYPE, mv -> {
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getThisObject", "()Ljava/lang/Object;", false);
+        });
+        thisObject.putNodeMetaData(StaticTypesMarker.INFERRED_TYPE, type);
+        return thisObject;
     }
 
 

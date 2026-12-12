@@ -20,6 +20,7 @@ package org.codehaus.groovy.transform
 
 import org.codehaus.groovy.control.CompilationUnit
 import org.codehaus.groovy.control.CompilerConfiguration
+import org.codehaus.groovy.control.MultipleCompilationErrorsException
 import org.codehaus.groovy.control.Phases
 import org.junit.jupiter.api.Test
 import org.objectweb.asm.ClassReader
@@ -29,6 +30,7 @@ import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 
 import static org.junit.jupiter.api.Assertions.assertEquals
+import static org.junit.jupiter.api.Assertions.assertThrows
 import static org.junit.jupiter.api.Assertions.assertTrue
 
 /**
@@ -198,6 +200,202 @@ final class ClosurePackCapabilityTest {
         assertEquals(0, closureClassCount(classNames(src, true)))
         assertEquals(['a=1', 'b=2'],
                 eval(src, 'new D().pairs([Tuple.tuple("a", 1), Tuple.tuple("b", 2)])', true))
+    }
+
+    // GROOVY-12840: a parameter or local variable named owner, delegate, thisObject, directive,
+    // resolveStrategy, metaClass, maximumNumberOfParameters or parameterTypes hides the Closure
+    // property of that name in a closure class, so reading or writing it is no use of the property
+    private static final String NAMES_PACKABLE = '''
+        String param(String owner, String delegate) {
+            Closure c = { String pet -> owner + ' and ' + delegate + ' own ' + pet }
+            c.getClass().simpleName + ' ' + c.call('Rex')
+        }
+        String local() {
+            String thisObject = 't', directive = 'd', resolveStrategy = 'r', metaClass = 'm'
+            Closure c = { String x -> thisObject + directive + resolveStrategy + metaClass + x }
+            c.getClass().simpleName + ' ' + c.call('!')
+        }
+        String own() {
+            Closure c = { String owner -> String delegate = owner * 2; delegate }
+            c.getClass().simpleName + ' ' + c.call('ab')
+        }
+        String nested(String owner) {
+            Closure c = { String x -> [x].collect { String y -> owner + y }.join('') }
+            c.getClass().simpleName + ' ' + c.call('!')
+        }
+        String writes(String owner, String delegate) {
+            int resolveStrategy = 1
+            Closure c = { String x -> owner = owner + x; owner++; delegate = delegate * 2; resolveStrategy += 1; owner + delegate + resolveStrategy }
+            c.getClass().simpleName + ' ' + c.call('b') + ' ' + owner
+        }
+        String extra(int maximumNumberOfParameters) {
+            Class[] parameterTypes = [String, Integer] as Class[]
+            Closure c = { String x -> x + maximumNumberOfParameters + parameterTypes.length }
+            c.getClass().simpleName + ' ' + c.call('n')
+        }'''
+    private static final String NAMES_PACKABLE_TAIL =
+            'def n = new Names(); [n.param("Ann", "Bob"), n.local(), n.own(), n.nested("Ann"), n.writes("a", "d"), n.extra(7)]'
+    private static final List<String> NAMES_PACKED =
+            ['Fixed1 Ann and Bob own Rex', 'Fixed1 tdrm!', 'Fixed1 abab', 'Fixed1 Ann!', 'Fixed1 acdd2 ac', 'Fixed1 n72']
+
+    // GROOVY-12840
+    @Test
+    void parameterOrLocalNamedLikeAClosurePropertyDoesNotDeclinePacking() {
+        // the same name bound to nothing local still reads the property, and keeps the class
+        ['', '@groovy.transform.CompileStatic'].each { String mode ->
+            String src = """$mode
+                class Names {
+                    $NAMES_PACKABLE
+                    String property() {
+                        Closure c = { String x -> x + owner.getClass().simpleName }
+                        c.getClass().simpleName + ' ' + c.call('owner ')
+                    }
+                }"""
+            String tail = NAMES_PACKABLE_TAIL[0..-2] + ', n.property()]'
+            assertEquals(['_param_closure1 Ann and Bob own Rex', '_local_closure2 tdrm!', '_own_closure3 abab',
+                          '_nested_closure4 Ann!', '_writes_closure5 acdd2 ac', '_extra_closure6 n72',
+                          '_property_closure7 owner Names'], eval(src, tail, false), mode ?: 'dynamic')
+            assertEquals(NAMES_PACKED + ['_property_closure1 owner Names'], eval(src, tail, true), mode ?: 'dynamic')
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void parameterOrLocalNamedLikeAClosurePropertyPacksUnderDynamicPackedClosures() {
+        // dynamic @PackedClosures takes the trust path, whose own check of the body goes by name too;
+        // STRICT turns any decline into a compile error, so it shows that none of these declines
+        ['@groovy.transform.PackedClosures',
+         '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'].each { String mode ->
+            String src = "$mode class Names { $NAMES_PACKABLE }"
+            assertEquals(NAMES_PACKED, eval(src, NAMES_PACKABLE_TAIL, false), mode)
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void closureNestedInOneReadingAParameterNamedOwnerPacksToo() {
+        String src = '''class N {
+                String nested(String owner) {
+                    Closure c = { String x -> [x].collect { String y -> owner + y }.join('') }
+                    c.call('!')
+                }
+            }'''
+        assertEquals(0, closureClassCount(classNames('@groovy.transform.PackedClosures ' + src, false)))
+        assertEquals(0, closureClassCount(classNames('@groovy.transform.CompileStatic ' + src, true)))
+    }
+
+    // GROOVY-12840
+    @Test
+    void closureNestedInOneReadingItsOwnArityDoesNotKeepTheEnclosingOneClassed() {
+        // a nested closure's maximumNumberOfParameters and parameterTypes describe its own literal
+        // whoever owns it: the nested closure keeps its class, the enclosing one still packs
+        String src = '''class D {
+                @groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)
+                def m() {
+                    def c = { -> [1].collect { int x -> [maximumNumberOfParameters, parameterTypes.toList(), getParameterTypes().length] } }
+                    [c.getClass().simpleName, c()]
+                }
+            }'''
+        assertEquals(['Fixed0', [[1, [Integer.TYPE], 1]]], eval(src, 'new D().m()', false))
+        assertEquals(['_m_closure1', [[1, [Integer.TYPE], 1]]],
+                eval(src.replace('@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)', ''),
+                        'new D().m()', false))
+    }
+
+    // GROOVY-12840
+    @Test
+    void plainWriteToAClosurePropertyWithoutSetterGoesToTheOwner() {
+        // Closure has no setter for owner, thisObject, maximumNumberOfParameters or parameterTypes, so a
+        // plain write to one of them goes to the owner like any other name and the closure packs; a
+        // compound assignment reads the closure's property first and keeps the class
+        String strict = '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'
+        ['owner', 'thisObject', 'maximumNumberOfParameters', 'parameterTypes'].each { String name ->
+            ['', '@groovy.transform.CompileStatic'].each { String mode ->
+                String src = """$mode class E {
+                        public Object $name = 0
+                        ANNOTATION def m() { Closure c = { int x -> $name = x }; c(5); [c.getClass().simpleName, this.@$name] }
+                    }"""
+                String label = "${mode ?: 'dynamic'}: $name"
+                assertEquals(['_m_closure1', 5], eval(src.replace('ANNOTATION', ''), 'new E().m()', false), label)
+                assertEquals(['Fixed1', 5], eval(src.replace('ANNOTATION', '@groovy.transform.PackedClosures'), 'new E().m()', false), label)
+                assertEquals(['Fixed1', 5], eval(src.replace('ANNOTATION', strict), 'new E().m()', false), label)
+            }
+            String compound = """class E { def $name = 0
+                    $strict def m() { def c = { int x -> $name += x }; c(5) } }"""
+            def e = assertThrows(MultipleCompilationErrorsException) { classNames(compound, false) }
+            assertTrue(e.message.contains('needs a real Closure'), e.message)
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void multipleAssignmentTakesEachTargetOnItsOwn() {
+        // (a, b) = list writes each name as a plain assignment does: one Closure has no setter for goes
+        // to the owner, a writable one (delegate) is the closure's and keeps the class
+        String strict = '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'
+        [['owner', 'other'], ['thisObject', 'maximumNumberOfParameters'], ['parameterTypes', 'other']].each { String a, String b ->
+            ['', '@groovy.transform.CompileStatic'].each { String mode ->
+                String src = """$mode class H {
+                        public Object $a = 0, $b = 0
+                        ANNOTATION def m() { Closure c = { -> ($a, $b) = [1, 2] }; c(); [c.getClass().simpleName, this.@$a, this.@$b] }
+                    }"""
+                String label = "${mode ?: 'dynamic'}: ($a, $b)"
+                assertEquals(['_m_closure1', 1, 2], eval(src.replace('ANNOTATION', ''), 'new H().m()', false), label)
+                assertEquals(['Fixed0', 1, 2], eval(src.replace('ANNOTATION', strict), 'new H().m()', false), label)
+            }
+        }
+        String writable = """class H { public Object owner = 0
+                $strict def m() { Closure c = { -> (owner, delegate) = [1, 2] }; c() } }"""
+        def e = assertThrows(MultipleCompilationErrorsException) { classNames(writable, false) }
+        assertTrue(e.message.contains('needs a real Closure'), e.message)
+    }
+
+    // GROOVY-12840
+    @Test
+    void dynamicPackedClosuresKeepsACallWithARuntimeNameClassed() {
+        // "$name"() may name a method of the closure itself, which a hoisted body cannot reach
+        ['owner', 'name'].each { String param ->
+            String src = """class A {
+                    ANNOTATION def m(String $param) { def c = { -> "\$$param"() instanceof Closure }; [c.getClass().simpleName, c()] }
+                }"""
+            assertEquals(['_m_closure1', true], eval(src.replace('ANNOTATION', ''), 'new A().m("memoize")', false), param)
+            assertEquals(['_m_closure1', true], eval(src.replace('ANNOTATION', '@groovy.transform.PackedClosures'), 'new A().m("memoize")', false), param)
+            def e = assertThrows(MultipleCompilationErrorsException) {
+                classNames(src.replace('ANNOTATION', '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'), false)
+            }
+            assertTrue(e.message.contains('name is computed at run time'), e.message)
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void fieldNamedLikeAClosurePropertyStillDeclinesPacking() {
+        // a field or property of the enclosing class does not hide the property: the bare name in a closure
+        // class is read from the closure, so with the annotation the closure keeps its class and
+        // reads what the class form reads (under @CompileStatic the name check of isPackable is
+        // the only gate; dynamically the trust path checks names too)
+        [
+            "public String owner = 'field'"                                : ['x + owner.getClass().simpleName', 'a Fielded'],
+            "String owner = 'property'"                                    : ['x + owner.getClass().simpleName', 'a Fielded'],
+            'public int maximumNumberOfParameters = 99'                    : ['x + maximumNumberOfParameters', 'a 1'],
+            'public Class[] parameterTypes = [Integer, Integer] as Class[]': ['x + parameterTypes.toList()', 'a [class java.lang.String]'],
+        ].each { String field, List<String> bodyAndResult ->
+            ['', '@groovy.transform.CompileStatic'].each { String mode ->
+                String src = """$mode @groovy.transform.PackedClosures
+                    class Fielded {
+                        $field
+                        String run() {
+                            Closure c = { String x -> ${bodyAndResult[0]} }
+                            c.getClass().simpleName + ' ' + c.call('a ')
+                        }
+                    }"""
+                String label = "${mode ?: 'dynamic'}: $field"
+                assertEquals('_run_closure1 ' + bodyAndResult[1], eval(src, 'new Fielded().run()', false), label)
+                assertEquals('_run_closure1 ' + bodyAndResult[1], eval(src, 'new Fielded().run()', true), label)
+                assertEquals(eval(src.replace('@groovy.transform.PackedClosures', ''), 'new Fielded().run()', false),
+                        eval(src, 'new Fielded().run()', false), label)
+            }
+        }
     }
 
     @Test

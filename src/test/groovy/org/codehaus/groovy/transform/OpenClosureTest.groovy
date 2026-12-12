@@ -403,6 +403,60 @@ final class OpenClosureTest {
         assertEquals(classed, open)
     }
 
+    // GROOVY-12840
+    @Test
+    void closurePropertyNamesStayClassed() {
+        // maximumNumberOfParameters and parameterTypes are properties of the closure itself, like
+        // owner and delegate, not free names for the resolver: a closure reading either keeps its class
+        ['maximumNumberOfParameters': 1, 'parameterTypes.toList()': [Integer.TYPE]].each { String read, Object value ->
+            String src = "class H { def run() { def c = { int x -> $read }; c(5) } }"
+            def names = classNamesWith(true, src)
+            assertTrue(names.any { it.contains('_closure') }, "a closure reading $read stays classed: $names")
+            assertEquals([value, value], bothWays(src, 'new H().run()'), read)
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void plainWriteToAClosurePropertyWithoutSetterPacksOpen() {
+        // Closure has no setter for these, so a plain write goes to the owner/delegate chain like any
+        // free name, which is what the resolver does
+        ['owner', 'thisObject', 'maximumNumberOfParameters', 'parameterTypes'].each { String name ->
+            String src = "class H { def $name = 0; def run() { def c = { int x -> $name = x }; c(5); this.@$name } }"
+            def names = classNamesWith(true, src)
+            assertTrue(names.every { !it.contains('_closure') }, "a plain write to $name should pack open: $names")
+            assertEquals([5, 5], bothWays(src, 'new H().run()'), name)
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void callToAClosureMethodStaysClassed() {
+        // ClosureMetaClass answers memoize() or curry(1) from the closure itself; the resolver only asks
+        // the owner and delegate, so such a closure keeps its class
+        ['memoize() instanceof Closure', 'curry(1) instanceof Closure'].each { String call ->
+            ['owner', 'name'].each { String param ->
+                String src = "class G { def m(String $param) { def c = { x -> [$param, $call] }; c(0) } }"
+                def names = classNamesWith(true, src)
+                assertTrue(names.any { it.contains('_closure') }, "$call stays classed: $names")
+                assertEquals([['o', true], ['o', true]], bothWays(src, 'new G().m("o")'), "$param: $call")
+            }
+        }
+    }
+
+    // GROOVY-12840
+    @Test
+    void multipleAssignmentToFreeNamesStaysClassed() {
+        // a free name among the targets of (a, b) = list is not rewritten into a resolver write,
+        // so the closure keeps its class rather than lose the stores
+        ['foo', 'owner'].each { String name ->
+            String src = "class H { def $name = 0; def other = 0; def run() { def c = { -> ($name, other) = [1, 2] }; c(); [this.@$name, other] } }"
+            def names = classNamesWith(true, src)
+            assertTrue(names.any { it.contains('_closure') }, "($name, other) = [1, 2] stays classed: $names")
+            assertEquals([[1, 2], [1, 2]], bothWays(src, 'new H().run()'), name)
+        }
+    }
+
     @Test
     void pureCoreIsATemplateOverResolvers() {
         // the "free variables as input" reading: the SAME hoisted body under two different

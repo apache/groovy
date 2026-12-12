@@ -33,6 +33,7 @@ import org.codehaus.groovy.ast.CodeVisitorSupport;
 import org.codehaus.groovy.ast.DynamicVariable;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.FieldNode;
+import org.codehaus.groovy.ast.GroovyCodeVisitor;
 import org.codehaus.groovy.ast.PropertyNode;
 import org.codehaus.groovy.ast.InnerClassNode;
 import org.codehaus.groovy.ast.MethodNode;
@@ -231,12 +232,6 @@ public class ClosureWriter {
     /** Metadata marking a closure packed because it is syntactically delegate-independent (no strict guard). */
     private static final String SYNTACTIC_PACK = "org.codehaus.groovy.classgen.asm.ClosureWriter.syntacticPack";
 
-    // NB: metaClass resolves against the closure object ITSELF (per-closure-class identity), which
-    // the shared adapter cannot reproduce, so it declines like the other closure pseudo-properties.
-    private static final Set<String> FORBIDDEN_CLOSURE_NAMES =
-            new HashSet<>(Arrays.asList("owner", "delegate", "thisObject", "directive",
-                    "resolveStrategy", "metaClass"));
-
     /** Accessor/mutator forms of the same pseudo-properties, called with implicit this. */
     private static final Set<String> FORBIDDEN_CLOSURE_CALLS =
             new HashSet<>(Arrays.asList("getOwner", "getDelegate", "getThisObject", "getDirective",
@@ -359,8 +354,8 @@ public class ClosureWriter {
     private PackStrategy chooseStrategy(final ClosureExpression expression) {
         // The complete packability decision, in order (GEP-27 "The packability decision procedure";
         // any decline keeps the closure a generated class, exactly as today):
-        // 1. needs real Closure semantics (owner/delegate/thisObject/resolveStrategy/metaClass/
-        //    super, default parameter values, anonymous inner class)?
+        // 1. needs real Closure semantics (a property of the closure itself, such as owner,
+        //    delegate or metaClass, or super, default parameter values, anonymous inner class)?
         if (!isPackable(expression)) return PackStrategy.FULL_CLASS;
         // 2. scope opted out? The most-specific @PackedClosures mode wins (method over class), and
         //    DISABLED beats an enclosing opt-in AND the flag.
@@ -525,9 +520,12 @@ public class ClosureWriter {
      * its owner. Without types the check goes by name:
      * <ul>
      * <li>in the closure's own body, an implicit-this call to a method that {@code Closure} declares
-     * (or {@code doCall}), such as {@code memoize()} or {@code curry(1)}, or a read of
-     * {@code maximumNumberOfParameters} or {@code parameterTypes}: {@code ClosureMetaClass} resolves
-     * these against the closure itself, before the owner;</li>
+     * (or {@code doCall}), such as {@code memoize()} or {@code curry(1)}, or a property of the closure
+     * such as {@code maximumNumberOfParameters} not bound to a parameter or local variable
+     * ({@link #namesClosureProperty}): {@code ClosureMetaClass} resolves these against the closure
+     * itself, before the owner;</li>
+     * <li>in the body or a closure nested directly in it, an implicit-this call whose method name is
+     * computed at run time, such as {@code "$name"()}: it may name any of these methods;</li>
      * <li>in a closure nested directly in the body, an implicit-this call to an {@code Object} method
      * or a GDK method a closure has, such as {@code toString()} or {@code with}: such a call tries the
      * nested closure's owner, the enclosing closure, which passes it on by its own resolve strategy.
@@ -552,7 +550,10 @@ public class ClosureWriter {
             }
             @Override public void visitMethodCallExpression(final MethodCallExpression call) {
                 String name = call.getMethodAsString();
-                if (call.isImplicitThis() && name != null) {
+                if (call.isImplicitThis() && name == null) {
+                    // a name computed at run time, e.g. "$name"(), may be any of the methods below
+                    if (depth <= 1) closureResolved[0] = true;
+                } else if (call.isImplicitThis()) {
                     if (depth == 0 && CLOSURE_METHOD_NAMES.contains(name)) {
                         closureResolved[0] = true;
                     } else if (depth == 1 && !CLOSURE_METHOD_NAMES.contains(name) && !OWNER_FORWARDING_GDK_METHODS.contains(name)
@@ -563,8 +564,11 @@ public class ClosureWriter {
                 }
                 super.visitMethodCallExpression(call);
             }
+            @Override public void visitBinaryExpression(final BinaryExpression be) {
+                if (!visitSkippingWritesThroughOwner(be, this)) super.visitBinaryExpression(be);
+            }
             @Override public void visitVariableExpression(final VariableExpression ve) {
-                if (depth == 0 && CLOSURE_PROPERTY_NAMES.contains(ve.getName())) closureResolved[0] = true;
+                if (depth == 0 && namesClosureProperty(ve)) closureResolved[0] = true;
             }
         });
         return closureResolved[0];
@@ -572,10 +576,14 @@ public class ClosureWriter {
 
     /**
      * Whether a closure the ordinary trigger declined is packed open instead (GEP-27): open closures
-     * are enabled and every free-name use in the body is rewritable into a resolver call. The static writer overrides this to {@code false} (it proves or declines).
+     * are enabled, every free-name use in the body is rewritable into a resolver call, and no call in it
+     * resolves against the closure object ({@link #callsClosureMethod}). The static writer overrides this to {@code false} (it proves or declines).
      */
     protected boolean isOpenPackTriggered(final ClosureExpression expression) {
-        return SystemUtil.getBooleanSafe(OPEN_CLOSURE_PROPERTY) && isOpenRewritable(expression);
+        // the resolver sends a free call to the owner and delegate, never to the closure, so a body
+        // calling a method of the closure itself (memoize(), curry(1), ...) keeps its class
+        return SystemUtil.getBooleanSafe(OPEN_CLOSURE_PROPERTY) && isOpenRewritable(expression)
+                && !callsClosureMethod(expression);
     }
 
     /**
@@ -585,8 +593,9 @@ public class ClosureWriter {
      */
     protected String triggerDeclineReason(final ClosureExpression expression) {
         if (callsClosureMethod(expression)) {
-            return "it calls a method on a closure object (a Closure method such as memoize(), or an Object or GDK "
-                    + "method such as toString() in a nested closure, which asks the closure first)";
+            return "it calls a method on a closure object (a Closure method such as memoize(), an Object or GDK "
+                    + "method such as toString() in a nested closure, which asks the closure first, or a method whose "
+                    + "name is computed at run time)";
         }
         return null;
     }
@@ -721,8 +730,9 @@ public class ClosureWriter {
     /** Why {@link #chooseStrategy} declined this (packable, top-level) closure -- the message WARN/STRICT report. */
     private String declineReason(final ClosureExpression expression) {
         if (!isPackable(expression)) {
-            return "it needs a real Closure (uses owner/delegate/thisObject/resolveStrategy/super or metaClass, "
-                    + "has default parameter values, or contains an anonymous inner class)";
+            return "it needs a real Closure (uses super or a property of the closure itself: owner, delegate, "
+                    + "thisObject, resolveStrategy, directive, metaClass, maximumNumberOfParameters or parameterTypes; "
+                    + "has default parameter values; or contains an anonymous inner class)";
         }
         String triggerReason = triggerDeclineReason(expression);
         if (triggerReason != null) return triggerReason;
@@ -1009,9 +1019,20 @@ public class ClosureWriter {
      * Spike packability gate: pack read-only closures (including nested and captures). Captured-variable
      * writes are supported via Reference threading for a flat closure only (declined if the body also
      * contains a nested closure, or uses an unsupported compound-assignment operator). Anything needing a
-     * real Closure — delegate/owner/thisObject/resolveStrategy or {@code super} — is declined.
+     * real Closure — a property of the closure itself ({@link #namesClosureProperty}) or {@code super} — is
+     * declined.
      */
     private static boolean isPackable(final ClosureExpression expression) {
+        return isPackable(expression, false);
+    }
+
+    /**
+     * @param nested whether {@code expression} is a closure nested in the one being decided: its own
+     *        {@code maximumNumberOfParameters} and {@code parameterTypes} (read as a property or through
+     *        their getters) keep it a class, but do not depend on who owns it, so they do not keep the
+     *        enclosing closure from being hoisted
+     */
+    private static boolean isPackable(final ClosureExpression expression, final boolean nested) {
         Statement code = expression.getCode();
         if (code == null) return false;
         // Default parameter values generate arity-overloaded doCall methods on a closure class;
@@ -1029,14 +1050,23 @@ public class ClosureWriter {
                 // equivalent for owner-chain resolution, but not for a nested body that names
                 // owner/delegate/thisObject explicitly -- so the outer packs only if every nested
                 // closure is itself packable.
-                if (!isPackable(e)) ok[0] = false;
+                if (!isPackable(e, true)) ok[0] = false;
+            }
+            @Override public void visitBinaryExpression(final BinaryExpression be) {
+                if (!visitSkippingWritesThroughOwner(be, this)) super.visitBinaryExpression(be);
             }
             @Override public void visitVariableExpression(final VariableExpression ve) {
-                if (ve.isSuperExpression() || FORBIDDEN_CLOSURE_NAMES.contains(ve.getName())) ok[0] = false;
+                // NB: metaClass resolves against the closure object ITSELF (per-closure-class
+                // identity), which the shared adapter cannot reproduce, so it declines like the
+                // other properties of the closure
+                if (ve.isSuperExpression()
+                        || (namesClosureProperty(ve) && !(nested && OWN_ARITY_PROPERTIES.contains(ve.getName())))) ok[0] = false;
             }
             @Override public void visitMethodCallExpression(final MethodCallExpression call) {
                 // implicit-this accessor/mutator forms of the same pseudo-properties, e.g. getDelegate()
-                if (call.isImplicitThis() && FORBIDDEN_CLOSURE_CALLS.contains(call.getMethodAsString())) ok[0] = false;
+                String name = call.getMethodAsString();
+                if (call.isImplicitThis() && FORBIDDEN_CLOSURE_CALLS.contains(name)
+                        && !(nested && OWN_ARITY_GETTERS.contains(name))) ok[0] = false;
                 super.visitMethodCallExpression(call);
             }
             @Override public void visitConstructorCallExpression(final ConstructorCallExpression cce) {
@@ -1050,6 +1080,47 @@ public class ClosureWriter {
         // holder parameter, so the ASM generator emits the implicit get()/set() exactly as it does
         // for a closure class -- no operator restrictions.
         return ok[0];
+    }
+
+    /**
+     * Whether a bare name in a closure body is a property of the closure itself ({@code owner},
+     * {@code delegate}, {@code thisObject}, {@code resolveStrategy}, {@code directive}, {@code metaClass},
+     * {@code maximumNumberOfParameters} or {@code parameterTypes}), read or written. A parameter or
+     * local variable of that name hides the property in a closure class too, so only a name that is not
+     * bound to one is the property; a name bound to a field or property of the enclosing class still is.
+     */
+    private static boolean namesClosureProperty(final VariableExpression ve) {
+        if (!CLOSURE_PROPERTY_NAMES.contains(ve.getName())) return false;
+        Variable av = ve.getAccessedVariable();
+        return !(av instanceof Parameter || av instanceof VariableExpression);
+    }
+
+    /**
+     * Visits a plain assignment ({@code =}) without those of its targets that are a bare name of a
+     * property {@code Closure} has no setter for ({@code owner}, {@code thisObject},
+     * {@code maximumNumberOfParameters}, {@code parameterTypes}): {@code Closure#setProperty} hands such
+     * a write to the owner/delegate chain like any other name, so it is no use of the closure. The
+     * targets of a multiple assignment are taken one by one; a compound assignment reads the property
+     * first and is left to the caller.
+     *
+     * @return {@code false}, having visited nothing, when {@code be} has no such target
+     */
+    private static boolean visitSkippingWritesThroughOwner(final BinaryExpression be, final GroovyCodeVisitor visitor) {
+        if (be.getOperation().getType() != Types.ASSIGN) return false;
+        Expression left = be.getLeftExpression();
+        List<Expression> targets = left instanceof TupleExpression tuple ? tuple.getExpressions() : List.of(left);
+        if (targets.stream().noneMatch(ClosureWriter::writesThroughOwner)) return false;
+        for (Expression target : targets) {
+            if (!writesThroughOwner(target)) target.visit(visitor);
+        }
+        be.getRightExpression().visit(visitor);
+        return true;
+    }
+
+    private static boolean writesThroughOwner(final Expression target) {
+        return target instanceof VariableExpression ve
+                && CLOSURE_PROPERTY_NAMES.contains(ve.getName())
+                && !CLOSURE_WRITABLE_PROPERTY_NAMES.contains(ve.getName());
     }
 
     private static Set<String> capturedNames(final ClosureExpression expression) {
@@ -1134,6 +1205,13 @@ public class ClosureWriter {
     /** Properties of {@code Closure}, named by its getters, e.g. {@code maximumNumberOfParameters}. */
     private static final Set<String> CLOSURE_PROPERTY_NAMES = new HashSet<>();
 
+    /** Properties of {@code Closure} that it also has a setter for, e.g. {@code delegate}. */
+    private static final Set<String> CLOSURE_WRITABLE_PROPERTY_NAMES = new HashSet<>();
+
+    /** Properties of a closure that describe its own literal, whoever owns it. */
+    private static final Set<String> OWN_ARITY_PROPERTIES = Set.of("maximumNumberOfParameters", "parameterTypes");
+    private static final Set<String> OWN_ARITY_GETTERS = Set.of("getMaximumNumberOfParameters", "getParameterTypes");
+
     private static final Set<String> OBJECT_METHOD_NAMES = new HashSet<>();
 
     /** GDK methods whose {@code Closure} versions call the closure's owner, so the receiver does not matter. */
@@ -1148,6 +1226,8 @@ public class ClosureWriter {
             CLOSURE_METHOD_NAMES.add(name);
             if (name.startsWith("get") && name.length() > 3 && m.getParameterCount() == 0) {
                 CLOSURE_PROPERTY_NAMES.add(BeanUtils.decapitalize(name.substring(3)));
+            } else if (name.startsWith("set") && name.length() > 3 && m.getParameterCount() == 1) {
+                CLOSURE_WRITABLE_PROPERTY_NAMES.add(BeanUtils.decapitalize(name.substring(3)));
             }
         }
         CLOSURE_METHOD_NAMES.add("doCall");
@@ -1238,6 +1318,12 @@ public class ClosureWriter {
             @Override public void visitBinaryExpression(final BinaryExpression be) {
                 if (Types.isAssignment(be.getOperation().getType()) && isFreeName(be.getLeftExpression())) {
                     free[0] = true; // rewritten to resolver.setProperty (compound: read-then-write)
+                }
+                // a free name among the targets of a multiple assignment, (a, b) = list, is not
+                // rewritten into a resolver write: the store would be lost
+                if (Types.isAssignment(be.getOperation().getType()) && be.getLeftExpression() instanceof TupleExpression tuple
+                        && tuple.getExpressions().stream().anyMatch(this::isFreeName)) {
+                    blocked[0] = true;
                 }
                 super.visitBinaryExpression(be);
             }
