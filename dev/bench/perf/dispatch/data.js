@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796972765185,
+  "lastUpdate": 1797058873082,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8289,6 +8289,58 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/apache/groovy/commit/91da802bc77f9cf7b2c1a2c95969cbeff23d4198"
         },
         "date": 1796972764697,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4141,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 441,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 873,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "68357e67c039662b5e7a307e6382f6137a94e2f0",
+          "message": "GROOVY-12633: groovy-mcp accepts its own URIs when --root is reached through a symlink\n\nA file's real path still has to be inside the root's real path. The path\nas written may now be under the root as given or under its real path, so\na root such as /tmp on macOS takes back the real-path URIs the server\nreports.",
+          "timestamp": "2026-12-09T09:21:23Z",
+          "url": "https://github.com/apache/groovy/commit/68357e67c039662b5e7a307e6382f6137a94e2f0"
+        },
+        "date": 1797058872481,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
