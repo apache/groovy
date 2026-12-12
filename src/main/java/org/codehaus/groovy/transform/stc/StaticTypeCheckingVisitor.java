@@ -3171,7 +3171,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             for (MethodNode method : findMethodsWithGenerated(wrapTypeIfNecessary(receiverType), setterName)) {
                 if (method.getParameters().length == 1 && (!staticOnly || method.isStatic()) && (!publicOnly || method.isPublic())
                         // GROOVY-11319:
-                        && isAccessibleAccessor(method, receiverType, declaredType)) {
+                        && isAccessibleAccessor(method, receiverType, declaredType, false)) {
                     setters.add(method);
                 }
             }
@@ -3236,7 +3236,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
                 MethodNode getter = getGetterMethod(current, isserName, checkUp);
                 getter = allowStaticAccessToMember(getter, staticOnly);
-                if (getter != null && !isAccessibleAccessor(getter, receiverType, declaredType)) {
+                if (getter != null && !isAccessibleAccessor(getter, receiverType, declaredType, staticOnly)) {
                     getter = null; // a private isX that is not a member of the receiver leaves getX, as for dynamic Groovy
                 }
                 if (getter == null) {
@@ -3255,7 +3255,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
                 if (getter != null && ((publicOnly && (!getter.isPublic() || propertyName.equals("class") || propertyName.equals("empty")))
                         // GROOVY-11319:
-                        || !isAccessibleAccessor(getter, receiverType, declaredType))) {
+                        || !isAccessibleAccessor(getter, receiverType, declaredType, staticOnly))) {
                     getter = null;
                 }
 
@@ -3448,17 +3448,37 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * private accessor is reachable from every class of its nest (JLS 6.6.1),
      * but only through its own class, because private members are not
      * inherited (JLS 8.2). Its own class may also be the declared type of a
-     * variable whose inferred type is a subclass.
+     * variable whose inferred type is a subclass, or, for a static accessor, a
+     * class that encloses the receiver's class, see {@link #isStaticAccessorOfOuterClass}.
+     *
+     * @param classGetter whether the accessor is a getter read through a class, as in {@code Sub.name}
      */
-    private boolean isAccessibleAccessor(final MethodNode accessor, final ClassNode receiverType, final ClassNode declaredType) {
+    private boolean isAccessibleAccessor(final MethodNode accessor, final ClassNode receiverType, final ClassNode declaredType, final boolean classGetter) {
         ClassNode enclosingClass = typeCheckingContext.getEnclosingClassNode();
         ClassNode declaringClass = accessor.getDeclaringClass();
         if (!declaringClass.equals(receiverType) && !declaringClass.equals(declaredType)
-                && isInheritedPrivateMember(accessor.getModifiers(), declaringClass)) {
+                && isInheritedPrivateMember(accessor.getModifiers(), declaringClass)
+                && !isStaticAccessorOfOuterClass(accessor, receiverType, enclosingClass, classGetter)) {
             return false;
         }
         return hasAccessToMember(enclosingClass, declaringClass, accessor.getModifiers())
             || (accessor.isPrivate() && inSameNest(declaringClass, enclosingClass));
+    }
+
+    /**
+     * Determines if dynamic Groovy reaches a static accessor of a class that
+     * encloses the receiver's class, although the receiver does not inherit it:
+     * the meta-class looks a property that the receiver lacks up on the outer
+     * class. It does so for a getter read through the class, as in
+     * {@code Sub.name}, from any class of the nest, and otherwise only where the
+     * calling class is the receiver's class or a superclass of it, and is
+     * nested in the accessor's class.
+     */
+    private static boolean isStaticAccessorOfOuterClass(final MethodNode accessor, final ClassNode receiverType, final ClassNode enclosingClass, final boolean classGetter) {
+        if (!accessor.isStatic()) return false;
+        ClassNode declaringClass = accessor.getDeclaringClass();
+        if (classGetter) return isNestedIn(receiverType, declaringClass);
+        return receiverType.isDerivedFrom(enclosingClass) && isNestedIn(enclosingClass, declaringClass);
     }
 
     /**

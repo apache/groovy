@@ -2814,6 +2814,49 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12511: dynamic Groovy looks a static property that Sub lacks up on its outer
+    // class, for Sub.name from any class of the nest, and otherwise only in Sub itself
+    @Test
+    void testPrivateStaticAccessorOfSuperclassThroughNestedSubclass() {
+        assertScript '''
+            class Outer {
+                private static String value = 'v'
+                private static String getZ() { value }
+                private static void setW(String s) { value = s }
+                static class Sub extends Outer {
+                    static String read() { Sub.z + new Sub().z }
+                    String write() { Sub.w = 'a'; new Sub().w = Outer.value + 'b'; Outer.value }
+                    static class Deep {
+                        static String read() { Sub.z }
+                    }
+                }
+                static class Other {
+                    static String read() { Sub.z }
+                }
+            }
+            assert Outer.Sub.read() == 'vv'
+            assert Outer.Sub.Deep.read() == 'v'
+            assert Outer.Other.read() == 'v'
+            assert new Outer.Sub().write() == 'ab'
+            assert Outer.Other.read() == 'ab'
+        '''
+
+        for (expr in ['new Sub().z', 'new Sub().w = "x"', 'Sub.w = "x"']) {
+            shouldFailWithMessages """
+                class Outer {
+                    private static String getZ() { 'z' }
+                    private static void setW(String s) { }
+                    static class Sub extends Outer {
+                    }
+                    static class Other {
+                        static test() { $expr }
+                    }
+                }
+            """,
+            "No such property: ${expr.contains('.z') ? 'z' : 'w'} for ${expr.startsWith('new') ? '' : 'Class or static property for '}class: Outer\$Sub"
+        }
+    }
+
     /**
      * Uses a private field and a private getter through a variable declared with
      * their class, which flow typing narrows to a subclass. Run by the static
