@@ -294,6 +294,12 @@ List methods reject a cursor other than empty or null.
 Both tell the model to use the tools above and not to run the source.
 The server does not treat the code inside a prompt as instructions to itself.
 
+A client that turns prompts into slash commands may split the typed text at whitespace.
+In Claude Code, put the code in quotes, as in `+/mcp__groovy__review-groovy "println new Date()"+` for a server named `groovy`.
+Without the quotes, only the first word is taken as `code`.
+Use single quotes around code that contains double quotes, and the other way round. A backslash does not escape a quote.
+For code that contains both, ask in plain language instead, and the model can call the tools itself.
+
 [[mcp-limits]]
 == Limits
 
