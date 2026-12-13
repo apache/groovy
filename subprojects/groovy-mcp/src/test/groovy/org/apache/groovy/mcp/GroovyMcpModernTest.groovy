@@ -60,7 +60,7 @@ final class GroovyMcpModernTest {
         def resources = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 4, method: 'resources/list', params: [_meta: meta]])))
         assert resources.result.resources.every { it.annotations.audience == ['assistant'] && it.annotations.priority > 0 }
         def prompts = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 5, method: 'prompts/list', params: [_meta: meta]])))
-        assert prompts.result.prompts.every { it.annotations.audience == ['assistant'] }
+        assert prompts.result.prompts.every { it.keySet() == ['name', 'title', 'description', 'arguments'] as Set }
         def templates = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 6, method: 'resources/templates/list', params: [_meta: meta]])))
         assert templates.result.resourceTemplates.isEmpty()
         assert templates.result.cacheScope == 'public'
