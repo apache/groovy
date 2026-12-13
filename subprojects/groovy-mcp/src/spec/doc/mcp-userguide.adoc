@@ -71,7 +71,7 @@ Any other value of that field is an error, and the error names the versions the 
 `ping` belongs to the handshake mode.
 
 List results stay fresh for one hour and are marked safe for a shared cache, because the lists do not depend on who asked.
-Resources and prompts are annotated for the assistant.
+Resources are annotated for the assistant.
 
 A session that uses `initialize` has to send `notifications/initialized` before tools, resources, or prompts will answer.
 `ping` is allowed earlier. A second `initialize` is an error.

@@ -116,10 +116,6 @@ public final class PromptCatalog {
         map.put("title", title);
         map.put("description", description);
         map.put("arguments", arguments);
-        Map<String, Object> annotations = new LinkedHashMap<>();
-        annotations.put("audience", List.of("assistant"));
-        annotations.put("priority", 0.6d);
-        map.put("annotations", Collections.unmodifiableMap(annotations));
         return Collections.unmodifiableMap(map);
     }
 
