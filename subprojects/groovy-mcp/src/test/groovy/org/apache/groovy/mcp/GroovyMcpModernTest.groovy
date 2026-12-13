@@ -47,7 +47,7 @@ final class GroovyMcpModernTest {
         assert server.exchange('{"jsonrpc":"2.0","method":"server/discover"}') == null
         assert json(server.exchange('{"jsonrpc":"2.0","id":70,"method":"server/discover","params":{}}')).result.supportedVersions.contains('2024-11-05')
         assert json(server.exchange('{"jsonrpc":"2.0","id":71,"method":"server/discover","params":{"_meta":[]}}')).result.cacheScope == 'public'
-        assert json(server.exchange('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')).error.code == -32002
+        assert json(server.exchange('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')).error.code == -32600
 
         def meta = ['io.modelcontextprotocol/protocolVersion': GroovyMcpServer.MODERN_PROTOCOL]
         def modernList = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 3, method: 'tools/list', params: [_meta: meta]])))

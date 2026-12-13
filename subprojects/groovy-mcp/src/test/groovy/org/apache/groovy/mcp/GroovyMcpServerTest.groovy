@@ -63,7 +63,8 @@ final class GroovyMcpServerTest {
         assert json(bom).result != null
 
         def early = json(server.exchange('{"jsonrpc":"2.0","id":2,"method":"tools/list"}'))
-        assert early.error.code == -32002
+        assert early.error.code == -32600
+        assert early.error.message == 'Server not initialized'
 
         def pingNote = server.exchange('{"jsonrpc":"2.0","method":"ping"}')
         assert pingNote == null
@@ -78,7 +79,7 @@ final class GroovyMcpServerTest {
         assert init.result.instructions.contains('does not run scripts')
 
         def tooSoon = json(server.exchange('{"jsonrpc":"2.0","id":3,"method":"tools/list"}'))
-        assert tooSoon.error.code == -32002
+        assert tooSoon.error.code == -32600
         assert tooSoon.error.message.contains('initialized')
 
         assert server.exchange('{"jsonrpc":"2.0","method":"notifications/initialized"}') == null
@@ -114,7 +115,7 @@ final class GroovyMcpServerTest {
         def longIdResponse = server.exchange('{"jsonrpc":"2.0","id":"' + longId + '","method":"ping"}')
         assert json(longIdResponse).error.message.contains('too long')
         assert !longIdResponse.contains(longId)
-        assert json(server.exchange('{"jsonrpc":"2.0","id":1,"method":"nope"}')).error.code == -32002
+        assert json(server.exchange('{"jsonrpc":"2.0","id":1,"method":"nope"}')).error.code == -32600
         assert json(server.exchange('{"jsonrpc":"2.0","id":null,"method":"ping"}')).error.code == -32600
         def echoed = json(server.exchange('{"jsonrpc":"2.0","id":42,"method":""}'))
         assert echoed.id == 42
@@ -156,9 +157,12 @@ final class GroovyMcpServerTest {
             assert modern.result.serverInfo.title == 'Groovy MCP'
             assert modern.result.serverInfo.description.contains('Does not run scripts')
             assert modern.result.serverInfo.websiteUrl == 'https://groovy.apache.org/'
-            assert json(negotiated.exchange('{"jsonrpc":"2.0","id":2,"method":"notifications/initialized"}')).result != null
-            assert json(negotiated.exchange('{"jsonrpc":"2.0","id":3,"method":"tools/list"}')).result.tools
+            // a notification has no id; with one it is an unknown method, and the session does not start
+            assert json(negotiated.exchange('{"jsonrpc":"2.0","id":2,"method":"notifications/initialized"}')).error.code == -32601
+            assert json(negotiated.exchange('{"jsonrpc":"2.0","id":3,"method":"tools/list"}')).error.message.contains('initialized')
             assert negotiated.exchange('{"jsonrpc":"2.0","method":"notifications/initialized"}') == null
+            assert json(negotiated.exchange('{"jsonrpc":"2.0","id":4,"method":"tools/list"}')).result.tools
+            assert json(negotiated.exchange('{"jsonrpc":"2.0","id":5,"method":"notifications/cancelled"}')).error.code == -32601
         } finally {
             negotiated.close()
         }
@@ -437,6 +441,49 @@ final class GroovyMcpServerTest {
     }
 
     @Test
+    void anIntegerBeyond64BitsIsNotTruncated() {
+        server = new GroovyMcpServer()
+        ready(server)
+        // 2^64 + 1, whose low 64 bits are 1
+        def wide = json(server.exchange('{"jsonrpc":"2.0","id":18446744073709551617,"method":"ping"}'))
+        assert wide.id == null
+        assert wide.error.code == -32600
+        assert json(server.exchange('{"jsonrpc":"2.0","id":9223372036854775807,"method":"ping"}')).id == Long.MAX_VALUE
+
+        def described = tool('groovy_describe', [text: 'class A {}', line: 18446744073709551617G, character: 7])
+        assert described.isError == true
+        assert described.structuredContent.error == 'line must be an integer'
+    }
+
+    @Test
+    void textAfterTheMessageIsAParseError() {
+        server = new GroovyMcpServer()
+        String ping = '{"jsonrpc":"2.0","id":"s","method":"ping"}'
+        [' trailing', '}', ']', ',', ' {}', ping].each {
+            def rejected = json(server.exchange(ping + it))
+            assert rejected.error.code == -32700
+            assert rejected.id == null
+        }
+        assert json(server.exchange('[1] 2')).error.code == -32700
+        assert json(server.exchange(' \t' + ping + ' \t\r\n')).result == [:]
+        // brackets and escaped quotes inside a string do not end the message
+        ['}', ']} x', '{[', '"} x', '\\', '\\"}'].each {
+            assert json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: it, method: 'ping']))).id == it
+        }
+    }
+
+    @Test
+    void aResponseFromTheClientIsNotAnswered() {
+        server = new GroovyMcpServer()
+        assert server.exchange('{"jsonrpc":"2.0","id":10,"result":{}}') == null
+        assert server.exchange('{"jsonrpc":"2.0","id":10,"error":{"code":1,"message":"x"}}') == null
+        assert server.exchange('{"jsonrpc":"2.0","id":null,"error":{"code":1,"message":"x"}}') == null
+        // without result or error it is a bad request, and with a method it is a request
+        assert json(server.exchange('{"jsonrpc":"2.0","id":10}')).error.code == -32600
+        assert json(server.exchange('{"jsonrpc":"2.0","id":10,"method":"ping","result":{}}')).result == [:]
+    }
+
+    @Test
     void unreadableFileIsReportedAsAToolError(@TempDir Path root) {
         Assumptions.assumeTrue(FileSystems.default.supportedFileAttributeViews().contains('posix'),
                 'posix permissions are not available')
@@ -592,6 +639,9 @@ final class GroovyMcpServerTest {
         assert JsonValues.asInt(new BigDecimal('1.5')) == null
         assert JsonValues.asInt(new BigDecimal('99999999999999999999')) == null
         assert JsonValues.asInt('1') == null
+        assert JsonValues.asInt(BigInteger.ONE) == 1
+        assert JsonValues.asInt(BigInteger.TWO.pow(64).add(BigInteger.ONE)) == null
+        assert JsonValues.asInt(BigInteger.TWO.pow(64).negate()) == null
         assert JsonValues.canonicalId(1) == 1
         assert JsonValues.canonicalId(1.0d) == 1
         assert JsonValues.canonicalId(5000000000L) == 5000000000L

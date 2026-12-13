@@ -19,10 +19,11 @@
 package org.apache.groovy.mcp.internal;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 
 /**
  * Conversions from {@code JsonSlurper} values. Numbers may be
- * {@code Integer}, {@code Long} or {@code BigDecimal}.
+ * {@code Integer}, {@code Long}, {@code BigInteger} or {@code BigDecimal}.
  */
 public final class JsonValues {
 
@@ -55,6 +56,9 @@ public final class JsonValues {
             } catch (ArithmeticException ex) {
                 return null;
             }
+        } else if (number instanceof BigInteger big && big.bitLength() >= Long.SIZE) {
+            // longValue() would keep only the low 64 bits
+            return null;
         } else {
             exact = number.longValue();
         }
