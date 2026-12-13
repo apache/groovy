@@ -661,7 +661,7 @@ class GrapeMaven implements GrapeEngine {
     @Override
     Map[] listDependencies(ClassLoader classLoader) {
         List<? extends Map> results = loadedDeps[classLoader]?.collect { MavenGrabRecord grabbed ->
-            def dep = [
+            Map<String, Object> dep = [
                 group  : grabbed.groupId(),
                 module : grabbed.module(),
                 version: grabbed.version()
