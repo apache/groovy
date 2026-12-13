@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797058873082,
+  "lastUpdate": 1797145634662,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8341,6 +8341,58 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/apache/groovy/commit/68357e67c039662b5e7a307e6382f6137a94e2f0"
         },
         "date": 1797058872481,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4141,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 441,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 873,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "08dc2aca0b282c4222e80d440e00ab6664c3bb99",
+          "message": "GROOVY-12876: import GroovyCastException to satisfy the lint gate",
+          "timestamp": "2026-12-12T01:40:13Z",
+          "url": "https://github.com/apache/groovy/commit/08dc2aca0b282c4222e80d440e00ab6664c3bb99"
+        },
+        "date": 1797145633935,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
