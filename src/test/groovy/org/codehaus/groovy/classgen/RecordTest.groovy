@@ -724,4 +724,31 @@ final class RecordTest {
             assert Car.getConstructor(String, String).getParameterAnnotations()[1][0].annotationType() == MyAnno
         '''
     }
+
+    // GROOVY-12865
+    @Test
+    void testGeneratedMemberResults() {
+        assertScript shell, '''
+            record Point(int x, int y) { }
+
+            def p = new Point(1, 2)
+            assert p.toMap() == [x: 1, y: 2]
+            assert p.toMap().keySet().toList() == ['x', 'y']
+            shouldFail(UnsupportedOperationException) { p.toMap().put('z', 3) }
+            def err = shouldFail(IllegalArgumentException) { p[2] }
+            assert err.message == 'No record component with index: 2'
+            err = shouldFail(IllegalArgumentException) { p[-1] }
+            assert err.message == 'No record component with index: -1'
+
+            @TypeChecked(TypeCheckingMode.SKIP)
+            void test() {
+                // a record is a POJO: the keys in the messages are shown by their toString()
+                def e = shouldFail(AssertionError) { new Point([y: 2, ([k: 1]): 1]) }
+                assert e.message == "Missing required named argument 'x'. Keys found: [y, {k=1}]. Expression: __namedArgs.containsKey(x)"
+                e = shouldFail(AssertionError) { new Point([x: 1, y: 2, ([k: 1]): 1]) }
+                assert e.message == 'Unrecognized namedArgKey: {k=1}. Expression: [x, y].contains(namedArgKey)'
+            }
+            test()
+        '''
+    }
 }

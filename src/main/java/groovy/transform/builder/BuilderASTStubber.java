@@ -135,7 +135,7 @@ public class BuilderASTStubber extends AbstractASTTransformation {
         // (untagged) replacement.
         InnerClassNode builder = new InnerClassNode(buildee, fullBuilderName,
                 ACC_PUBLIC | ACC_STATIC, ClassHelper.OBJECT_TYPE);
-        StubberSupport.tagAsStub(builder);
+        StubberSupport.tagAsStub(annotation, builder);
         buildee.getModule().getClasses().add(builder);
         builder.setModule(buildee.getModule());
 
@@ -144,18 +144,18 @@ public class BuilderASTStubber extends AbstractASTTransformation {
             if (property.isStatic()) continue;
             String setterName = setterNameFor(prefix, property.getName());
             Parameter[] paramArr = params(param(newClass(property.getType()), property.getName()));
-            StubberSupport.addStubMethod(builder, setterName, ACC_PUBLIC,
+            StubberSupport.addStubMethod(annotation, builder, setterName, ACC_PUBLIC,
                     builder, paramArr, ClassNode.EMPTY_ARRAY, returnS(constX(null)));
         }
 
         // Foo build() on the builder.
-        StubberSupport.addStubMethod(builder, buildMethodName, ACC_PUBLIC,
+        StubberSupport.addStubMethod(annotation, builder, buildMethodName, ACC_PUBLIC,
                 newClass(buildee), Parameter.EMPTY_ARRAY,
                 ClassNode.EMPTY_ARRAY, returnS(constX(null)));
 
         // static Builder builder() on the buildee.
         if (buildee.getDeclaredMethod(builderMethodName, Parameter.EMPTY_ARRAY) == null) {
-            StubberSupport.addStubMethod(buildee, builderMethodName, ACC_PUBLIC | ACC_STATIC,
+            StubberSupport.addStubMethod(annotation, buildee, builderMethodName, ACC_PUBLIC | ACC_STATIC,
                     builder, Parameter.EMPTY_ARRAY,
                     ClassNode.EMPTY_ARRAY, returnS(constX(null)));
         }
@@ -173,7 +173,7 @@ public class BuilderASTStubber extends AbstractASTTransformation {
             String setterName = setterNameFor(prefix, property.getName());
             Parameter[] paramArr = params(param(newClass(property.getType()), property.getName()));
             if (buildee.getDeclaredMethod(setterName, paramArr) == null) {
-                StubberSupport.addStubMethod(buildee, setterName, ACC_PUBLIC,
+                StubberSupport.addStubMethod(annotation, buildee, setterName, ACC_PUBLIC,
                         newClass(buildee), paramArr,
                         ClassNode.EMPTY_ARRAY, returnS(constX(null)));
             }

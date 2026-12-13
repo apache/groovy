@@ -25,29 +25,28 @@ final class Groovy4243 {
 
     @Test
     void testScriptBaseClassWithAnonymousInnerClass() {
-        def configuration = new CompilerConfiguration()
-        configuration.scriptBaseClass = TestScript4243.name
-        def classLoader = new GroovyClassLoader(this.class.classLoader, configuration)
-
-        // works
-        def scriptClass = classLoader.parseClass('''
-            def r = new TestRunnable()
-            class TestRunnable implements Runnable {
-                void run() {
+        def config = new CompilerConfiguration(scriptBaseClass: TestScript4243.name)
+        try (def loader = new GroovyClassLoader(this.class.classLoader, config)) {
+            // works
+            def scriptClass = loader.parseClass '''
+                def r = new TestRunnable()
+                class TestRunnable implements Runnable {
+                    void run() {
+                    }
                 }
-            }
-        ''')
-        assert TestScript4243.isAssignableFrom(scriptClass)
+            '''
+            assert TestScript4243.isAssignableFrom(scriptClass)
 
-        // fails
-        scriptClass = classLoader.parseClass('''
-            def r = new Runnable() {
-                void run() {
+            // fails
+            scriptClass = loader.parseClass '''
+                def r = new Runnable() {
+                    void run() {
+                    }
                 }
-            }
-        ''')
-        assert Script.isAssignableFrom(scriptClass)
-        assert TestScript4243.isAssignableFrom(scriptClass)
+            '''
+            assert Script.isAssignableFrom(scriptClass)
+            assert TestScript4243.isAssignableFrom(scriptClass)
+        }
     }
 
     abstract static class TestScript4243 extends Script {

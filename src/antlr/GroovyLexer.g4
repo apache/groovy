@@ -40,7 +40,6 @@ options {
 @header {
     import java.util.*;
     import java.util.function.Supplier;
-    import org.apache.groovy.util.Maps;
     import static org.apache.groovy.parser.antlr4.SemanticPredicates.*;
 }
 
@@ -52,7 +51,7 @@ options {
     /**
      * Last default-channel token whose type is not {@code NL}.
      * Stays {@link Token#INVALID_TYPE} until one is seen. Not {@link Token#EOF}:
-     * a negative index is rejected by {@link java.util.BitSet#get(int)}.
+     * a negative index is rejected by the {@link #TOKEN_FLAGS} lookup helpers.
      */
     private int  lastRealTokenType = Token.INVALID_TYPE;
     /**
@@ -79,13 +78,20 @@ options {
 
     /**
      * When {@code false}, the {@code val} keyword is treated as a regular
-     * identifier (lexed as IDENTIFIER, not VAL). This can be used as a porting
+     * identifier (lexed as Identifier, not VAL). This can be used as a porting
      * aid for migrating to Groovy 6 if affected by the known breaking edge cases.
      * Controlled by system property {@code groovy.val.enabled} (default: {@code true}).
      */
     private static final boolean VAL_ENABLED =
             Boolean.parseBoolean(System.getProperty("groovy.val.enabled", "true"));
-    private boolean isValEnabled() { return VAL_ENABLED; }
+
+    @Override
+    public Token emit() {
+        if (!VAL_ENABLED && VAL == _type) {
+            _type = Identifier;
+        }
+        return super.emit();
+    }
 
     /**
      * Record the index and token type of the current token while emitting tokens.
@@ -95,16 +101,16 @@ options {
         this.tokenIndex++;
 
         int tokenType = token.getType();
-        // EOF is negative. Recording it makes the next slashy decision call
-        // BitSet.get(-1). setInputStream rewinds only through reset().
-        if (tokenType >= 0 && Token.DEFAULT_CHANNEL == token.getChannel()) {
-            if (NL != tokenType) {
-                this.noteRealToken(tokenType);
+        // EOF is negative. Recording it would index out of range on TOKEN_FLAGS.
+        // setInputStream rewinds only through reset().
+        if (Token.DEFAULT_CHANNEL == token.getChannel()) {
+            if (tokenType >= 0) {
+                if (NL != tokenType) {
+                    this.noteRealToken(tokenType);
+                }
+                this.lastTokenType = tokenType;
             }
-            this.lastTokenType = tokenType;
-        }
-
-        if (RollBackOne == tokenType) {
+        } else if (RollBackOne == tokenType) {
             this.rollbackOneChar();
         }
 
@@ -121,24 +127,31 @@ options {
         this.lastRealPrecededByValue = false;
         this.memberTypeArgDepth = 0;
         this.memberTypeArgGroupDepth = 0;
+        this.parenDepth = 0;
+        this.parenBits = 0L;
+        if (this.parenOverflowBits != null) {
+            this.parenOverflowBits.clear();
+        }
     }
 
+    private static final byte FLAG_DIVISION_OPERAND = 1;
+    private static final byte FLAG_STATEMENT_INTRODUCER = 1 << 1;
+    private static final byte FLAG_MEMBER_SELECTOR = 1 << 2;
+    private static final byte FLAG_IN_KEYWORD = 1 << 3;
+    private static final byte FLAG_REAL_TOKEN_SPECIAL = FLAG_MEMBER_SELECTOR | FLAG_IN_KEYWORD;
+
     /**
-     * Token types after which {@code /.../} is division, not a slashy string
-     * ({@code a++ / b}, {@code list[i] / n}, {@code obj.class / 2}).
-     * Keywords that introduce an expression stay out of this set so
-     * {@code return /a/} and {@code x in /a/} remain strings.
-     * {@link java.util.BitSet} gives O(1) tests on this hot decision.
+     * Compact per-token-type bitmask table combining:
+     * <ul>
+     *   <li>{@link #FLAG_DIVISION_OPERAND}: tokens after which {@code /.../} is division
+     *       ({@code a++ / b}, {@code list[i] / n}, {@code obj.class / 2});</li>
+     *   <li>{@link #FLAG_STATEMENT_INTRODUCER}: keywords followed by an expression or statement
+     *       ({@code return /a/}, {@code else /a/}) unless used as a member name;</li>
+     *   <li>{@link #FLAG_MEMBER_SELECTOR}: {@code . ?. *. ??. .& :: @} where the following name is a member;</li>
+     *   <li>{@link #FLAG_IN_KEYWORD}: {@code in} keyword requiring value-predecessor tracking.</li>
+     * </ul>
      */
-    private static final BitSet REGEX_CHECK_SET = new BitSet();
-    /**
-     * Keywords followed by an expression or a statement. A slashy after them
-     * is a string ({@code return /a/}, {@code else /a/}) unless the keyword
-     * is a member name ({@code obj.return / 2}).
-     */
-    private static final BitSet STATEMENT_INTRODUCER_SET = new BitSet();
-    /** {@code . ?. *. ??. .& :: @} — the name that follows is a member. */
-    private static final BitSet MEMBER_SELECTOR_SET = new BitSet();
+    private static final byte[] TOKEN_FLAGS = new byte[VOCABULARY.getMaxTokenType() + 1];
     static {
         int[] regexCheckTypes = {
             DEC,
@@ -172,30 +185,50 @@ options {
             DOT, SAFE_DOT, SPREAD_DOT, SAFE_CHAIN_DOT,
             METHOD_POINTER, METHOD_REFERENCE, AT
         };
+
         for (int t : regexCheckTypes) {
-            REGEX_CHECK_SET.set(t);
+            TOKEN_FLAGS[t] |= FLAG_DIVISION_OPERAND;
         }
         for (int t : statementIntroducers) {
-            STATEMENT_INTRODUCER_SET.set(t);
+            TOKEN_FLAGS[t] |= FLAG_STATEMENT_INTRODUCER;
         }
         for (int t : memberSelectors) {
-            MEMBER_SELECTOR_SET.set(t);
+            TOKEN_FLAGS[t] |= FLAG_MEMBER_SELECTOR;
         }
+        TOKEN_FLAGS[IN] |= FLAG_IN_KEYWORD;
     }
 
     /**
-     * Remember whether {@code tokenType} is a member name, and whether a
-     * value preceded it. {@code NL} is not passed here.
+     * Remember whether {@code tokenType} is a member name, and (when {@code tokenType} is {@code in})
+     * whether a value preceded it. {@code NL} is not passed here.
      */
     private void noteRealToken(final int tokenType) {
-        // A member name is a value even when it is not an introducer (obj.in),
-        // and so is a preceding in (in in /a/). yield, await, and defer are
-        // not values: yield in / 2 stays division, so for (yield in /a/) is
-        // not a slashy.
-        this.lastRealPrecededByValue = isDivisionOperand(this.lastRealTokenType)
-                || this.lastRealIsMemberName
-                || IN == this.lastRealTokenType;
-        if (this.pendingMemberName && this.memberTypeArgDepth > 0) {
+        if (!this.pendingMemberName
+                && tokenType < TOKEN_FLAGS.length
+                && (TOKEN_FLAGS[tokenType] & FLAG_REAL_TOKEN_SPECIAL) == 0) {
+            this.lastRealIsMemberName = false;
+        } else {
+            this.noteSpecialRealToken(tokenType);
+        }
+        this.lastRealTokenType = tokenType;
+    }
+
+    private void noteSpecialRealToken(final int tokenType) {
+        if (IN == tokenType) {
+            // A member name is a value even when it is not an introducer (obj.in),
+            // and so is a preceding in (in in /a/). yield, await, and defer are
+            // not values: yield in / 2 stays division, so for (yield in /a/) is
+            // not a slashy.
+            this.lastRealPrecededByValue = isDivisionOperand(this.lastRealTokenType)
+                    || this.lastRealIsMemberName
+                    || IN == this.lastRealTokenType;
+        }
+        if (!this.pendingMemberName) {
+            this.lastRealIsMemberName = false;
+            if (isMemberSelector(tokenType)) {
+                this.pendingMemberName = true;
+            }
+        } else if (this.memberTypeArgDepth > 0) {
             // foo.<a.b>name and foo.<Map<K, V>>name: dots and names inside
             // the arguments are not a new member selection.
             this.noteTypeArgumentToken(tokenType);
@@ -203,19 +236,14 @@ options {
         } else if (isMemberSelector(tokenType)) {
             this.lastRealIsMemberName = false;
             this.pendingMemberName = true;
-            this.memberTypeArgDepth = 0;
-            this.memberTypeArgGroupDepth = 0;
-        } else if (this.pendingMemberName && LT == tokenType) {
+        } else if (LT == tokenType) {
             this.lastRealIsMemberName = false;
             this.memberTypeArgDepth = 1;
             this.memberTypeArgGroupDepth = 0;
         } else {
-            this.lastRealIsMemberName = this.pendingMemberName;
+            this.lastRealIsMemberName = true;
             this.pendingMemberName = false;
-            this.memberTypeArgDepth = 0;
-            this.memberTypeArgGroupDepth = 0;
         }
-        this.lastRealTokenType = tokenType;
     }
 
     /**
@@ -291,17 +319,17 @@ options {
         return this.lastRealIsMemberName && isStatementIntroducer(tokenType);
     }
 
-    /** {@code REGEX_CHECK_SET} rejects a negative type, and {@link Token#EOF} is not an operand. */
+    /** Bounds-checked lookup; {@link Token#EOF} (-1) is not a division operand. */
     private static boolean isDivisionOperand(final int tokenType) {
-        return tokenType >= 0 && REGEX_CHECK_SET.get(tokenType);
+        return tokenType >= 0 && tokenType < TOKEN_FLAGS.length && (TOKEN_FLAGS[tokenType] & FLAG_DIVISION_OPERAND) != 0;
     }
 
     private static boolean isStatementIntroducer(final int tokenType) {
-        return STATEMENT_INTRODUCER_SET.get(tokenType);
+        return tokenType >= 0 && tokenType < TOKEN_FLAGS.length && (TOKEN_FLAGS[tokenType] & FLAG_STATEMENT_INTRODUCER) != 0;
     }
 
     private static boolean isMemberSelector(final int tokenType) {
-        return MEMBER_SELECTOR_SET.get(tokenType);
+        return tokenType >= 0 && tokenType < TOKEN_FLAGS.length && (TOKEN_FLAGS[tokenType] & FLAG_MEMBER_SELECTOR) != 0;
     }
 
     /**
@@ -309,89 +337,63 @@ options {
      */
     protected void rollbackOneChar() {}
 
-    private static class Paren {
-        private String text;
-        private int lastTokenType;
-        private int line;
-        private int column;
-
-        public Paren(String text, int lastTokenType, int line, int column) {
-            this.text = text;
-            this.lastTokenType = lastTokenType;
-            this.line = line;
-            this.column = column;
-        }
-
-        public String getText() {
-            return this.text;
-        }
-
-        public int getLastTokenType() {
-            return this.lastTokenType;
-        }
-
-        @SuppressWarnings("unused")
-        public int getLine() {
-            return line;
-        }
-
-        @SuppressWarnings("unused")
-        public int getColumn() {
-            return column;
-        }
-
-        @Override
-        public int hashCode() {
-            return (int) (text.hashCode() * line + column);
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            if (!(obj instanceof Paren)) {
-                return false;
-            }
-
-            Paren other = (Paren) obj;
-
-            return this.text.equals(other.text) && (this.line == other.line && this.column == other.column);
-        }
-    }
-
     protected void enterParenCallback(String text) {}
 
     protected void exitParenCallback(String text) {}
 
-    private final Deque<Paren> parenStack = new ArrayDeque<>(32);
+    /**
+     * Compact bitset stack tracking whether newlines are ignored inside the enclosing
+     * delimiter ({@code (} unless preceded by {@code try}, {@code [}, or {@code ?[},
+     * vs {@code {} where newlines remain significant). Bit 0 is a permanent {@code 0}
+     * sentinel for depth 0 (outside all delimiters), so {@link #isInsideParens()} needs
+     * no separate empty check. Nesting depths 1..63 live inline in {@link #parenBits}
+     * with zero heap allocation; deeper nesting spills lazily into {@link #parenOverflowBits}.
+     */
+    private long parenBits;
+    private BitSet parenOverflowBits;
+    private int parenDepth;
 
-    private void enterParen() {
-        String text = getText();
-        enterParenCallback(text);
-
-        parenStack.push(new Paren(text, this.lastTokenType, getLine(), getCharPositionInLine()));
-    }
-
-    private void exitParen() {
-        String text = getText();
-        exitParenCallback(text);
-
-        Paren paren = parenStack.peek();
-        if (null == paren) return;
-        parenStack.pop();
-    }
-    private boolean isInsideParens() {
-        Paren paren = parenStack.peek();
-
-        // We just care about "(", "[" and "?[", inside which the new lines will be ignored.
-        // Notice: the new lines between "{" and "}" can not be ignored.
-        if (null == paren) {
-            return false;
+    private void recordParen(final boolean ignoreNewlines) {
+        int depth = ++this.parenDepth;
+        if (depth < Long.SIZE) {
+            long mask = 1L << depth;
+            if (ignoreNewlines) {
+                this.parenBits |= mask;
+            } else {
+                this.parenBits &= ~mask;
+            }
+        } else {
+            recordOverflowParen(depth - Long.SIZE, ignoreNewlines);
         }
-
-        String text = paren.getText();
-
-        return ("(".equals(text) && TRY != paren.getLastTokenType()) // we don't treat try-paren(i.e. try (....)) as parenthesis
-                    || "[".equals(text) || "?[".equals(text);
     }
+
+    private void recordOverflowParen(final int bitIndex, final boolean ignoreNewlines) {
+        if (this.parenOverflowBits == null) {
+            this.parenOverflowBits = new BitSet();
+        }
+        this.parenOverflowBits.set(bitIndex, ignoreNewlines);
+    }
+
+    private void enterParen(final String text, final boolean ignoreNewlines) {
+        enterParenCallback(text);
+        recordParen(ignoreNewlines);
+    }
+
+    private void exitParen(final String text) {
+        exitParenCallback(text);
+        int depth = this.parenDepth;
+        if (depth > 0) {
+            this.parenDepth = depth - 1;
+        }
+    }
+
+    private boolean isInsideParens() {
+        int depth = this.parenDepth;
+        return depth < Long.SIZE
+                ? (this.parenBits & (1L << depth)) != 0L
+                : this.parenOverflowBits.get(depth - Long.SIZE);
+    }
+
     private void ignoreTokenInsideParens() {
         if (!this.isInsideParens()) {
             return;
@@ -399,12 +401,51 @@ options {
 
         this.setChannel(Token.HIDDEN_CHANNEL);
     }
+
     private void ignoreMultiLineCommentConditionally() {
         if (!this.isInsideParens() && isFollowedByWhiteSpaces(_input)) {
             return;
         }
 
         this.setChannel(Token.HIDDEN_CHANNEL);
+    }
+
+    private boolean isNotDoubleQuotePair() {
+        return _input.LA(1) != '"' || _input.LA(2) != '"';
+    }
+
+    private boolean isNotSingleQuotePair() {
+        return _input.LA(1) != '\'' || _input.LA(2) != '\'';
+    }
+
+    private boolean isSlashyDollarStart() {
+        return this.isRegexAllowed() && isFollowedByJavaLetterInGString(_input);
+    }
+
+    private boolean isNonAsciiUpperIdStart() {
+        int c = _input.LA(-1);
+        return isJavaIdentifierStartAndNotIdentifierIgnorable(c) && Character.isUpperCase(c);
+    }
+
+    private boolean isNonAsciiLowerIdStart() {
+        int c = _input.LA(-1);
+        return isJavaIdentifierStartAndNotIdentifierIgnorable(c) && !Character.isUpperCase(c);
+    }
+
+    private boolean isNonAsciiIdStart() {
+        return isJavaIdentifierStartAndNotIdentifierIgnorable(_input.LA(-1));
+    }
+
+    private boolean isNonAsciiIdPart() {
+        return isJavaIdentifierPartAndNotIdentifierIgnorable(_input.LA(-1));
+    }
+
+    private boolean isSupplementaryIdStart() {
+        return Character.isJavaIdentifierStart(Character.toCodePoint((char) _input.LA(-2), (char) _input.LA(-1)));
+    }
+
+    private boolean isSupplementaryIdPart() {
+        return Character.isJavaIdentifierPart(Character.toCodePoint((char) _input.LA(-2), (char) _input.LA(-1)));
     }
 
     @Override
@@ -432,9 +473,28 @@ options {
         return Integer.MIN_VALUE;
     }
 
+    /**
+     * Package-private constructor allowing subclasses (such as {@link GroovyLangLexer})
+     * to install their own {@link LexerATNSimulator} without first allocating a throwaway
+     * default simulator.
+     */
+    GroovyLexer(CharStream input, boolean initInterpreter) {
+        super(input);
+        if (initInterpreter) {
+            _interp = new LexerATNSimulator(this, _ATN);
+        }
+        validateInputStream(_ATN, input);
+    }
+
+    private Supplier<String> commentTextSupplier;
+
     private void addComment(int type) {
-        Supplier<String> textSupplier = () -> _input.getText(Interval.of(_tokenStartCharIndex, getCharIndex() - 1));
-        handleComment(type, textSupplier);
+        Supplier<String> supplier = this.commentTextSupplier;
+        if (supplier == null) {
+            supplier = () -> _input.getText(Interval.of(_tokenStartCharIndex, getCharIndex() - 1));
+            this.commentTextSupplier = supplier;
+        }
+        handleComment(type, supplier);
     }
 
     protected void handleComment(int type, Supplier<String> textSupplier) {
@@ -499,13 +559,19 @@ options {
 StringLiteral
     :   GStringQuotationMark  DqStringCharacter*  GStringQuotationMark
     |   SqStringQuotationMark  SqStringCharacter*  SqStringQuotationMark
-    |   Slash { this.isRegexAllowed() && _input.LA(1) != '*' }?
-            (   SlashyStringCharacter+ Slash
+    |   Slash SlashyFirstCharacter { this.isRegexAllowed() }?
+            (   SlashyStringCharacter* Slash
             |   { this.isUnclosedSlashy() }? SlashyStringCharacter* EOF { requireUnclosedString(errorIgnored); }
             )
 
-    |   TdqStringQuotationMark  TdqStringCharacter*  TdqStringQuotationMark
-    |   TsqStringQuotationMark  TsqStringCharacter*  TsqStringQuotationMark
+    |   TdqStringQuotationMark  TdqBody  TdqStringQuotationMark
+            (   GStringQuotationMark { isNotDoubleQuotePair() }?
+            |   '""' { _input.LA(1) != '"' }?
+            )?
+    |   TsqStringQuotationMark  TsqBody  TsqStringQuotationMark
+            (   SqStringQuotationMark { isNotSingleQuotePair() }?
+            |   '\'\'' { _input.LA(1) != '\'' }?
+            )?
     // `$/` is also identifier `$` plus division. An EOF alternative here would
     // reject `($/2)` and `$/=`. Unclosed `$/...` stays a later error.
     |   DollarSlashyGStringQuotationMarkBegin  DollarSlashyStringCharacter+  DollarSlashyGStringQuotationMarkEnd
@@ -515,12 +581,15 @@ GStringBegin
     :   GStringQuotationMark DqStringCharacter* Dollar -> pushMode(DQ_GSTRING_MODE), pushMode(GSTRING_TYPE_SELECTOR_MODE)
     ;
 TdqGStringBegin
-    :   TdqStringQuotationMark   TdqStringCharacter* Dollar -> type(GStringBegin), pushMode(TDQ_GSTRING_MODE), pushMode(GSTRING_TYPE_SELECTOR_MODE)
+    :   TdqStringQuotationMark   TdqBody (GStringQuotationMark GStringQuotationMark?)? Dollar -> type(GStringBegin), pushMode(TDQ_GSTRING_MODE), pushMode(GSTRING_TYPE_SELECTOR_MODE)
     ;
 // No EOF alternative. A missing closer (`/hello $name`) stays in the GString
 // modes and keeps that diagnostic; it is not "Unclosed string literal".
 SlashyGStringBegin
-    :   Slash { this.isRegexAllowed() && _input.LA(1) != '*' }? SlashyStringCharacter* Dollar { isFollowedByJavaLetterInGString(_input) }? -> type(GStringBegin), pushMode(SLASHY_GSTRING_MODE), pushMode(GSTRING_TYPE_SELECTOR_MODE)
+    :   Slash
+            (   Dollar { isSlashyDollarStart() }?
+            |   SlashyFirstCharacter { this.isRegexAllowed() }? SlashyStringCharacter* Dollar { isFollowedByJavaLetterInGString(_input) }?
+            ) -> type(GStringBegin), pushMode(SLASHY_GSTRING_MODE), pushMode(GSTRING_TYPE_SELECTOR_MODE)
     ;
 DollarSlashyGStringBegin
     :   DollarSlashyGStringQuotationMarkBegin DollarSlashyStringCharacter* Dollar { isFollowedByJavaLetterInGString(_input) }? -> type(GStringBegin), pushMode(DOLLAR_SLASHY_GSTRING_MODE), pushMode(GSTRING_TYPE_SELECTOR_MODE)
@@ -528,51 +597,56 @@ DollarSlashyGStringBegin
 
 mode DQ_GSTRING_MODE;
 GStringEnd
-    :   GStringQuotationMark     -> popMode
+    :   DqStringCharacter* GStringQuotationMark -> popMode
     ;
 GStringPart
-    :   Dollar  -> pushMode(GSTRING_TYPE_SELECTOR_MODE)
+    :   DqStringCharacter* Dollar -> pushMode(GSTRING_TYPE_SELECTOR_MODE)
     ;
 GStringCharacter
-    :   DqStringCharacter -> more
+    :   DqStringCharacter+ -> more
     ;
 
 mode TDQ_GSTRING_MODE;
 TdqGStringEnd
-    :   TdqStringQuotationMark    -> type(GStringEnd), popMode
+    :   TdqBody TdqStringQuotationMark
+            (   GStringQuotationMark { isNotDoubleQuotePair() }?
+            |   '""' { _input.LA(1) != '"' }?
+            )? -> type(GStringEnd), popMode
     ;
 TdqGStringPart
-    :   Dollar   -> type(GStringPart), pushMode(GSTRING_TYPE_SELECTOR_MODE)
+    :   TdqBody (GStringQuotationMark GStringQuotationMark?)? Dollar -> type(GStringPart), pushMode(GSTRING_TYPE_SELECTOR_MODE)
     ;
 TdqGStringCharacter
-    :   TdqStringCharacter -> more
+    :   (   (TdqNonQuote | GStringQuotationMark TdqNonQuote | '""' TdqNonQuote)+
+        |   GStringQuotationMark GStringQuotationMark?
+        ) -> more
     ;
 
 mode SLASHY_GSTRING_MODE;
 SlashyGStringEnd
-    :   Dollar? Slash  -> type(GStringEnd), popMode
+    :   SlashyStringCharacter* Dollar? Slash -> type(GStringEnd), popMode
     ;
 SlashyGStringPart
-    :   Dollar { isFollowedByJavaLetterInGString(_input) }?   -> type(GStringPart), pushMode(GSTRING_TYPE_SELECTOR_MODE)
+    :   SlashyStringCharacter* Dollar { isFollowedByJavaLetterInGString(_input) }? -> type(GStringPart), pushMode(GSTRING_TYPE_SELECTOR_MODE)
     ;
 SlashyGStringCharacter
-    :   SlashyStringCharacter -> more
+    :   SlashyStringCharacter+ -> more
     ;
 
 mode DOLLAR_SLASHY_GSTRING_MODE;
 DollarSlashyGStringEnd
-    :   DollarSlashyGStringQuotationMarkEnd      -> type(GStringEnd), popMode
+    :   DollarSlashyStringCharacter* DollarSlashyGStringQuotationMarkEnd -> type(GStringEnd), popMode
     ;
 DollarSlashyGStringPart
-    :   Dollar { isFollowedByJavaLetterInGString(_input) }?   -> type(GStringPart), pushMode(GSTRING_TYPE_SELECTOR_MODE)
+    :   DollarSlashyStringCharacter* Dollar { isFollowedByJavaLetterInGString(_input) }? -> type(GStringPart), pushMode(GSTRING_TYPE_SELECTOR_MODE)
     ;
 DollarSlashyGStringCharacter
-    :   DollarSlashyStringCharacter -> more
+    :   DollarSlashyStringCharacter+ -> more
     ;
 
 mode GSTRING_TYPE_SELECTOR_MODE;
 GStringLBrace
-    :   '{' { this.enterParen();  } -> type(LBRACE), popMode, pushMode(DEFAULT_MODE)
+    :   '{' { this.enterParen("{", false); } -> type(LBRACE), popMode, pushMode(DEFAULT_MODE)
     ;
 GStringIdentifier
     :   IdentifierInGString -> type(Identifier), popMode, pushMode(GSTRING_PATH_MODE)
@@ -611,18 +685,33 @@ SqStringCharacter
     |   EscapeSequence
     ;
 
-// character in the triple double quotation string. e.g. """a"""
-fragment TdqStringCharacter
+// non-quote body element in a triple double quotation string. e.g. """a"""
+fragment TdqNonQuote
     :   ~["\\$]
-    |   GStringQuotationMark { _input.LA(1) != '"' || _input.LA(2) != '"' || _input.LA(3) == '"' && (_input.LA(4) != '"' || _input.LA(5) != '"') }?
     |   EscapeSequence
     ;
 
-// character in the triple single quotation string. e.g. '''a'''
-fragment TsqStringCharacter
+// predicate-free body of a triple double quotation string (allows 1 or 2 interior quotes)
+fragment TdqBody
+    :   (TdqNonQuote | GStringQuotationMark TdqNonQuote | '""' TdqNonQuote)*
+    ;
+
+// non-quote body element in a triple single quotation string. e.g. '''a'''
+fragment TsqNonQuote
     :   ~['\\]
-    |   SqStringQuotationMark { _input.LA(1) != '\'' || _input.LA(2) != '\'' || _input.LA(3) == '\'' && (_input.LA(4) != '\'' || _input.LA(5) != '\'') }?
     |   EscapeSequence
+    ;
+
+// predicate-free body of a triple single quotation string (allows 1 or 2 interior quotes)
+fragment TsqBody
+    :   (TsqNonQuote | SqStringQuotationMark TsqNonQuote | '\'\'' TsqNonQuote)*
+    ;
+
+// first character after the opening `/` of a slashy string (excludes `*` so `/*` is pure-DFA)
+fragment SlashyFirstCharacter
+    :   SlashEscape
+    |   Dollar { !isFollowedByJavaLetterInGString(_input) }?
+    |   ~[/*$\u0000]
     ;
 
 // character in the slashy string. e.g. /a/
@@ -739,7 +828,7 @@ THROW         : 'throw';
 THROWS        : 'throws';
 TRANSIENT     : 'transient';
 TRY           : 'try';
-VAL           : 'val' {isValEnabled()}?;
+VAL           : 'val';
 VAR           : 'var';
 VOID          : 'void';
 VOLATILE      : 'volatile';
@@ -1016,7 +1105,7 @@ RANGE_EXCLUSIVE_RIGHT   : '..<';
 RANGE_EXCLUSIVE_FULL    : '<..<';
 SPREAD_DOT              : '*.';
 SAFE_DOT                : '?.';
-SAFE_INDEX              : '?[' { this.enterParen();     } -> pushMode(DEFAULT_MODE);
+SAFE_INDEX              : '?[' { this.enterParen("?[", true); if (!this._modeStack.isEmpty()) this.pushMode(DEFAULT_MODE); };
 SAFE_CHAIN_DOT          : '??.';
 NULL_COALESCE           : '??';
 ELVIS                   : '?:';
@@ -1033,20 +1122,20 @@ NOT_IDENTICAL           : '!==';
 ARROW                   : '->';
 
 // !internalPromise will be parsed as !in ternalPromise, so semantic predicates are necessary
-NOT_INSTANCEOF      : '!instanceof' { isFollowedBy(_input, ' ', '\t', '\r', '\n') }?;
-NOT_IN              : '!in'         { isFollowedBy(_input, ' ', '\t', '\r', '\n', '[', '(', '{') }?;
+NOT_INSTANCEOF      : '!instanceof' { isFollowedByNotInstanceofDelimiter(_input) }?;
+NOT_IN              : '!in'         { isFollowedByNotInDelimiter(_input) }?;
 
 
 // §3.11 Separators
 
-LPAREN          : '('  { this.enterParen();     } -> pushMode(DEFAULT_MODE);
-RPAREN          : ')'  { this.exitParen();      } -> popMode;
+LPAREN          : '('  { this.enterParen("(", TRY != this.lastTokenType); if (!this._modeStack.isEmpty()) this.pushMode(DEFAULT_MODE); };
+RPAREN          : ')'  { this.exitParen(")"); if (!this._modeStack.isEmpty()) this.popMode(); };
 
-LBRACE          : '{'  { this.enterParen();     } -> pushMode(DEFAULT_MODE);
-RBRACE          : '}'  { this.exitParen();      } -> popMode;
+LBRACE          : '{'  { this.enterParen("{", false); if (!this._modeStack.isEmpty()) this.pushMode(DEFAULT_MODE); };
+RBRACE          : '}'  { this.exitParen("}"); if (!this._modeStack.isEmpty()) this.popMode(); };
 
-LBRACK          : '['  { this.enterParen();     } -> pushMode(DEFAULT_MODE);
-RBRACK          : ']'  { this.exitParen();      } -> popMode;
+LBRACK          : '['  { this.enterParen("[", true); if (!this._modeStack.isEmpty()) this.pushMode(DEFAULT_MODE); };
+RBRACK          : ']'  { this.exitParen("]"); if (!this._modeStack.isEmpty()) this.popMode(); };
 
 SEMI            : ';';
 COMMA           : ',';
@@ -1072,7 +1161,7 @@ DEC             : '--';
 ADD             : '+';
 SUB             : '-';
 MUL             : '*';
-DIV             : Slash;
+DIV             : Slash { if (EOF == _input.LA(1) && this.isUnclosedSlashy()) { _type = StringLiteral; requireUnclosedString(errorIgnored); } };
 BITAND          : '&';
 BITOR           : '|';
 XOR             : '^';
@@ -1103,7 +1192,7 @@ NULL_COALESCE_ASSIGN : '??=';
 CapitalizedIdentifier
     :   [A-Z] JavaLetterOrDigit*
     |   ~[\u0000-\u007F\uD800-\uDBFF]
-        { isJavaIdentifierStartAndNotIdentifierIgnorable(_input.LA(-1)) && Character.isUpperCase(_input.LA(-1)) }?
+        { isNonAsciiUpperIdStart() }?
         JavaLetterOrDigit*
     |   [\uD800-\uDBFF] [\uDC00-\uDFFF]
         { isSupplementaryCapitalizedIdentifierStart() }?
@@ -1113,7 +1202,7 @@ CapitalizedIdentifier
 Identifier
     :   [a-z$_] JavaLetterOrDigit*
     |   ~[\u0000-\u007F\uD800-\uDBFF]
-        { isJavaIdentifierStartAndNotIdentifierIgnorable(_input.LA(-1)) && !Character.isUpperCase(_input.LA(-1)) }?
+        { isNonAsciiLowerIdStart() }?
         JavaLetterOrDigit*
     |   [\uD800-\uDBFF] [\uDC00-\uDFFF]
         { isSupplementaryUncapitalizedIdentifierStart() }?
@@ -1130,15 +1219,19 @@ JavaLetter
     :   [a-zA-Z$_] // these are the "java letters" below 0x7F
     |   // covers all characters above 0x7F which are not a surrogate
         ~[\u0000-\u007F\uD800-\uDBFF]
-        { isJavaIdentifierStartAndNotIdentifierIgnorable(_input.LA(-1)) }?
+        { isNonAsciiIdStart() }?
     |   // covers UTF-16 surrogate pairs encodings for U+10000 to U+10FFFF
         [\uD800-\uDBFF] [\uDC00-\uDFFF]
-        { Character.isJavaIdentifierStart(Character.toCodePoint((char) _input.LA(-2), (char) _input.LA(-1))) }?
+        { isSupplementaryIdStart() }?
     ;
 
 fragment
 JavaLetterInGString
-    :   JavaLetter { _input.LA(-1) != '$' }?
+    :   [a-zA-Z_] // ASCII Java letters excluding '$'
+    |   ~[\u0000-\u007F\uD800-\uDBFF]
+        { isNonAsciiIdStart() }?
+    |   [\uD800-\uDBFF] [\uDC00-\uDFFF]
+        { isSupplementaryIdStart() }?
     ;
 
 fragment
@@ -1146,15 +1239,19 @@ JavaLetterOrDigit
     :   [a-zA-Z0-9$_] // these are the "java letters or digits" below 0x7F
     |   // covers all characters above 0x7F which are not a surrogate
         ~[\u0000-\u007F\uD800-\uDBFF]
-        { isJavaIdentifierPartAndNotIdentifierIgnorable(_input.LA(-1)) }?
+        { isNonAsciiIdPart() }?
     |   // covers UTF-16 surrogate pairs encodings for U+10000 to U+10FFFF
         [\uD800-\uDBFF] [\uDC00-\uDFFF]
-        { Character.isJavaIdentifierPart(Character.toCodePoint((char) _input.LA(-2), (char) _input.LA(-1))) }?
+        { isSupplementaryIdPart() }?
     ;
 
 fragment
 JavaLetterOrDigitInGString
-    :   JavaLetterOrDigit  { _input.LA(-1) != '$' }?
+    :   [a-zA-Z0-9_] // ASCII Java letters or digits excluding '$'
+    |   ~[\u0000-\u007F\uD800-\uDBFF]
+        { isNonAsciiIdPart() }?
+    |   [\uD800-\uDBFF] [\uDC00-\uDFFF]
+        { isSupplementaryIdPart() }?
     ;
 
 fragment
@@ -1191,7 +1288,7 @@ ML_COMMENT
 
 // Single-line comments
 SL_COMMENT
-    :   '//' ~[\r\n\uFFFF]* { addComment(1); ignoreTokenInsideParens(); }             -> type(NL)
+    :   '//' ~[\r\n\uFFFF]* { addComment(1); ignoreTokenInsideParens(); } -> type(NL)
     ;
 
 // Script-header comments.

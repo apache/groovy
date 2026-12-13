@@ -21,6 +21,7 @@ package org.codehaus.groovy.transform;
 import groovy.transform.NamedDelegate;
 import groovy.transform.NamedParam;
 import groovy.transform.NamedVariant;
+import groovy.transform.stc.POJO;
 import org.apache.groovy.ast.tools.AnnotatedNodeUtils;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.AnnotationNode;
@@ -36,9 +37,9 @@ import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.ExpressionTransformer;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
-import org.codehaus.groovy.ast.stmt.AssertStatement;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
 import org.codehaus.groovy.ast.stmt.ForStatement;
+import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.ast.tools.GenericsUtils;
 import org.codehaus.groovy.control.CompilePhase;
 import org.codehaus.groovy.control.SourceUnit;
@@ -58,13 +59,13 @@ import static org.apache.groovy.ast.tools.ClassNodeUtils.formatTypeName;
 import static org.apache.groovy.ast.tools.ClassNodeUtils.isInnerClass;
 import static org.apache.groovy.ast.tools.VisibilityUtils.getVisibility;
 import static org.codehaus.groovy.ast.ClassHelper.MAP_TYPE;
+import static org.codehaus.groovy.ast.ClassHelper.OBJECT_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.STRING_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.isPrimitiveType;
 import static org.codehaus.groovy.ast.ClassHelper.make;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.asX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.block;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.boolX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callThisX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.castX;
@@ -78,6 +79,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.ifS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.isNullX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.list2args;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.localVarX;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.notX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.param;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.plusX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.propX;
@@ -97,6 +99,8 @@ public class NamedVariantASTTransformation extends AbstractASTTransformation {
     private static final ClassNode NAMED_VARIANT_TYPE = make(NamedVariant.class);
     private static final ClassNode NAMED_DELEGATE_TYPE = make(NamedDelegate.class);
     private static final ClassNode ILLEGAL_ARGUMENT_TYPE = make(IllegalArgumentException.class);
+    private static final ClassNode ASSERTION_ERROR_TYPE = make(AssertionError.class);
+    private static final ClassNode POJO_TYPE = make(POJO.class);
 
     private static final String NAMED_VARIANT = "@" + NAMED_VARIANT_TYPE.getNameWithoutPackage();
 
@@ -272,8 +276,7 @@ public class NamedVariantASTTransformation extends AbstractASTTransformation {
         mapParam.addAnnotation(createNamedParam(name, type, required));
 
         if (required) {
-            inner.addStatement(new AssertStatement(boolX(containsKey(mapParam, name)),
-                    plusX(constX("Missing required named argument '" + name + "'. Keys found: "), callX(varX(mapParam), "keySet"))));
+            inner.addStatement(requiredCheckS(mNode, mapParam, name));
         }
         Expression defValue = getDefaultValue(fromParam.getInitialExpression(), seen);
         Expression initExpr = namedParamValue(mapParam, name, type, coerce, defValue);
@@ -324,8 +327,7 @@ public class NamedVariantASTTransformation extends AbstractASTTransformation {
                 addError("Error during " + NAMED_VARIANT + " processing. A required parameter can't have an initial value.", fromParam);
                 return false;
             }
-            inner.addStatement(new AssertStatement(boolX(containsKey(mapParam, name)),
-                    plusX(constX("Missing required named argument '" + name + "'. Keys found: "), callX(varX(mapParam), "keySet"))));
+            inner.addStatement(requiredCheckS(mNode, mapParam, name));
         }
         Expression defValue = getDefaultValue(fromParam.getInitialExpression(), seen);
         Expression initExpr = namedParamValue(mapParam, name, type, coerce, defValue);
@@ -377,16 +379,21 @@ public class NamedVariantASTTransformation extends AbstractASTTransformation {
     private static void createMapVariant(final ErrorCollecting xform, final MethodNode mNode, final AnnotationNode anno, final Parameter mapParam, final List<Parameter> genParams, final ClassNode cNode, final BlockStatement inner, final ArgumentListExpression args, final List<String> propNames, final List<Parameter> sharedParams, final List<Expression> sharedArgs) {
         boolean isCtor = mNode instanceof ConstructorNode;
         String kind = isCtor ? "constructor" : "method";
-        Parameter namedArgKey = param(STRING_TYPE, "namedArgKey");
         if (!(mNode instanceof ConstructorNode)) {
             inner.getStatements().add(0, ifS(isNullX(varX(mapParam)),
                     throwS(ctorX(ILLEGAL_ARGUMENT_TYPE, args(constX("Named parameter map cannot be null"))))));
         }
+        // a key is checked by its String form: in POJO mode by String.valueOf, otherwise by a Groovy cast, which formats keys such as arrays differently
+        String conditionText = callX(list2args(propNames), "contains", varX("namedArgKey")).getText();
+        boolean pojo = isPojo(cNode);
+        Parameter namedArgKey = param(pojo ? OBJECT_TYPE : STRING_TYPE, "namedArgKey");
+        Expression keyText = pojo ? stringValueOfX(varX(namedArgKey)) : varX(namedArgKey);
         inner.addStatement(
                 new ForStatement(
                         namedArgKey,
                         callX(varX(mapParam), "keySet"),
-                        new AssertStatement(boolX(callX(list2args(propNames), "contains", varX(namedArgKey))), plusX(constX("Unrecognized namedArgKey: "), varX(namedArgKey)))
+                        assertS(callX(list2args(propNames), "contains", keyText), conditionText,
+                                concatX(constX("Unrecognized namedArgKey: "), stringValueOfX(varX(namedArgKey))))
                 ));
 
         Parameter[] genParamsArray = genParams.toArray(Parameter.EMPTY_ARRAY);
@@ -458,6 +465,36 @@ public class NamedVariantASTTransformation extends AbstractASTTransformation {
                     body
             );
         }
+    }
+
+    private static boolean isPojo(final ClassNode cNode) {
+        return !cNode.getAnnotations(POJO_TYPE).isEmpty();
+    }
+
+    private static Statement requiredCheckS(final MethodNode mNode, final Parameter mapParam, final String name) {
+        Expression condition = containsKey(mapParam, name);
+        Expression prefix = constX("Missing required named argument '" + name + "'. Keys found: ");
+        Expression keys = callX(varX(mapParam), "keySet");
+        // outside POJO mode the keys are formatted the Groovy way, which differs from toString() for keys such as arrays
+        Expression message = isPojo(mNode.getDeclaringClass()) ? concatX(prefix, stringValueOfX(keys)) : plusX(prefix, keys);
+        return assertS(condition, condition.getText(), message);
+    }
+
+    /**
+     * Creates a check that throws the {@link AssertionError} an {@code assert} statement with the given
+     * condition and message would throw, without calling into the Groovy runtime for it.
+     */
+    private static Statement assertS(final Expression condition, final String conditionText, final Expression message) {
+        Expression text = concatX(message, constX(". Expression: " + conditionText));
+        return ifS(notX(condition), throwS(ctorX(ASSERTION_ERROR_TYPE, args(castX(OBJECT_TYPE, text)))));
+    }
+
+    private static Expression concatX(final Expression string, final Expression other) {
+        return callX(string, "concat", other);
+    }
+
+    private static Expression stringValueOfX(final Expression value) {
+        return callX(STRING_TYPE, "valueOf", castX(OBJECT_TYPE, value));
     }
 
     private static String signature(final String name, final Parameter[] params) {

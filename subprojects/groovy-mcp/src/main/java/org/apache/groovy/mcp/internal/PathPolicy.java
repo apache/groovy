@@ -19,14 +19,23 @@
 package org.apache.groovy.mcp.internal;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
 /**
- * Confines file access to one workspace root. The lexical path and the
- * real path both have to stay inside the root, so a symlink cannot step
- * outside it. The root is not walked.
+ * Confines file access to one workspace root. The real path has to stay
+ * inside the root's real path, so a symlink cannot step outside it. The
+ * path as written has to be under the root as given or under its real
+ * path, so a root reached through a symlink, such as {@code /tmp} on
+ * macOS, still accepts the real-path URIs the server reports. The root is
+ * not walked.
  */
 public final class PathPolicy {
 
@@ -40,22 +49,49 @@ public final class PathPolicy {
     }
 
     /**
-     * Resolves a regular file under the root and checks its size.
+     * A regular file under the root and the UTF-8 text it holds.
+     *
+     * @param path the real path
+     * @param text the file's text
+     */
+    public record SourceFile(Path path, String text) {
+    }
+
+    /**
+     * Reads a regular file under the root, once, from its real path. The
+     * read stops one byte past {@code maxBytes}, so a file that grows after
+     * its size is checked is still refused.
      *
      * @param raw path from the client
      * @param maxBytes maximum file size
-     * @return the real path
+     * @return the real path and the text read from it
      */
-    public Path resolveFile(final String raw, final int maxBytes) {
+    public SourceFile readFile(final String raw, final int maxBytes) {
         Path absolute = absolute(raw);
         if (!Files.isRegularFile(absolute)) {
             throw new ToolFailure("path is not a file");
         }
-        long size = sizeOf(absolute);
-        if (size > maxBytes) {
+        Path real = realInside(absolute);
+        if (sizeOf(real) > maxBytes) {
             throw new ToolFailure("file exceeds the source limit");
         }
-        return realInside(absolute);
+        byte[] bytes;
+        try (InputStream in = Files.newInputStream(real, LinkOption.NOFOLLOW_LINKS)) {
+            bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8L, maxBytes + 1L));
+        } catch (IOException ex) {
+            throw new ToolFailure("path is not readable");
+        }
+        if (bytes.length > maxBytes) {
+            throw new ToolFailure("file exceeds the source limit");
+        }
+        try {
+            return new SourceFile(real, StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString());
+        } catch (CharacterCodingException ex) {
+            throw new ToolFailure("file is not UTF-8");
+        }
     }
 
     /**
@@ -74,7 +110,7 @@ public final class PathPolicy {
             throw new ToolFailure("path is outside the workspace root");
         }
         Path absolute = path.toAbsolutePath().normalize();
-        if (!inside(root, absolute)) {
+        if (!underRoot(absolute)) {
             throw new ToolFailure("path is outside the workspace root");
         }
         return realInside(absolute);
@@ -94,10 +130,21 @@ public final class PathPolicy {
             throw new ToolFailure("path is not valid");
         }
         Path absolute = (candidate.isAbsolute() ? candidate : root.resolve(candidate)).normalize();
-        if (!inside(root, absolute)) {
+        if (!underRoot(absolute)) {
             throw new ToolFailure("path is outside the workspace root");
         }
         return absolute;
+    }
+
+    private boolean underRoot(final Path absolute) {
+        if (inside(root, absolute)) {
+            return true;
+        }
+        try {
+            return inside(root.toRealPath(), absolute);
+        } catch (IOException ex) {
+            return false;
+        }
     }
 
     private Path realInside(final Path absolute) {

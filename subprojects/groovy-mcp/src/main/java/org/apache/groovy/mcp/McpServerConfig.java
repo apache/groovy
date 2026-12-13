@@ -30,7 +30,7 @@ import java.util.List;
  * @param classpath compile classpath entries; not scanned as sources
  * @param maxMessageBytes maximum UTF-8 bytes of one stdio message
  * @param maxSourceChars maximum UTF-16 length of {@code text}, and maximum file bytes of {@code path}
- * @param maxResultChars maximum JSON length of one tool or resource payload
+ * @param maxResultChars maximum JSON length of one tool result, which carries its payload twice, or of one resource body
  */
 public record McpServerConfig(Path root, List<String> classpath, int maxMessageBytes, int maxSourceChars,
                               int maxResultChars) {

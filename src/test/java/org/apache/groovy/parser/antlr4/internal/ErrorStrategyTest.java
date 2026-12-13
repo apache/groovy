@@ -212,6 +212,8 @@ final class ErrorStrategyTest {
         int indexBefore = parser.getInputStream().index();
         strategy.sync(parser);
         assertEquals(indexBefore, parser.getInputStream().index());
+        assertFalse(strategy.isSyncRequired());
+        assertTrue(new RecoveringDescriptiveErrorStrategy(charStream).isSyncRequired());
     }
 
     //--------------------------------------------------------------------------

@@ -2306,14 +2306,14 @@ ${' ' * 46}value.prop += 1
                     [
                         tos[0] == tos[1],
                         nested[0] == nested[1],
-                        outer() == outer.toString(),
+                        outer(), // the enclosing closure passes the call on to its own owner
                         delegateOnly { -> toString() },
                         ownerOnly { -> toString() }
                     ]
                 }
             }
 
-            assert new C().m() == [true, true, true, 'd', 'C']
+            assert new C().m() == [true, true, 'C', 'd', 'C']
         '''
     }
 
@@ -2329,6 +2329,25 @@ ${' ' * 46}value.prop += 1
             C c = new C()
             assert c.c().rehydrate(null, c, null)() == 'C'
             assert c.c().rehydrate(null, 'o', null)() == 'o'
+        '''
+    }
+
+    // GROOVY-12576
+    @Test
+    void testClosureObjectMethodWithThisObjectOfAnotherType() {
+        assertScript '''
+            class C {
+                String toString() { 'C' }
+                List<Closure> closures() {
+                    [{ -> toString() }, { -> hashCode() }, { -> equals('o') }, { -> getClass() }]
+                }
+            }
+
+            List<Closure> closures = new C().closures()
+            assert closures[0].rehydrate('o', 'o', 'o')() == 'o'
+            assert closures[1].rehydrate('o', 'o', 'o')() == 'o'.hashCode()
+            assert closures[2].rehydrate('o', 'o', 'o')() == true
+            assert closures[3].rehydrate('o', 'o', 'o')() == String
         '''
     }
 

@@ -773,6 +773,224 @@ import static groovy.test.GroovyAssert.shouldFail
         '''
     }
 
+    // GROOVY-12846: a non-literal map selects a constructor generated for default arguments
+    @Test
+    void testNonLiteralMapWithDefaultArgumentConstructor() {
+        assertScript '''
+            class C {
+                final boolean enabled
+                final String env
+                C() { env = 'none' }
+                C(Map opts, String env = 'default') {
+                    this.enabled = opts.enabled as boolean
+                    this.env = env
+                }
+            }
+            Map map(Map value) { value }
+
+            Map m = [enabled: true]
+            def c = new C(m)
+            assert c.enabled && c.env == 'default'
+
+            c = new C((Map) [enabled: true])
+            assert c.enabled && c.env == 'default'
+
+            c = new C(map([enabled: true]))
+            assert c.enabled && c.env == 'default'
+
+            Map config = [:]
+            c = new C((Map) config.opts ?: Collections.emptyMap())
+            assert !c.enabled && c.env == 'default'
+
+            c = new C(m, 'other')
+            assert c.enabled && c.env == 'other'
+        '''
+    }
+
+    // GROOVY-12846: no no-arg constructor is required to pass a map subtype
+    @Test
+    void testNonLiteralMapSubtypeWithDefaultArgumentConstructor() {
+        assertScript '''
+            class Config extends LinkedHashMap<String,Object> {
+            }
+            class C {
+                final Config config
+                final String kind
+                C(Config config, String kind = 'process') {
+                    this.config = config
+                    this.kind = kind
+                }
+            }
+
+            def config = new Config()
+            config.put('cpus', 2)
+            def c = new C(config)
+            assert c.config.cpus == 2 && c.kind == 'process'
+        '''
+    }
+
+    // GROOVY-12846: a map-style call still applies when only a no-arg constructor exists
+    @Test
+    void testNonLiteralMapWithDefaultArgumentConstructorOfOtherType() {
+        assertScript '''
+            class C {
+                String name
+                C() {}
+                C(String name, int age = 0) { this.name = name }
+            }
+
+            Map m = [name: 'fred']
+            def c = new C(m)
+            assert c.name == 'fred'
+
+            c = new C(name: 'fred')
+            assert c.name == 'fred'
+
+            c = new C([name: 'fred'])
+            assert c.name == 'fred'
+        '''
+    }
+
+    // GROOVY-12846: named arguments and a map literal select a constructor generated for default arguments
+    @Test
+    void testNamedArgumentsWithDefaultArgumentConstructor() {
+        assertScript '''
+            class C {
+                def name
+                String how = 'no-arg'
+                C() {}
+                C(Map opts, String env = 'default') { how = "map $opts $env" }
+            }
+
+            assert new C(name: 'fred').how == 'map [name:fred] default'
+            assert new C([name: 'fred']).how == 'map [name:fred] default'
+            assert new C([:]).how == 'map [:] default'
+            assert new C('other', name: 'fred').how == 'map [name:fred] other'
+            assert new C(other: 'x').how == 'map [other:x] default' // no such property
+            assert new C().how == 'no-arg'
+
+            C c = [name: 'fred']
+            assert c.how == 'map [name:fred] default'
+        '''
+    }
+
+    // GROOVY-12846
+    @Test
+    void testNamedArgumentsWithDefaultArgumentConstructorWithoutNoArgConstructor() {
+        assertScript '''
+            class C {
+                final String name
+                C(Map opts, String env = 'default') { name = "$opts.name $env" }
+            }
+
+            assert new C(name: 'fred').name == 'fred default'
+            assert new C([name: 'fred']).name == 'fred default'
+        '''
+    }
+
+    // GROOVY-12846
+    @Test
+    void testNamedArgumentsWithDefaultForEachConstructorArgument() {
+        assertScript '''
+            class C {
+                def name
+                String how
+                C(Map opts = null, int i = 1) { how = "$opts $i" }
+            }
+
+            assert new C().how == 'null 1'
+            assert new C(name: 'fred').how == '[name:fred] 1'
+        '''
+    }
+
+    // GROOVY-12846: the constructor is only selected if its parameter accepts the literal
+    @Test
+    void testNamedArgumentsWithDefaultArgumentConstructorForMapSubtype() {
+        assertScript '''
+            class C {
+                def name
+                String how = 'no-arg'
+                C() {}
+                C(HashMap opts, String env = 'default') { how = 'map' }
+            }
+            class D {
+                def name
+                String how = 'no-arg'
+                D() {}
+                D(TreeMap opts, String env = 'default') { how = 'map' }
+            }
+
+            def c = new C(name: 'fred')
+            assert c.how == 'map' && c.name == null
+            def d = new D(name: 'fred')
+            assert d.how == 'no-arg' && d.name == 'fred'
+        '''
+    }
+
+    // GROOVY-12846
+    @Test
+    void testMapWithDefaultArgumentConstructorThroughSuperOrThis() {
+        assertScript '''
+            class C {
+                def name
+                String how = 'no-arg'
+                C() {}
+                C(Map opts, String env = 'default') { how = 'map' }
+                C(int i) { this(name: i) }
+            }
+            class D extends C {
+                D(Map opts) { super(opts) }
+                D(int i) { super([name: i]) }
+            }
+
+            Map m = [name: 'fred']
+            assert new C(1).how == 'map'
+            assert new D(m).how == 'map'
+            assert new D(1).how == 'map'
+        '''
+    }
+
+    // GROOVY-12846: two arguments are not taken for an outer instance and a map
+    @Test
+    void testMapAsSecondArgumentOfDefaultArgumentConstructor() {
+        assertScript '''
+            class C {
+                String how = 'no-arg'
+                C() {}
+                C(String name, Map opts, int i = 1) { how = "$name $opts $i" }
+            }
+
+            Map m = [x: 1]
+            assert new C('fred', m).how == 'fred [x:1] 1'
+            assert new C('fred', [x: 1]).how == 'fred [x:1] 1'
+        '''
+    }
+
+    // GROOVY-12846
+    @Test
+    void testMapWithDefaultArgumentConstructorOfInnerClass() {
+        assertScript '''
+            class Outer {
+                class C {
+                    def name
+                    String how = 'no-arg'
+                    C() {}
+                    C(Map opts, String env = 'default') { how = 'map' }
+                }
+                class D {
+                    def name
+                }
+                void test(Map m) {
+                    assert new C(m).how == 'map'
+                    assert new C(name: 'fred').how == 'map'
+                    assert new D(name: 'fred').name == 'fred'
+                }
+            }
+
+            new Outer().test(name: 'fred')
+        '''
+    }
+
     // GROOVY-9422
     @Test
     void testInnerClassConstructorCallWithinClosure() {

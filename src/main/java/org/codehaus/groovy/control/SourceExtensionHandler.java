@@ -19,17 +19,18 @@
 package org.codehaus.groovy.control;
 
 import groovy.lang.GroovyRuntimeException;
-import org.codehaus.groovy.runtime.DefaultGroovyMethods;
 import org.codehaus.groovy.util.URLStreams;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * Looks for source file extensions in META-INF/services/org.codehaus.groovy.source.Extensions
@@ -42,32 +43,34 @@ public class SourceExtensionHandler {
      * @param loader the class loader used to discover extension descriptors
      * @return the registered source extensions, including {@code groovy}
      */
-    public static Set<String> getRegisteredExtensions(ClassLoader loader) {
-        Set<String> extensions = new LinkedHashSet<String>();
-        extensions.add("groovy");
+    public static Set<String> getRegisteredExtensions(final ClassLoader loader) {
+        Set<String> extensions = new LinkedHashSet<>();
+        extensions.add("groovy"); // standard extension
         try {
-            Enumeration<URL> globalServices = loader.getResources("META-INF/groovy/org.codehaus.groovy.source.Extensions");
-            if (!globalServices.hasMoreElements()) {
-                globalServices = loader.getResources("META-INF/services/org.codehaus.groovy.source.Extensions");
-            }
-            for (URL service : DefaultGroovyMethods.toSet(globalServices)) {
-                try (BufferedReader svcIn = new BufferedReader(new InputStreamReader(URLStreams.openUncachedStream(service), StandardCharsets.UTF_8))) {
-                    String extension = svcIn.readLine();
-                    while (extension != null) {
-                        extension = extension.trim();
-                        if (!extension.startsWith("#") && !extension.isEmpty()) {
-                            extensions.add(extension);
-                        }
-                        extension = svcIn.readLine();
-                    }
-                } catch (IOException ex) {
-                    throw new GroovyRuntimeException("IO Exception attempting to load registered source extension " +
-                            service.toExternalForm() + ". Exception: " + ex.toString());
-                }
-            }
-        } catch (IOException ex) {
-            throw new GroovyRuntimeException("IO Exception getting registered source extensions. Exception: " + ex.toString());
+            Stream.concat(
+                loader.resources("META-INF/groovy/org.codehaus.groovy.source.Extensions"),
+                loader.resources("META-INF/services/org.codehaus.groovy.source.Extensions")
+            ).distinct().forEach((spec) -> {
+                read(spec, extensions::add);
+            });
+        } catch (UncheckedIOException ex) {
+            throw new GroovyRuntimeException("IO Exception getting registered source extensions.", ex);
         }
         return extensions;
+    }
+
+    private static void read(final URL resource, final Consumer<String> withLine) {
+        try (var reader = new BufferedReader(new InputStreamReader(URLStreams.openUncachedStream(resource), StandardCharsets.UTF_8))) {
+            String line = reader.readLine();
+            while (line != null) {
+                line = line.trim();
+                if (!line.startsWith("#") && !line.isEmpty()) {
+                    withLine.accept(line);
+                }
+                line = reader.readLine();
+            }
+        } catch (IOException ex) {
+            throw new GroovyRuntimeException("IO Exception attempting to load registered source extension " + resource.toExternalForm() + ".", ex);
+        }
     }
 }

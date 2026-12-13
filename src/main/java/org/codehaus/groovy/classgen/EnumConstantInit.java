@@ -24,6 +24,7 @@ import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.GroovyCodeVisitor;
+import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.expr.BinaryExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
@@ -111,6 +112,8 @@ import static org.objectweb.asm.Opcodes.NEW;
  */
 final class EnumConstantInit extends BytecodeExpression {
 
+    private static final Parameter[] INIT_PARAMETERS = params(param(ClassHelper.OBJECT_TYPE.makeArray(), "para"));
+
     private static final Parameter[] NAME_AND_ORDINAL = params(param(ClassHelper.STRING_TYPE, "name"), param(int_TYPE, "ordinal"));
 
     /**
@@ -158,6 +161,9 @@ final class EnumConstantInit extends BytecodeExpression {
      * calls, while replacing one call, or adding an argument that is not a literal, keeps
      * it on the calls as the transforms left them.  Anything that reads the static
      * initializer before the class generator starts sees the {@code $INIT} calls.
+     * <p>
+     * When every constant is created by a direct call, nothing calls the {@code $INIT}
+     * helper, so it is removed.
      */
     static void substitute(final ClassNode enumClass) {
         List<ExpressionStatement> assignments = enumClass.getNodeMetaData(CONSTANT_ASSIGNMENTS);
@@ -174,6 +180,10 @@ final class EnumConstantInit extends BytecodeExpression {
         for (int ordinal = 0; ordinal < n; ordinal += 1) {
             ((BinaryExpression) assignments.get(ordinal).getExpression()).setRightExpression(inits.get(ordinal));
         }
+
+        // no constant calls the helper now, and it would otherwise be written with calls into the runtime
+        MethodNode initMethod = enumClass.getDeclaredMethod("$INIT", INIT_PARAMETERS);
+        if (initMethod != null && initMethod.isSynthetic()) enumClass.removeMethod(initMethod);
     }
 
     /**

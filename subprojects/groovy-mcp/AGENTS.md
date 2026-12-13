@@ -38,7 +38,9 @@ scan a workspace on startup. `--root` only confines `path` arguments.
 Do not accept a classpath from a tool call. Do not hard-code lexer
 keywords or default-import packages; read them from the engine.
 
-Positions passed to the engine stay 0-based UTF-16. Stdout is
+Tool arguments and results use 1-based lines and columns; positions
+passed to the engine stay 0-based UTF-16, and `EngineBridge` is the
+only place that converts between them. Stdout is
 newline-delimited JSON-RPC. Logs go to stderr and must not contain
 source text.
 

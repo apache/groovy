@@ -77,14 +77,14 @@ public class ExternalizeMethodsASTStubber extends AbstractASTTransformation {
 
         Parameter[] writeParams = params(param(OBJECTOUTPUT_TYPE, "out"));
         if (classNode.getDeclaredMethod("writeExternal", writeParams) == null) {
-            addStubMethod(classNode, "writeExternal", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "writeExternal", ACC_PUBLIC,
                     ClassHelper.VOID_TYPE, writeParams,
                     new ClassNode[]{IO_EXCEPTION_TYPE}, EmptyStatement.INSTANCE);
         }
 
         Parameter[] readParams = params(param(OBJECTINPUT_TYPE, "oin"));
         if (classNode.getDeclaredMethod("readExternal", readParams) == null) {
-            addStubMethod(classNode, "readExternal", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "readExternal", ACC_PUBLIC,
                     ClassHelper.VOID_TYPE, readParams,
                     ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }

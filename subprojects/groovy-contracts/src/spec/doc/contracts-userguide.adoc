@@ -112,10 +112,35 @@ e.g. class-invariants are used to check an object's state before and after each 
 * Postconditions may reference class fields, arguments, the `result` and
 the old value of class fields using the syntax `old.fieldname`.
 
+While a contract is being evaluated, calls back to the same contract
+are not checked, including calls on other instances of the class.
+
 Old values of class fields will only be stored where Groovy
 contracts knows how to make a copy. Currently, this means
 fields with a `Cloneable` class type, primitives, the primitive
 wrapper types, `BigInteger`, `BigDecimal`, and G/Strings.
+
+== Interface methods
+
+An interface method may have pre- and post-conditions, whether or not it has a body.
+They apply to the classes that implement or override the method, and those of a default
+or static method are also checked when its own body runs:
+
+[source,groovy]
+----
+include::../test/ContractsTest.groovy[tags=interface_default_example,indent=0]
+----
+
+In the postcondition of a default method, `old.name` is the value that a parameter, or a
+property of the interface, had on entry. A property is read through its getter, so it does
+not matter how an implementing class stores it. Any other name is a compile error.
+
+When an interface overrides a default method of a separately compiled interface, only the
+`old` names used in its own postconditions are known. If an inherited postcondition reads
+another one, an `IllegalStateException` names it; using that name in a postcondition of the
+overriding method resolves this.
+
+Checking is turned on and off by the name of the interface that declares the body.
 
 == Use within scripts
 

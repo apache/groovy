@@ -47,7 +47,7 @@ final class GroovyMcpModernTest {
         assert server.exchange('{"jsonrpc":"2.0","method":"server/discover"}') == null
         assert json(server.exchange('{"jsonrpc":"2.0","id":70,"method":"server/discover","params":{}}')).result.supportedVersions.contains('2024-11-05')
         assert json(server.exchange('{"jsonrpc":"2.0","id":71,"method":"server/discover","params":{"_meta":[]}}')).result.cacheScope == 'public'
-        assert json(server.exchange('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')).error.code == -32002
+        assert json(server.exchange('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')).error.code == -32600
 
         def meta = ['io.modelcontextprotocol/protocolVersion': GroovyMcpServer.MODERN_PROTOCOL]
         def modernList = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 3, method: 'tools/list', params: [_meta: meta]])))
@@ -60,7 +60,7 @@ final class GroovyMcpModernTest {
         def resources = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 4, method: 'resources/list', params: [_meta: meta]])))
         assert resources.result.resources.every { it.annotations.audience == ['assistant'] && it.annotations.priority > 0 }
         def prompts = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 5, method: 'prompts/list', params: [_meta: meta]])))
-        assert prompts.result.prompts.every { it.annotations.audience == ['assistant'] }
+        assert prompts.result.prompts.every { it.keySet() == ['name', 'title', 'description', 'arguments'] as Set }
         def templates = json(server.exchange(JsonOutput.toJson([jsonrpc: '2.0', id: 6, method: 'resources/templates/list', params: [_meta: meta]])))
         assert templates.result.resourceTemplates.isEmpty()
         assert templates.result.cacheScope == 'public'

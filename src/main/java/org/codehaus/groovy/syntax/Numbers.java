@@ -122,9 +122,16 @@ public class Numbers {
      *                               specifier suffix (invalid numbers don't make it here)
      */
     public static Number parseInteger(String text) {
+        Number fast = parseSimpleDecimalInteger(text);
+        if (fast != null) {
+            return fast;
+        }
+
         String text1 = text;
         // remove placeholder underscore before starting
-        text1 = text1.replace("_", "");
+        if (text1.indexOf('_') >= 0) {
+            text1 = text1.replace("_", "");
+        }
 
         char c;
         int length = text1.length();
@@ -211,6 +218,79 @@ public class Numbers {
     }
 
     /**
+     * Fast path for common decimal integer literals (up to 18 digits, no underscores, no base
+     * prefix, optional {@code i}/{@code I}/{@code l}/{@code L} suffix). Avoids {@link BigInteger}
+     * and substring allocations; returns {@code null} to fall back to the general path.
+     */
+    private static Number parseSimpleDecimalInteger(final String text) {
+        int len = text.length();
+        if (len == 0) {
+            return null;
+        }
+        int start = 0;
+        boolean negative = false;
+        char first = text.charAt(0);
+        if (first == '-' || first == '+') {
+            negative = (first == '-');
+            start = 1;
+            if (start == len) {
+                return null;
+            }
+            first = text.charAt(1);
+        }
+        int remaining = len - start;
+        if (remaining == 1) {
+            return isDigit(first) ? (negative ? -(first - '0') : (first - '0')) : null;
+        }
+        if (first < '1' || first > '9' || remaining > 19) {
+            return null;
+        }
+        int end = len;
+        char type = extractSimpleIntegerSuffix(text.charAt(len - 1));
+        if (type != 'x') {
+            end = len - 1;
+        }
+        // Up to 18 decimal digits always fit in signed long without overflow.
+        if (end - start > 18) {
+            return null;
+        }
+        long val = parseUnsignedDecimalDigits(text, start + 1, end, first - '0');
+        return val < 0L ? null : boxSimpleDecimalInteger(val, negative, type);
+    }
+
+    private static char extractSimpleIntegerSuffix(final char suffix) {
+        if (suffix == 'l' || suffix == 'L') {
+            return 'l';
+        }
+        if (suffix == 'i' || suffix == 'I') {
+            return 'i';
+        }
+        return 'x';
+    }
+
+    private static long parseUnsignedDecimalDigits(final String text, final int from, final int end, long val) {
+        for (int i = from; i < end; i++) {
+            char c = text.charAt(i);
+            if (!isDigit(c)) {
+                return -1L;
+            }
+            val = val * 10L + (c - '0');
+        }
+        return val;
+    }
+
+    private static Number boxSimpleDecimalInteger(final long val, final boolean negative, final char type) {
+        long signed = negative ? -val : val;
+        if (type == 'l') {
+            return signed;
+        }
+        if (signed >= Integer.MIN_VALUE && signed <= Integer.MAX_VALUE) {
+            return (int) signed;
+        }
+        return type == 'i' ? null : signed;
+    }
+
+    /**
      * Builds a Number from the given decimal descriptor.  Uses BigDecimal,
      * unless, Double or Float is requested.
      *
@@ -221,7 +301,9 @@ public class Numbers {
      *                               it here)
      */
     public static Number parseDecimal(String text) {
-        text = text.replace("_", "");
+        if (text.indexOf('_') >= 0) {
+            text = text.replace("_", "");
+        }
         int length = text.length();
 
         //

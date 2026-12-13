@@ -317,10 +317,25 @@ public final class Positions {
      */
     public static Range findIdentifier(final ASTNode node, final String document,
                                        final PositionEncoding encoding) {
+        return findIdentifier(node, Identifiers.nameOf(node), document, encoding);
+    }
+
+    /**
+     * First identifier occurrence of {@code name} inside {@code node}'s
+     * source span. A constructor is written with its class name, which is
+     * not the name the node carries.
+     *
+     * @param node positioned node
+     * @param name identifier to find
+     * @param document document text
+     * @param encoding negotiated encoding
+     * @return the name range, or {@code null}
+     */
+    public static Range findIdentifier(final ASTNode node, final String name, final String document,
+                                       final PositionEncoding encoding) {
         if (node == null || document == null || node.getLineNumber() <= 0) {
             return null;
         }
-        String name = Identifiers.nameOf(node);
         if (name == null || name.isEmpty()) {
             return null;
         }

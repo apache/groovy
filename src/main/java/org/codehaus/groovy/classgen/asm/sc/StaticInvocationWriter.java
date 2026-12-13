@@ -99,6 +99,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.attrX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.bytecodeX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.classX;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.inSamePackage;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.nullX;
@@ -112,6 +113,7 @@ import static org.objectweb.asm.Opcodes.ACONST_NULL;
 import static org.objectweb.asm.Opcodes.ALOAD;
 import static org.objectweb.asm.Opcodes.CHECKCAST;
 import static org.objectweb.asm.Opcodes.DUP;
+import static org.objectweb.asm.Opcodes.GETFIELD;
 import static org.objectweb.asm.Opcodes.GOTO;
 import static org.objectweb.asm.Opcodes.IFEQ;
 import static org.objectweb.asm.Opcodes.IFNE;
@@ -260,6 +262,34 @@ public class StaticInvocationWriter extends InvocationWriter {
         return objectMethod != null && objectMethod.isPublic() && !objectMethod.isStatic() ? objectMethod : null;
     }
 
+    /**
+     * Tells whether the closure or lambda being generated can run without a this object,
+     * as a closure can after {@code dehydrate()} or {@code rehydrate()}. That includes a
+     * lambda inside such a closure, but not a lambda written directly in a class.
+     */
+    private boolean mayLackThisObject(final ClassNode function) {
+        if (!function.implementsInterface(ClassHelper.GENERATED_LAMBDA_TYPE)) return true;
+        ClassNode outer = function.getOuterClass();
+        return outer != null && ClassHelper.isGeneratedFunction(outer) && !controller.isStaticMethod();
+    }
+
+    /**
+     * Tells whether an implicit call of the given method in a closure goes to the closure's
+     * this object, owner or the closure itself, whichever {@code rehydrate()} left: a public
+     * method of {@code Object}, or an instance extension method of {@code Object}. The print
+     * methods are left out, as what they print does not depend on the receiver in practice.
+     */
+    static boolean isCalledOnClosureContext(final MethodNode target) {
+        if (target instanceof ExtensionMethodNode emn) {
+            if (emn.isStaticExtension() || PRINT_METHODS.contains(target.getName())) return false;
+            Parameter[] parameters = emn.getExtensionMethodNode().getParameters();
+            return parameters.length > 0 && ClassHelper.isObjectType(parameters[0].getType());
+        }
+        return target != null && getObjectMethod(target) != null;
+    }
+
+    private static final Set<String> PRINT_METHODS = Set.of("print", "printf", "println", "sprintf");
+
     private Expression thisObjectExpression(final ClassNode source, final ClassNode target) {
         ClassNode thisType = source;
         while (ClassHelper.isGeneratedFunction(thisType)) {
@@ -393,7 +423,13 @@ public class StaticInvocationWriter extends InvocationWriter {
             } else if (!isThisOrSuper(receiver) || !controller.isInGeneratedFunction()) {
                 argumentList.add(receiver);
             } else {
-                argumentList.add(thisObjectExpression(enclosingClass, declaringClass));
+                Expression thisObject = thisObjectExpression(enclosingClass, declaringClass);
+                if (ClassHelper.isObjectType(parameters[0].getType()) && mayLackThisObject(enclosingClass)) {
+                    // a closure without a this object, e.g. after rehydrate(), passes its owner,
+                    // or itself when it has no owner either, e.g. after dehydrate()
+                    thisObject = new ThisObjectOwnerOrClosureExpression(thisObject);
+                }
+                argumentList.add(thisObject);
             }
             argumentList.addAll(args.getExpressions());
             loadArguments(argumentList, parameters);
@@ -447,13 +483,19 @@ public class StaticInvocationWriter extends InvocationWriter {
                     ClassNode outerType = getImplicitReceiverType(enclosingClass, declaringClass);
                     theReceiver = propX(classX(outerType != null ? outerType : declaringClass), "this");
                 } else {
-                    theReceiver = thisObjectExpression(enclosingClass, declaringClass);
                     MethodNode objectMethod = getObjectMethod(target);
-                    if (objectMethod != null && !enclosingClass.implementsInterface(ClassHelper.GENERATED_LAMBDA_TYPE)) {
-                        // a closure without a this object, e.g. after rehydrate(), uses its owner's method,
-                        // or its own method when it has no owner either, e.g. after dehydrate()
-                        theReceiver = new ThisObjectOwnerOrClosureExpression(theReceiver);
+                    if (objectMethod != null) {
+                        // every object has this method, so it is the this object's, even in an
+                        // inner class where the type checker found an override in the outer class
+                        theReceiver = thisObjectExpression(enclosingClass, ClassHelper.OBJECT_TYPE);
                         theTarget = objectMethod;
+                        if (mayLackThisObject(enclosingClass)) {
+                            // a closure without a this object, e.g. after rehydrate(), uses its owner's method,
+                            // or its own method when it has no owner either, e.g. after dehydrate()
+                            theReceiver = new ThisObjectOwnerOrClosureExpression(theReceiver);
+                        }
+                    } else {
+                        theReceiver = thisObjectExpression(enclosingClass, declaringClass);
                     }
                 }
                 if (!(theReceiver instanceof VariableExpression)) isThisImplicit = false;
@@ -889,14 +931,8 @@ public class StaticInvocationWriter extends InvocationWriter {
             implicitReceiver = ((MethodCallExpression) origin).getObjectExpression().getNodeMetaData(StaticTypesMarker.IMPLICIT_RECEIVER);
         }
         if (implicitReceiver != null) {
-            String[] path = ((String) implicitReceiver).split("\\.");
             // GROOVY-6021
-            PropertyExpression pexp = propX(varX("this", ClassHelper.CLOSURE_TYPE), path[0]);
-            pexp.setImplicitThis(true);
-            for (int i = 1, n = path.length; i < n; i += 1) {
-                pexp.putNodeMetaData(StaticTypesMarker.INFERRED_TYPE, ClassHelper.CLOSURE_TYPE);
-                pexp = propX(pexp, path[i]);
-            }
+            PropertyExpression pexp = implicitReceiverX(controller, (String) implicitReceiver, varX("this", ClassHelper.CLOSURE_TYPE), false);
             pexp.putNodeMetaData(StaticTypesMarker.IMPLICIT_RECEIVER, implicitReceiver);
             origin.removeNodeMetaData(StaticTypesMarker.IMPLICIT_RECEIVER);
             if (origin instanceof PropertyExpression) {
@@ -911,6 +947,58 @@ public class StaticInvocationWriter extends InvocationWriter {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Name of the field of a native lambda that holds the closure around the lambda.
+     * The lambda has the field only if a name in it is resolved through that closure.
+     */
+    static final String ENCLOSING_CLOSURE = "$enclosingClosure";
+
+    /**
+     * Returns the receiver that a path like {@code owner.delegate} leads to from
+     * the closure or lambda being generated. The owner of a native lambda is the
+     * enclosing instance, not the closure around the lambda, so a step from such
+     * a lambda to its owner reads the closure that the lambda captured instead.
+     *
+     * @param function loads the closure or lambda being generated
+     */
+    static PropertyExpression implicitReceiverX(final WriterController controller, final String path, final Expression function, final boolean safe) {
+        String[] names = path.split("\\.");
+        Expression receiver = function;
+        PropertyExpression pexp = null;
+        ClassNode type = controller.getClassNode();
+        for (int i = 0, n = names.length; i < n; i += 1) {
+            if (i < n - 1 && type != null && type.getDeclaredField(ENCLOSING_CLOSURE) != null) {
+                receiver = enclosingClosureX(controller, i == 0 ? null : receiver, type);
+            } else {
+                pexp = propX(receiver, constX(names[i]), safe && i == 0);
+                if (i == 0) pexp.setImplicitThis(isThisExpression(function));
+                if (i < n - 1) pexp.putNodeMetaData(StaticTypesMarker.INFERRED_TYPE, ClassHelper.CLOSURE_TYPE);
+                receiver = pexp;
+            }
+            if (type != null) type = type.getOuterClass();
+        }
+        return pexp;
+    }
+
+    /**
+     * Loads the closure that the given native lambda captured.
+     *
+     * @param lambda loads the lambda; {@code null} for the lambda being generated
+     */
+    private static Expression enclosingClosureX(final WriterController controller, final Expression lambda, final ClassNode lambdaClass) {
+        String lambdaClassInternalName = BytecodeHelper.getClassInternalName(lambdaClass);
+        return bytecodeX(ClassHelper.CLOSURE_TYPE, mv -> {
+            if (lambda == null) {
+                mv.visitVarInsn(ALOAD, 0);
+            } else {
+                lambda.visit(controller.getAcg());
+                controller.getOperandStack().remove(1);
+                mv.visitTypeInsn(CHECKCAST, lambdaClassInternalName);
+            }
+            mv.visitFieldInsn(GETFIELD, lambdaClassInternalName, ENCLOSING_CLOSURE, BytecodeHelper.getTypeDescription(ClassHelper.CLOSURE_TYPE));
+        });
     }
 
     private boolean makeGetField(final Expression origin, final Expression receiver, final boolean safe) {
@@ -962,8 +1050,10 @@ public class StaticInvocationWriter extends InvocationWriter {
     }
 
     /**
-     * Loads the this object of the closure being generated, or its owner when
-     * the this object is {@code null}, or the closure itself when both are.
+     * Loads the receiver of a method of {@code Object} for the closure being generated, or for
+     * the closure that the lambda being generated captured: the closure itself when it has
+     * neither an owner nor a delegate, else its this object, or its owner when that is
+     * {@code null}, or the closure itself when both are.
      */
     private class ThisObjectOwnerOrClosureExpression extends Expression {
         private final Expression thisObject;
@@ -980,21 +1070,50 @@ public class StaticInvocationWriter extends InvocationWriter {
 
         @Override
         public void visit(final GroovyCodeVisitor visitor) {
-            thisObject.visit(visitor);
-            if (visitor instanceof AsmClassGenerator) {
-                MethodVisitor mv = controller.getMethodVisitor();
-                Label done = new Label();
-                mv.visitInsn(DUP);
-                mv.visitJumpInsn(IFNONNULL, done);
-                mv.visitInsn(POP);
-                mv.visitVarInsn(ALOAD, 0);
-                mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getOwner", "()Ljava/lang/Object;", false);
-                mv.visitInsn(DUP);
-                mv.visitJumpInsn(IFNONNULL, done);
-                mv.visitInsn(POP);
-                mv.visitVarInsn(ALOAD, 0);
-                mv.visitLabel(done);
-                controller.getOperandStack().replace(ClassHelper.OBJECT_TYPE);
+            if (!(visitor instanceof AsmClassGenerator)) {
+                thisObject.visit(visitor);
+                return;
+            }
+            MethodVisitor mv = controller.getMethodVisitor();
+            boolean captured = controller.getClassNode().getDeclaredField(ENCLOSING_CLOSURE) != null;
+            Label hasCandidate = new Label(), done = new Label();
+            loadClosure(mv);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getOwner", "()Ljava/lang/Object;", false);
+            mv.visitJumpInsn(IFNONNULL, hasCandidate);
+            loadClosure(mv);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getDelegate", "()Ljava/lang/Object;", false);
+            mv.visitJumpInsn(IFNONNULL, hasCandidate);
+            loadClosure(mv);
+            mv.visitJumpInsn(GOTO, done);
+            mv.visitLabel(hasCandidate);
+            if (captured) {
+                loadClosure(mv);
+                mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getThisObject", "()Ljava/lang/Object;", false);
+                controller.getOperandStack().push(ClassHelper.OBJECT_TYPE);
+            } else {
+                thisObject.visit(visitor);
+            }
+            mv.visitInsn(DUP);
+            mv.visitJumpInsn(IFNONNULL, done);
+            mv.visitInsn(POP);
+            loadClosure(mv);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getOwner", "()Ljava/lang/Object;", false);
+            mv.visitInsn(DUP);
+            mv.visitJumpInsn(IFNONNULL, done);
+            mv.visitInsn(POP);
+            loadClosure(mv);
+            mv.visitLabel(done);
+            controller.getOperandStack().replace(ClassHelper.OBJECT_TYPE);
+        }
+
+        /** Loads the closure being generated, or the closure around the lambda being generated. */
+        private void loadClosure(final MethodVisitor mv) {
+            mv.visitVarInsn(ALOAD, 0);
+            ClassNode function = controller.getClassNode();
+            for (ClassNode type = function; type != null && type.getDeclaredField(ENCLOSING_CLOSURE) != null; type = type.getOuterClass()) {
+                String internalName = BytecodeHelper.getClassInternalName(type);
+                if (type != function) mv.visitTypeInsn(CHECKCAST, internalName);
+                mv.visitFieldInsn(GETFIELD, internalName, ENCLOSING_CLOSURE, BytecodeHelper.getTypeDescription(ClassHelper.CLOSURE_TYPE));
             }
         }
     }

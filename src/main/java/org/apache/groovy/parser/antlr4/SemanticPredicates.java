@@ -33,19 +33,26 @@ import java.util.BitSet;
 import static org.apache.groovy.parser.antlr4.GroovyParser.ASSIGN;
 import static org.apache.groovy.parser.antlr4.GroovyParser.AT;
 import static org.apache.groovy.parser.antlr4.GroovyParser.BuiltInPrimitiveType;
+import static org.apache.groovy.parser.antlr4.GroovyParser.COLON;
 import static org.apache.groovy.parser.antlr4.GroovyParser.CapitalizedIdentifier;
 import static org.apache.groovy.parser.antlr4.GroovyParser.DO;
 import static org.apache.groovy.parser.antlr4.GroovyParser.DOT;
 import static org.apache.groovy.parser.antlr4.GroovyParser.ExpressionContext;
 import static org.apache.groovy.parser.antlr4.GroovyParser.FOR;
+import static org.apache.groovy.parser.antlr4.GroovyParser.GStringBegin;
+import static org.apache.groovy.parser.antlr4.GroovyParser.GStringEnd;
 import static org.apache.groovy.parser.antlr4.GroovyParser.Identifier;
 import static org.apache.groovy.parser.antlr4.GroovyParser.LBRACK;
 import static org.apache.groovy.parser.antlr4.GroovyParser.LPAREN;
 import static org.apache.groovy.parser.antlr4.GroovyParser.LT;
+import static org.apache.groovy.parser.antlr4.GroovyParser.MUL;
 import static org.apache.groovy.parser.antlr4.GroovyParser.NL;
 import static org.apache.groovy.parser.antlr4.GroovyParser.PostfixExprAltContext;
+import static org.apache.groovy.parser.antlr4.GroovyParser.RBRACK;
 import static org.apache.groovy.parser.antlr4.GroovyParser.RPAREN;
+import static org.apache.groovy.parser.antlr4.GroovyParser.SAFE_INDEX;
 import static org.apache.groovy.parser.antlr4.GroovyParser.StringLiteral;
+import static org.apache.groovy.parser.antlr4.GroovyParser.VOID;
 import static org.apache.groovy.parser.antlr4.GroovyParser.WHILE;
 import static org.apache.groovy.parser.antlr4.GroovyParser.YIELD;
 
@@ -55,9 +62,9 @@ import static org.apache.groovy.parser.antlr4.GroovyParser.YIELD;
  * Lexer helpers on this class run on the tokenisation hot path (GString
  * {@code $}, slashy strings, newline-as-separator). They use direct character
  * tests, not regular expressions. Parser helpers such as
- * {@link #isIdentifierAssign(TokenStream)} are O(1) bitset lookups so
- * {@code AdaptivePredict} can skip exploring assignment as an annotation
- * element value (GROOVY-12398).
+ * {@link #isIdentifierAssign(TokenStream)} and {@link #isNamedArg(TokenStream)} use
+ * O(1) bitset lookups and linear-time lookahead scans so {@code AdaptivePredict}
+ * can resolve syntactic conflicts without falling back from SLL to LL.
  * </p>
  */
 public class SemanticPredicates {
@@ -72,6 +79,33 @@ public class SemanticPredicates {
      */
     private static final BitSet ELEMENT_VALUE_PAIR_NAME_TYPES =
             firstTokens(GroovyParser.RULE_elementValuePairName);
+
+    /**
+     * FIRST({@code identifier}), taken from the generated ATN so contextual
+     * keywords stay automatically in sync with the grammar.
+     */
+    private static final BitSet IDENTIFIER_TYPES =
+            firstTokens(GroovyParser.RULE_identifier);
+
+    /**
+     * FIRST({@code qualifiedNameElement}), taken from the generated ATN.
+     */
+    private static final BitSet QUALIFIED_NAME_ELEMENT_TYPES =
+            firstTokens(GroovyParser.RULE_qualifiedNameElement);
+
+    /**
+     * Single-token labels that may precede {@code :} in {@code namedArg} or
+     * {@code namedPropertyArg} (all of {@code namedArgLabel} except multi-token
+     * {@code gstring}, plus {@code *} for spread map arguments {@code *: expr}).
+     */
+    private static final BitSet NAMED_ARG_SINGLE_LABEL_TYPES = buildNamedArgSingleLabelTypes();
+
+    private static BitSet buildNamedArgSingleLabelTypes() {
+        BitSet bits = firstTokens(GroovyParser.RULE_namedArgLabel);
+        bits.clear(GStringBegin);
+        bits.set(MUL);
+        return bits;
+    }
 
     /**
      * Tokens that can appear first in {@code ruleIndex}. {@code EPSILON}/{@code EOF}
@@ -123,6 +157,25 @@ public class SemanticPredicates {
     }
 
     /**
+     * Zero-allocation check for characters allowed immediately after {@code !instanceof}.
+     */
+    static boolean isFollowedByNotInstanceofDelimiter(final CharStream cs) {
+        return isDelimiterSpace(cs.LA(1));
+    }
+
+    /**
+     * Zero-allocation check for characters allowed immediately after {@code !in}.
+     */
+    static boolean isFollowedByNotInDelimiter(final CharStream cs) {
+        int c1 = cs.LA(1);
+        return isDelimiterSpace(c1) || c1 == '[' || c1 == '(' || c1 == '{';
+    }
+
+    private static boolean isDelimiterSpace(final int c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    }
+
+    /**
      * Check whether the next character is a valid Java identifier part or a left curly brace (for GString expressions).
      */
     public static boolean isFollowedByJavaLetterInGString(CharStream cs) {
@@ -142,9 +195,9 @@ public class SemanticPredicates {
             return false;
         }
 
-        if (c1 >= 0xD800 && c1 <= 0xDBFF) {
+        if (c1 <= Character.MAX_VALUE && Character.isHighSurrogate((char) c1)) {
             int c2 = cs.LA(2);
-            return c2 >= 0xDC00 && c2 <= 0xDFFF
+            return c2 >= 0 && c2 <= Character.MAX_VALUE && Character.isLowSurrogate((char) c2)
                     && Character.isJavaIdentifierPart(Character.toCodePoint((char) c1, (char) c2));
         }
 
@@ -158,8 +211,41 @@ public class SemanticPredicates {
      * token after the name.
      */
     public static boolean isIdentifierAssign(TokenStream ts) {
-        int t1 = ts.LT(1).getType();
-        return t1 >= 0 && ELEMENT_VALUE_PAIR_NAME_TYPES.get(t1) && ASSIGN == ts.LT(2).getType();
+        int t1 = ts.LA(1);
+        return t1 >= 0 && ELEMENT_VALUE_PAIR_NAME_TYPES.get(t1) && ASSIGN == ts.LA(2);
+    }
+
+    /**
+     * Returns {@code true} when the upcoming tokens start with a {@code namedArgLabel}
+     * (or {@code *}) immediately followed by {@code :}.
+     */
+    static boolean isNamedArg(final TokenStream ts) {
+        int t1 = ts.LA(1);
+        if (isSingleTokenNamedArgLabel(t1)) {
+            return COLON == ts.LA(2);
+        }
+        return GStringBegin == t1 && isBalancedFollowedByColon(ts, GStringBegin, GStringBegin, GStringEnd);
+    }
+
+    /**
+     * Returns {@code true} when the upcoming tokens start with a {@code namedPropertyArgLabel}
+     * (or {@code *}) immediately followed by {@code :}.
+     */
+    static boolean isNamedPropertyArg(final TokenStream ts) {
+        int t1 = ts.LA(1);
+        if (isSingleTokenNamedArgLabel(t1)) {
+            return COLON == ts.LA(2);
+        }
+        if (GStringBegin == t1) {
+            return isBalancedFollowedByColon(ts, GStringBegin, GStringBegin, GStringEnd);
+        }
+        if (LPAREN == t1) {
+            return isBalancedFollowedByColon(ts, LPAREN, LPAREN, RPAREN);
+        }
+        if (LBRACK == t1) {
+            return isBalancedFollowedByColon(ts, LBRACK, SAFE_INDEX, RBRACK);
+        }
+        return false;
     }
 
     /**
@@ -168,18 +254,53 @@ public class SemanticPredicates {
      * {@code Opt.None()}: the shape of a zero-component record pattern (GEP-19).
      */
     public static boolean isCapitalizedEmptyCall(TokenStream ts) {
-        int i = 1;
-        int last;
-        while (true) {
-            last = ts.LT(i).getType();
-            if (last != Identifier && last != CapitalizedIdentifier) return false;
-            if (ts.LT(i + 1).getType() != DOT) break;
-            i += 2;
+        int t1 = ts.LA(1);
+        if (Identifier != t1 && CapitalizedIdentifier != t1) {
+            return false;
         }
-        if (last != CapitalizedIdentifier || ts.LT(i + 1).getType() != LPAREN) return false;
-        i += 2;
-        while (ts.LT(i).getType() == NL) i += 1;
-        return ts.LT(i).getType() == RPAREN;
+        int t2 = ts.LA(2);
+        if (LPAREN == t2 && CapitalizedIdentifier == t1) {
+            int t3 = ts.LA(3);
+            if (RPAREN == t3) {
+                return true;
+            }
+            if (NL != t3) {
+                return false;
+            }
+        } else if (DOT != t2) {
+            return false;
+        }
+        return isQualifiedCapitalizedEmptyCall(ts);
+    }
+
+    private static boolean isQualifiedCapitalizedEmptyCall(final TokenStream ts) {
+        int saved = ts.index();
+        int marker = ts.mark();
+        try {
+            int last;
+            while (true) {
+                last = ts.LA(1);
+                if (Identifier != last && CapitalizedIdentifier != last) {
+                    return false;
+                }
+                ts.consume();
+                if (DOT != ts.LA(1)) {
+                    break;
+                }
+                ts.consume();
+            }
+            if (CapitalizedIdentifier != last || LPAREN != ts.LA(1)) {
+                return false;
+            }
+            ts.consume(); // consume '('
+            while (NL == ts.LA(1)) {
+                ts.consume();
+            }
+            return RPAREN == ts.LA(1);
+        } finally {
+            ts.seek(saved);
+            ts.release(marker);
+        }
     }
 
     /**
@@ -203,10 +324,10 @@ public class SemanticPredicates {
      * Distinguish between method declaration and method call/constructor declaration
      */
     public static boolean isInvalidMethodDeclaration(TokenStream ts) {
-        int tokenType = ts.LT(1).getType();
+        int tokenType = ts.LA(1);
 
         return (Identifier == tokenType || CapitalizedIdentifier == tokenType || StringLiteral == tokenType || YIELD == tokenType)
-                && LPAREN == (ts.LT(2).getType());
+                && LPAREN == ts.LA(2);
     }
 
     private static final BitSet MODIFIER_TYPES = new BitSet();
@@ -220,52 +341,83 @@ public class SemanticPredicates {
 
     /**
      * O(1) modifier-token membership. Negative types (e.g. {@link Token#EOF}) are never
-     * modifiers
+     * modifiers.
      */
     private static boolean isModifierType(final int tokenType) {
         return tokenType >= 0 && MODIFIER_TYPES.get(tokenType);
     }
 
+    private static boolean isIdentifierType(final int tokenType) {
+        return tokenType >= 0 && IDENTIFIER_TYPES.get(tokenType);
+    }
+
+    private static boolean isQualifiedNameElementType(final int tokenType) {
+        return tokenType >= 0 && QUALIFIED_NAME_ELEMENT_TYPES.get(tokenType);
+    }
+
+    private static boolean isSingleTokenNamedArgLabel(final int tokenType) {
+        return tokenType >= 0 && NAMED_ARG_SINGLE_LABEL_TYPES.get(tokenType);
+    }
+
     /**
-     * Distinguish between local variable declaration and method call, e.g. `a b`
+     * Distinguish between local variable declaration and method call/expression, e.g. {@code a b}
+     * or {@code Foo()}. Uses token-type checks (zero {@code Token.getText()} calls) and linear
+     * lookahead over qualified names.
      */
     public static boolean isInvalidLocalVariableDeclaration(TokenStream ts) {
-        int index = 2;
-        Token token;
-        int tokenType;
-        int tokenType2 = ts.LT(index).getType();
-        int tokenType3;
-
-        if (DOT == tokenType2) {
-            int tokeTypeN;
-
-            do {
-                index = index + 2;
-                tokeTypeN = ts.LT(index).getType();
-            } while (DOT == tokeTypeN);
-
-            if (LT == tokeTypeN || LBRACK == tokeTypeN) {
-                return false;
-            }
-
-            index = index - 1;
-            tokenType2 = ts.LT(index + 1).getType();
-        } else {
-            index = 1;
+        int t1 = ts.LA(1);
+        if (AT == t1) {
+            return isAnnotatedLoopStatement(ts);
+        }
+        if (BuiltInPrimitiveType != t1 && VOID != t1 && !isModifierType(t1) && !isQualifiedNameElementType(t1)) {
+            return true;
         }
 
-        token = ts.LT(index);
-        tokenType = token.getType();
-        tokenType3 = ts.LT(index + 2).getType();
-        int nextCodePoint = token.getText().codePointAt(0);
+        int t2 = ts.LA(2);
+        if (DOT == t2) {
+            return isInvalidQualifiedLocalVariableDeclaration(ts, t1);
+        }
+        if (isModifierType(t1)) {
+            return false;
+        }
+        if (BuiltInPrimitiveType == t1) {
+            return !(isIdentifierType(t2) || LBRACK == t2 || AT == t2);
+        }
+        if (LT == t2 || LBRACK == t2) {
+            return false;
+        }
+        if (CapitalizedIdentifier == t1) {
+            return !(isIdentifierType(t2) || AT == t2);
+        }
+        return !(isIdentifierType(t2) && ASSIGN == ts.LA(3));
+    }
 
-        return // VOID == tokenType ||
-                !(BuiltInPrimitiveType == tokenType || isModifierType(tokenType))
-                        && !Character.isUpperCase(nextCodePoint)
-                        && nextCodePoint != '@'
-                        && !(ASSIGN == tokenType3 || (LT == tokenType2 || LBRACK == tokenType2))
-                || (nextCodePoint == '@' && isAnnotatedLoopStatement(ts));
-
+    private static boolean isInvalidQualifiedLocalVariableDeclaration(final TokenStream ts, final int firstType) {
+        int saved = ts.index();
+        int marker = ts.mark();
+        try {
+            int lastType = firstType;
+            ts.consume(); // consume firstType
+            while (DOT == ts.LA(1)) {
+                ts.consume(); // consume '.'
+                lastType = ts.LA(1);
+                if (Token.EOF == lastType) {
+                    return true;
+                }
+                ts.consume(); // consume name after '.'
+            }
+            int nextType = ts.LA(1);
+            if (LT == nextType || LBRACK == nextType) {
+                return false;
+            }
+            if (CapitalizedIdentifier == lastType) {
+                return !(isIdentifierType(nextType) || AT == nextType);
+            }
+            return !(isIdentifierType(nextType) && ASSIGN == ts.LA(2));
+        } finally {
+            ts.seek(saved);
+            ts.release(marker);
+        }
     }
 
     /**
@@ -277,25 +429,65 @@ public class SemanticPredicates {
      * @return {@code true} if annotations are followed by a loop keyword
      */
     static boolean isAnnotatedLoopStatement(TokenStream ts) {
-        int idx = 1; // ts.LT(1) is '@'
-        while (ts.LT(idx).getType() == AT) {
-            idx += 2; // skip AT and annotation name
-            // skip qualifier parts of a fully-qualified annotation name, e.g. @java.lang.Deprecated
-            while (ts.LT(idx).getType() == DOT) {
-                idx += 2; // skip DOT and next name element
-            }
-            // skip annotation arguments (parenthesised), handling nesting
-            if (ts.LT(idx).getType() == LPAREN) {
-                idx++;
-                int depth = 1;
-                while (depth > 0 && ts.LT(idx).getType() != Token.EOF) {
-                    int t = ts.LT(idx++).getType();
-                    if (t == LPAREN) depth++;
-                    else if (t == RPAREN) depth--;
+        if (AT != ts.LA(1)) {
+            return false;
+        }
+        int saved = ts.index();
+        int marker = ts.mark();
+        try {
+            while (AT == ts.LA(1)) {
+                ts.consume(); // consume '@'
+                if (Token.EOF == ts.LA(1)) {
+                    return false;
+                }
+                ts.consume(); // consume annotation name
+                // skip qualifier parts of a fully-qualified annotation name, e.g. @java.lang.Deprecated
+                while (DOT == ts.LA(1)) {
+                    ts.consume(); // consume '.'
+                    if (Token.EOF == ts.LA(1)) {
+                        return false;
+                    }
+                    ts.consume(); // consume next name element
+                }
+                // skip annotation arguments (parenthesised), handling nesting
+                if (LPAREN == ts.LA(1) && !skipBalanced(ts, LPAREN, LPAREN, RPAREN)) {
+                    return false;
                 }
             }
+            int afterAnnotations = ts.LA(1);
+            return afterAnnotations == FOR || afterAnnotations == WHILE || afterAnnotations == DO;
+        } finally {
+            ts.seek(saved);
+            ts.release(marker);
         }
-        int afterAnnotations = ts.LT(idx).getType();
-        return afterAnnotations == FOR || afterAnnotations == WHILE || afterAnnotations == DO;
+    }
+
+    private static boolean isBalancedFollowedByColon(final TokenStream ts, final int openType, final int altOpenType, final int closeType) {
+        int saved = ts.index();
+        int marker = ts.mark();
+        try {
+            return skipBalanced(ts, openType, altOpenType, closeType) && COLON == ts.LA(1);
+        } finally {
+            ts.seek(saved);
+            ts.release(marker);
+        }
+    }
+
+    private static boolean skipBalanced(final TokenStream ts, final int openType, final int altOpenType, final int closeType) {
+        ts.consume(); // consume opening token
+        int depth = 1;
+        while (depth > 0) {
+            int t = ts.LA(1);
+            if (Token.EOF == t) {
+                return false;
+            }
+            ts.consume();
+            if (openType == t || altOpenType == t) {
+                depth++;
+            } else if (closeType == t) {
+                depth--;
+            }
+        }
+        return true;
     }
 }

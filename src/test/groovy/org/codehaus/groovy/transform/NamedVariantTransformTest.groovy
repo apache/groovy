@@ -638,4 +638,69 @@ final class NamedVariantTransformTest {
             assert new K(r:1, g:2, b:3).s == 'Color(1, 2, 3) q'
         '''
     }
+
+    @Test // GROOVY-12865
+    void testRequiredAndUnknownNamedArgumentMessages() {
+        for (mode in ['', '@CompileStatic']) {
+            def err = shouldFail shell, AssertionError, """
+                $mode
+                class C {
+                    @NamedVariant
+                    static String m(String a, int b = 2) { a + b }
+                }
+                C.m([([1, 2] as int[]): 1, x: 2])
+            """
+            assert err.message == "Missing required named argument 'a'. Keys found: [[1, 2], x]. Expression: namedArgs.containsKey(a)"
+
+            err = shouldFail shell, AssertionError, """
+                $mode
+                class C {
+                    @NamedVariant
+                    static String m(String a, int b = 2) { a + b }
+                }
+                C.m([a: 'q', ([k: 1]): 1])
+            """
+            assert err.message == 'Unrecognized namedArgKey: [k:1]. Expression: [a, b].contains(namedArgKey)'
+        }
+    }
+
+    @Test // GROOVY-12865
+    void testRequiredAndUnknownNamedArgumentMessagesWithPOJO() {
+        def err = shouldFail shell, AssertionError, '''
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO
+            class C {
+                @NamedVariant
+                static String m(String a, int b = 2) { a + b }
+            }
+            C.m([([1, 2] as int[]): 1, x: 2])
+        '''
+        assert err.message ==~ /Missing required named argument 'a'\. Keys found: \[\[I@\p{XDigit}+, x\]\. Expression: namedArgs\.containsKey\(a\)/
+
+        err = shouldFail shell, AssertionError, '''
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO
+            class C {
+                @NamedVariant
+                static String m(String a, int b = 2) { a + b }
+            }
+            C.m([a: 'q', ([k: 1]): 1])
+        '''
+        assert err.message == 'Unrecognized namedArgKey: {k=1}. Expression: [a, b].contains(namedArgKey)'
+
+        assertScript shell, '''
+            import groovy.transform.stc.POJO
+
+            @CompileStatic @POJO
+            class C {
+                @NamedVariant
+                static String m(String a, int b = 2) { a + b }
+            }
+            // accepted, as the String form of each key names a parameter
+            C.m([a: 'q', ("${'b'}"): 3])
+            C.m([a: 'q', ('b' as Character): 3])
+        '''
+    }
 }

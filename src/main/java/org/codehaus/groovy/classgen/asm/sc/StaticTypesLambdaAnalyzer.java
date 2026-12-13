@@ -29,12 +29,15 @@ import org.codehaus.groovy.ast.PropertyNode;
 import org.codehaus.groovy.ast.Variable;
 import org.codehaus.groovy.ast.expr.AttributeExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
+import org.codehaus.groovy.ast.expr.ClosureExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
 import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
+import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.transform.sc.StaticCompilationMetadataKeys;
+import org.codehaus.groovy.transform.stc.ExtensionMethodNode;
 import org.codehaus.groovy.transform.trait.Traits;
 
 import java.util.HashMap;
@@ -46,6 +49,7 @@ import static org.codehaus.groovy.classgen.asm.sc.StaticTypesFunctionalInterface
 import static org.apache.groovy.util.BeanUtils.capitalize;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.classX;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.DIRECT_METHOD_CALL_TARGET;
+import static org.codehaus.groovy.transform.stc.StaticTypesMarker.IMPLICIT_RECEIVER;
 
 /**
  * Analysis helper for lambda expressions that determines whether a lambda
@@ -89,6 +93,80 @@ class StaticTypesLambdaAnalyzer {
         accessingInstanceMembers = finder.isAccessingInstanceMembers();
         lambdaMethod.putNodeMetaData(LAMBDA_ACCESSES_INSTANCE_MEMBERS, accessingInstanceMembers);
         return accessingInstanceMembers;
+    }
+
+    /**
+     * Returns {@code true} if the lambda body, or a closure or lambda nested in
+     * it, uses a name that the type checker resolved through the owner of the
+     * lambda, like a method of the delegate of a closure around the lambda. The
+     * receiver path of such a name, like {@code owner.delegate}, has more
+     * {@code owner} steps than there are closures between the name and the lambda.
+     */
+    boolean resolvesThroughOwner(final Statement lambdaCode) {
+        boolean[] throughOwner = {false};
+        lambdaCode.visit(new CodeVisitorSupport() {
+            private int depth;
+
+            @Override
+            public void visitClosureExpression(final ClosureExpression expression) {
+                depth += 1;
+                super.visitClosureExpression(expression);
+                depth -= 1;
+            }
+
+            @Override
+            public void visitMethodCallExpression(final MethodCallExpression expression) {
+                check(expression);
+                super.visitMethodCallExpression(expression);
+            }
+
+            @Override
+            public void visitPropertyExpression(final PropertyExpression expression) {
+                check(expression);
+                super.visitPropertyExpression(expression);
+            }
+
+            @Override
+            public void visitAttributeExpression(final AttributeExpression expression) {
+                check(expression);
+                super.visitAttributeExpression(expression);
+            }
+
+            @Override
+            public void visitVariableExpression(final VariableExpression expression) {
+                check(expression);
+                super.visitVariableExpression(expression);
+            }
+
+            private void check(final Expression expression) {
+                if (expression.getNodeMetaData(IMPLICIT_RECEIVER) instanceof String path) {
+                    int steps = 0;
+                    for (int i = 0; path.startsWith("owner.", i); i += 6) steps += 1;
+                    if (steps > depth) throughOwner[0] = true;
+                }
+            }
+        });
+        return throughOwner[0];
+    }
+
+    /**
+     * Returns {@code true} if the lambda body, or a closure or lambda nested in it,
+     * makes an implicit call that depends on the this object, owner and delegate of
+     * the closure around the lambda, like {@code toString()}.
+     */
+    boolean callsMethodOnClosureContext(final Statement lambdaCode) {
+        boolean[] calls = {false};
+        lambdaCode.visit(new CodeVisitorSupport() {
+            @Override
+            public void visitMethodCallExpression(final MethodCallExpression expression) {
+                if (expression.isImplicitThis() && StaticInvocationWriter.isCalledOnClosureContext(
+                        expression.getNodeMetaData(DIRECT_METHOD_CALL_TARGET))) {
+                    calls[0] = true;
+                }
+                super.visitMethodCallExpression(expression);
+            }
+        });
+        return calls[0];
     }
 
     /**
@@ -257,7 +335,7 @@ class StaticTypesLambdaAnalyzer {
             }
 
             MethodNode directMethodCallTarget = expression.getMethodTarget();
-            if (directMethodCallTarget == null || !directMethodCallTarget.isStatic()) return null;
+            if (directMethodCallTarget == null || !isStaticMethod(directMethodCallTarget)) return null;
 
             ClassNode owner = directMethodCallTarget.getDeclaringClass();
             if (!isReferenceOwner(owner)) return null;
@@ -271,7 +349,7 @@ class StaticTypesLambdaAnalyzer {
             }
 
             MethodNode directMethodCallTarget = expression.getNodeMetaData(DIRECT_METHOD_CALL_TARGET);
-            if (directMethodCallTarget != null && directMethodCallTarget.isStatic() && isReferenceOwner(directMethodCallTarget.getDeclaringClass())) {
+            if (directMethodCallTarget != null && isStaticMethod(directMethodCallTarget) && isReferenceOwner(directMethodCallTarget.getDeclaringClass())) {
                 return directMethodCallTarget.getDeclaringClass();
             }
 
@@ -304,6 +382,15 @@ class StaticTypesLambdaAnalyzer {
             for (ClassNode interfaceNode : redirectedOwner.getInterfaces()) {
                 collectReferenceOwners(interfaceNode, referenceOwnerIndex);
             }
+        }
+
+        /**
+         * Tells whether a method is called without an instance. An extension method
+         * node is static like the method that implements it, but only a static
+         * extension method is called without an instance.
+         */
+        private static boolean isStaticMethod(final MethodNode method) {
+            return method instanceof ExtensionMethodNode extensionMethod ? extensionMethod.isStaticExtension() : method.isStatic();
         }
 
         private static boolean isStaticReference(final VariableExpression expression) {

@@ -359,6 +359,38 @@ class ContractsTest extends GroovyTestCase {
         '''
     }
 
+    void testInterfaceDefaultMethod() {
+        assertScript '''
+        // tag::interface_default_example[]
+        import groovy.contracts.*
+        import org.apache.groovy.contracts.PreconditionViolation
+        import static groovy.test.GroovyAssert.shouldFail
+
+        interface Account {
+            int getBalance()
+            void setBalance(int amount)
+
+            @Requires({ 0 < amount && amount <= balance })
+            @Ensures({ balance == old.balance - amount })
+            default void withdraw(int amount) {
+                setBalance(getBalance() - amount)
+            }
+        }
+
+        class Savings implements Account {
+            private int cents = 500
+            int getBalance() { cents }
+            void setBalance(int amount) { cents = amount }
+        }
+
+        def account = new Savings()
+        account.withdraw(200)
+        assert account.balance == 300
+        shouldFail(PreconditionViolation) { account.withdraw(301) }
+        // end::interface_default_example[]
+        '''
+    }
+
     void testSpecUnfilled() {
         assertScript """
         // tag::spec_unfilled_example[]

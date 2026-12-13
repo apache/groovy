@@ -31,6 +31,7 @@ import org.codehaus.groovy.control.SourceUnit;
 import static org.codehaus.groovy.ast.ClassHelper.OBJECT_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.make;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.hasDeclaredMethod;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.param;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.params;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.returnS;
@@ -39,9 +40,10 @@ import static org.objectweb.asm.Opcodes.ACC_PUBLIC;
 
 /**
  * Joint-compilation stubber for {@link EqualsAndHashCode}. Emits placeholder
- * {@code hashCode()} and {@code equals(Object)} methods so the
- * {@code @EqualsAndHashCode}-generated overrides are visible in the
- * joint-compilation stub even though Object already provides them.
+ * {@code hashCode()}, {@code equals(Object)}, and (when {@code useCanEqual} is
+ * enabled) {@code canEqual(Object)} methods so the
+ * {@code @EqualsAndHashCode}-generated methods are visible in the
+ * joint-compilation stub.
  *
  * <p>As with {@link ToStringASTStubber}, simple call sites compile either
  * way (Object-inherited dispatch is enough), but exposing the declared
@@ -70,7 +72,7 @@ public class EqualsAndHashCodeASTStubber extends AbstractASTTransformation {
 
         // hashCode() — only emit if user hasn't already declared one.
         if (classNode.getDeclaredMethod("hashCode", Parameter.EMPTY_ARRAY) == null) {
-            addStubMethod(classNode, "hashCode", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "hashCode", ACC_PUBLIC,
                     ClassHelper.int_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                     returnS(constX(0)));
         }
@@ -78,8 +80,16 @@ public class EqualsAndHashCodeASTStubber extends AbstractASTTransformation {
         // equals(Object) — only emit if user hasn't already declared one.
         Parameter[] equalsParams = params(param(OBJECT_TYPE, "other"));
         if (classNode.getDeclaredMethod("equals", equalsParams) == null) {
-            addStubMethod(classNode, "equals", ACC_PUBLIC,
+            addStubMethod(annotation, classNode, "equals", ACC_PUBLIC,
                     ClassHelper.boolean_TYPE, equalsParams, ClassNode.EMPTY_ARRAY,
+                    returnS(constX(Boolean.FALSE, true)));
+        }
+
+        // canEqual(Object) — emit unless useCanEqual = false or user already declared one.
+        boolean useCanEqual = !memberHasValue(annotation, "useCanEqual", false);
+        if (useCanEqual && !hasDeclaredMethod(classNode, "canEqual", 1)) {
+            addStubMethod(annotation, classNode, "canEqual", ACC_PUBLIC,
+                    ClassHelper.boolean_TYPE, params(param(OBJECT_TYPE, "other")), ClassNode.EMPTY_ARRAY,
                     returnS(constX(Boolean.FALSE, true)));
         }
     }

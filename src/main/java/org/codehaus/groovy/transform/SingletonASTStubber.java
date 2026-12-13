@@ -76,7 +76,7 @@ public class SingletonASTStubber extends AbstractASTTransformation {
         // Honour any user-declared getter — leave alone.
         if (classNode.getDeclaredMethod(getterName, Parameter.EMPTY_ARRAY) != null) return;
 
-        addStubMethod(classNode, getterName,
+        addStubMethod(annotation, classNode, getterName,
                 ACC_PUBLIC | ACC_STATIC, newClass(classNode),
                 Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                 returnS(constX(null)));

@@ -49,6 +49,17 @@ final class EqualsAndHashCodeJointCompilationStubTest extends StringSourcesStubT
                     private int _hashCode() { 0 }
                     private boolean _equals(Object o) { false }
                 }
+
+                @groovy.transform.EqualsAndHashCode(useCanEqual = false)
+                class PointWithoutCanEqual {
+                    int x
+                }
+
+                @groovy.transform.EqualsAndHashCode
+                class PointWithCustomCanEqual {
+                    int x
+                    boolean canEqual(Object other) { other instanceof PointWithCustomCanEqual }
+                }
             ''',
             'foo/JavaUser.java': '''
                 package foo;
@@ -57,6 +68,10 @@ final class EqualsAndHashCodeJointCompilationStubTest extends StringSourcesStubT
                     public JavaUser(int x, int y) {
                         setX(x);
                         setY(y);
+                    }
+
+                    public static boolean checkCanEqual(Point a, Object b) {
+                        return a.canEqual(b);
                     }
 
                     @Override
@@ -79,11 +94,15 @@ final class EqualsAndHashCodeJointCompilationStubTest extends StringSourcesStubT
 
     @Override
     void verifyStubs() {
-        // Stub view: Point declares equals(Object) and hashCode(), not just
-        // inherits from Object.
+        // Stub view: Point declares equals(Object), hashCode(), and canEqual(Object).
         String pointStub = stubJavaSourceFor('foo.Point')
         assert pointStub =~ /int\s+hashCode\(\s*\)/
         assert pointStub =~ /boolean\s+equals\(\s*java\.lang\.Object\s+\w+\s*\)/
+        assert pointStub =~ /boolean\s+canEqual\(\s*java\.lang\.Object\s+\w+\s*\)/
+
+        // useCanEqual = false omits canEqual from the stub.
+        String noCanEqualStub = stubJavaSourceFor('foo.PointWithoutCanEqual')
+        assert !(noCanEqualStub =~ /canEqual/)
 
         // Runtime view: placeholder bodies have been replaced by the
         // @EqualsAndHashCode-generated bodies.
@@ -94,10 +113,14 @@ final class EqualsAndHashCodeJointCompilationStubTest extends StringSourcesStubT
         assert p1.equals(p2)
         assert !p1.equals(p3)
         assert p1.hashCode() == p2.hashCode()
+        assert p1.canEqual(p2)
+        assert !p1.canEqual('not a point')
 
-        // The Java subclass's super.equals/super.hashCode chain through to
-        // the runtime bodies (not the stub placeholders).
+        // The Java subclass's super.equals/super.hashCode and direct canEqual
+        // calls chain through to the runtime bodies (not the stub placeholders).
         Class javaUser = loader.loadClass('foo.JavaUser')
+        assert javaUser.checkCanEqual(p1, p2)
+        assert !javaUser.checkCanEqual(p1, 'not a point')
         def u1 = javaUser.newInstance(1, 2)
         def u2 = javaUser.newInstance(1, 2)
         def u3 = javaUser.newInstance(1, 3)
@@ -110,5 +133,12 @@ final class EqualsAndHashCodeJointCompilationStubTest extends StringSourcesStubT
         def up2 = underPointClass.newInstance(x: 7)
         assert up1.equals(up2)
         assert up1.hashCode() != 0
+
+        Class customCanEqualClass = loader.loadClass('foo.PointWithCustomCanEqual')
+        def c1 = customCanEqualClass.newInstance(x: 5)
+        def c2 = customCanEqualClass.newInstance(x: 5)
+        assert c1.canEqual(c2)
+        assert !c1.canEqual('other')
+        assert c1.equals(c2)
     }
 }

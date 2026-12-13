@@ -80,26 +80,26 @@ public class BindableASTStubber extends AbstractASTTransformation {
 
         // void addPropertyChangeListener(PropertyChangeListener)
         if (classNode.getDeclaredMethod("addPropertyChangeListener", params(listener)) == null) {
-            addStubMethod(classNode, "addPropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "addPropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(PCL_TYPE, "listener")), ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
 
         // void addPropertyChangeListener(String, PropertyChangeListener)
         if (classNode.getDeclaredMethod("addPropertyChangeListener", params(name, listener)) == null) {
-            addStubMethod(classNode, "addPropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "addPropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(ClassHelper.STRING_TYPE, "name"), param(PCL_TYPE, "listener")),
                     ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
 
         // void removePropertyChangeListener(PropertyChangeListener)
         if (classNode.getDeclaredMethod("removePropertyChangeListener", params(listener)) == null) {
-            addStubMethod(classNode, "removePropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "removePropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(PCL_TYPE, "listener")), ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
 
         // void removePropertyChangeListener(String, PropertyChangeListener)
         if (classNode.getDeclaredMethod("removePropertyChangeListener", params(name, listener)) == null) {
-            addStubMethod(classNode, "removePropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "removePropertyChangeListener", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     params(param(ClassHelper.STRING_TYPE, "name"), param(PCL_TYPE, "listener")),
                     ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
@@ -110,19 +110,19 @@ public class BindableASTStubber extends AbstractASTTransformation {
                 param(ClassHelper.OBJECT_TYPE, "oldValue"),
                 param(ClassHelper.OBJECT_TYPE, "newValue"));
         if (classNode.getDeclaredMethod("firePropertyChange", fireParams) == null) {
-            addStubMethod(classNode, "firePropertyChange", ACC_PUBLIC, ClassHelper.VOID_TYPE,
+            addStubMethod(annotation, classNode, "firePropertyChange", ACC_PUBLIC, ClassHelper.VOID_TYPE,
                     fireParams, ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
 
         // PropertyChangeListener[] getPropertyChangeListeners()
         if (classNode.getDeclaredMethod("getPropertyChangeListeners", Parameter.EMPTY_ARRAY) == null) {
-            addStubMethod(classNode, "getPropertyChangeListeners", ACC_PUBLIC, PCL_TYPE.makeArray(),
+            addStubMethod(annotation, classNode, "getPropertyChangeListeners", ACC_PUBLIC, PCL_TYPE.makeArray(),
                     Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, returnS(constX(null)));
         }
 
         // PropertyChangeListener[] getPropertyChangeListeners(String)
         if (classNode.getDeclaredMethod("getPropertyChangeListeners", params(name)) == null) {
-            addStubMethod(classNode, "getPropertyChangeListeners", ACC_PUBLIC, PCL_TYPE.makeArray(),
+            addStubMethod(annotation, classNode, "getPropertyChangeListeners", ACC_PUBLIC, PCL_TYPE.makeArray(),
                     params(param(ClassHelper.STRING_TYPE, "name")),
                     ClassNode.EMPTY_ARRAY, returnS(constX(null)));
         }

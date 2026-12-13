@@ -18,15 +18,18 @@
  */
 package org.codehaus.groovy.tools.javac;
 
+import groovy.transform.CompileStatic;
 import groovy.transform.NonSealed;
 import groovy.transform.PackageScope;
 import groovy.transform.PackageScopeTarget;
 import groovy.transform.Sealed;
 import groovy.transform.SealedOptions;
+import groovy.transform.stc.POJO;
 import org.apache.groovy.ast.tools.ExpressionUtils;
 import org.apache.groovy.io.StringBuilderWriter;
 import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.AnnotationNode;
+import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.DynamicVariable;
@@ -89,6 +92,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.hasAnnotation;
 import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.markAsGenerated;
 import static org.apache.groovy.ast.tools.ConstructorNodeUtils.getFirstIfSpecialConstructorCall;
 import static org.codehaus.groovy.ast.ClassHelper.CLASS_Type;
@@ -115,6 +119,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.getInstanceProperties;
 import static org.codehaus.groovy.ast.tools.GenericsUtils.correctToGenericsSpec;
 import static org.codehaus.groovy.ast.tools.GenericsUtils.correctToGenericsSpecRecurse;
 import static org.codehaus.groovy.ast.tools.GenericsUtils.createGenericsSpec;
+import static org.codehaus.groovy.ast.tools.GenericsUtils.erasure;
 import static org.codehaus.groovy.ast.tools.WideningCategories.isFloatingCategory;
 import static org.codehaus.groovy.ast.tools.WideningCategories.isLongCategory;
 import static org.codehaus.groovy.transform.SealedASTTransformation.getEffectivePermittedSubclasses;
@@ -135,6 +140,8 @@ public class JavaStubGenerator {
     private final static ClassNode SEALED_TYPE = makeCached(Sealed.class);
     private final static ClassNode NON_SEALED_TYPE = makeCached(NonSealed.class);
     private final static ClassNode SEALED_OPTIONS_TYPE = makeCached(SealedOptions.class);
+    private final static ClassNode COMPILESTATIC_TYPE = makeCached(CompileStatic.class);
+    private final static ClassNode POJO_TYPE = makeCached(POJO.class);
 
     private ModuleNode currentModule;
 
@@ -266,16 +273,21 @@ public class JavaStubGenerator {
             // if it is an anonymous inner class, don't generate the stub code for it.
             return;
         }
+        ClassNode[] savedInterfaces = classNode.getInterfaces();
+        List<ConstructorNode> savedConstructors = new ArrayList<>(classNode.getDeclaredConstructors());
         try {
             Verifier verifier = new Verifier() {
                 @Override
                 public void visitClass(ClassNode node) {
                     List<Statement> objectInitializers = node.getObjectInitializerStatements();
                     List<Statement> savedStatements = new ArrayList<>(objectInitializers);
-                    super.visitClass(node);
-                    // restore the initializers: cleared for a class, but kept for an interface or trait
-                    objectInitializers.clear();
-                    objectInitializers.addAll(savedStatements);
+                    try {
+                        super.visitClass(node);
+                    } finally {
+                        // restore the initializers: cleared for a class, but kept for an interface or trait
+                        objectInitializers.clear();
+                        objectInitializers.addAll(savedStatements);
+                    }
 
                     for (ClassNode trait : findTraits(node)) {
                         // GROOVY-9031: replace property type placeholder with resolved type from trait generics
@@ -286,6 +298,15 @@ public class JavaStubGenerator {
                             super.visitProperty(traitProperty);
                             traitProperty.setType(traitPropertyType);
                         }
+                    }
+                }
+
+                @Override
+                protected void addGroovyObjectInterfaceAndMethods(ClassNode node, String classInternalName) {
+                    // a Groovy superclass from this compilation unit gets GroovyObject and its accessors
+                    // only during class generation; otherwise the inherited ones are already visible
+                    if (!extendsGroovifiedClassInUnit(node)) {
+                        super.addGroovyObjectInterfaceAndMethods(node, classInternalName);
                     }
                 }
 
@@ -339,6 +360,7 @@ public class JavaStubGenerator {
                     }
                     ConstructorNode newCtor = new ConstructorNode(ctor.getModifiers(), params, ctor.getExceptions(), code);
                     newCtor.setDeclaringClass(node);
+                    newCtor.setGenericsTypes(ctor.getGenericsTypes());
                     markAsGenerated(node, newCtor);
                     constructors.add(newCtor);
                 }
@@ -369,7 +391,27 @@ public class JavaStubGenerator {
                 }
             };
             int constructorCount = classNode.getDeclaredConstructors().size();
-            verifier.visitClass(classNode);
+            Set<String> savedFieldNames = new HashSet<>();
+            for (FieldNode field : classNode.getFields()) {
+                savedFieldNames.add(field.getName());
+            }
+            Set<MethodNode> savedMethods = new HashSet<>(classNode.getMethods());
+            try {
+                verifier.visitClass(classNode);
+            } finally {
+                // remove the fields and methods Verifier added to the live ClassNode before
+                // printing, so that field lookups and package-scope rules do not see them
+                for (FieldNode field : new ArrayList<>(classNode.getFields())) {
+                    if (!savedFieldNames.contains(field.getName())) {
+                        classNode.removeField(field.getName());
+                    }
+                }
+                for (MethodNode method : new ArrayList<>(classNode.getMethods())) {
+                    if (!savedMethods.contains(method)) {
+                        classNode.removeMethod(method);
+                    }
+                }
+            }
             // undo unwanted side effect of Verifier
             if (constructorCount == 0 && classNode.getDeclaredConstructors().size() == 1) {
                 classNode.getDeclaredConstructors().clear();
@@ -483,9 +525,29 @@ public class JavaStubGenerator {
 
             out.println("}");
         } finally {
+            // undo the side effects of Verifier on the live ClassNode that printing relies on:
+            // the GroovyObject interface and the constructors replaced by default-argument ones
+            classNode.setInterfaces(savedInterfaces);
+            List<ConstructorNode> declaredConstructors = classNode.getDeclaredConstructors();
+            declaredConstructors.clear();
+            declaredConstructors.addAll(savedConstructors);
             constructors.clear();
             propertyMethods.clear();
         }
+    }
+
+    private static boolean extendsGroovifiedClassInUnit(final ClassNode node) {
+        Set<ClassNode> visited = new HashSet<>();
+        for (ClassNode target = node.getSuperClass(); target != null && !ClassHelper.isObjectType(target); target = target.getSuperClass()) {
+            if (!visited.add(target)) {
+                break;
+            }
+            if (target.isPrimaryClassNode() && !target.isInterface() && !Traits.isTrait(target)
+                    && !(hasAnnotation(target, POJO_TYPE) && hasAnnotation(target, COMPILESTATIC_TYPE))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isNativeRecordStub(final ClassNode classNode) {
@@ -562,24 +624,48 @@ public class JavaStubGenerator {
                 }
             }
 
-            printEnumFields(out, enumFields);
+            printEnumFields(out, classNode, enumFields);
             for (FieldNode normalField : normalFields) {
                 printField(out, normalField, ifaceOrTrait);
             }
         }
     }
 
-    private static void printEnumFields(final PrintWriter out, final List<FieldNode> fields) {
+    private void printEnumFields(final PrintWriter out, final ClassNode classNode, final List<FieldNode> fields) {
         if (!fields.isEmpty()) {
+            ConstructorNode enumCtor = selectEnumConstantConstructor(classNode);
             int i = 0;
             for (FieldNode field : fields) {
                 if (i++ != 0) {
                     out.print(", ");
                 }
                 out.print(field.getName());
+                if (enumCtor != null) {
+                    out.print('(');
+                    Parameter[] params = enumCtor.getParameters();
+                    for (int p = 0; p < params.length; p += 1) {
+                        if (p > 0) out.print(", ");
+                        printDefaultValue(out, argumentTypeFor(enumCtor, params[p].getType()));
+                    }
+                    out.print(')');
+                }
             }
         }
         out.println(';');
+    }
+
+    private ConstructorNode selectEnumConstantConstructor(final ClassNode classNode) {
+        List<ConstructorNode> allCtors = new ArrayList<>(this.constructors);
+        allCtors.addAll(classNode.getDeclaredConstructors());
+        if (allCtors.isEmpty()) {
+            return null;
+        }
+        for (ConstructorNode ctor : allCtors) {
+            if (ctor.getParameters().length == 0) {
+                return null;
+            }
+        }
+        return allCtors.get(0);
     }
 
     private void printField(final PrintWriter out, final FieldNode field, final boolean ifaceOrTrait) {
@@ -640,7 +726,7 @@ public class JavaStubGenerator {
         // satisfies record component definite-assignment rules. Non-canonical
         // user-declared constructors are not visible in the stub (known
         // limitation; stub-subset-of-runtime).
-        if (!isEnum && !isRecordStub) printConstructors(out, classNode);
+        if (!isRecordStub) printConstructors(out, classNode);
 
         List<MethodNode> methods = new ArrayList<>(propertyMethods.values());
         methods.addAll(classNode.getMethods());
@@ -711,12 +797,26 @@ public class JavaStubGenerator {
         else if (ctorNode.isSyntheticPublic() && hasPackageScopeXform(ctorNode, PackageScopeTarget.CONSTRUCTORS)) flags &= ~Opcodes.ACC_PUBLIC;
         printModifiers(out, flags);
 
+        GenericsType[] typeParams = ctorNode.getGenericsTypes();
+        if (typeParams != null && typeParams.length > 0) {
+            printTypeParameters(out, typeParams);
+            out.print(' ');
+        }
+
         String className = classNode.getNameWithoutPackage();
         if (classNode instanceof InnerClassNode)
             className = className.substring(className.lastIndexOf('$') + 1);
         out.print(className);
 
         printParams(out, ctorNode);
+        if (classNode.isEnum()) {
+            // Java forbids super(...) in an enum constructor, so the body is empty.
+            // The throws clause is omitted: an enum constant cannot call a constructor
+            // that declares a checked exception. This also drops unchecked exceptions,
+            // so the stub's throws clause can differ from the compiled constructor's.
+            out.println(" {}");
+            return;
+        }
         printExceptions(out, ctorNode.getExceptions());
 
         ConstructorCallExpression ctorCall = getFirstIfSpecialConstructorCall(ctorNode.getCode());
@@ -742,7 +842,9 @@ public class JavaStubGenerator {
             Parameter[] parameters = target.getParameters();
             Parameter[] normalized = Arrays.stream(parameters).map(parameter -> {
                 ClassNode normalizedType = parameter.getOriginType();
-                if (superType.getGenericsTypes() == null // GROOVY-10407
+                if (usesTypeParameter(normalizedType, target.getGenericsTypes())) {
+                    normalizedType = argumentTypeFor(target, normalizedType);
+                } else if (superType.getGenericsTypes() == null // GROOVY-10407
                         && superType.redirect().getGenericsTypes() != null) {
                     // GROOVY-5859: remove generic type info for raw type
                     normalizedType = normalizedType.getPlainNodeReference();
@@ -764,6 +866,40 @@ public class JavaStubGenerator {
         }
 
         return null;
+    }
+
+    /**
+     * The type to cast a dummy argument to when calling {@code ctor}. The constructor's
+     * own type parameters are not in scope at the call, so a parameter type that uses
+     * one is replaced by its erasure.
+     */
+    private static ClassNode argumentTypeFor(final ConstructorNode ctor, final ClassNode type) {
+        if (!usesTypeParameter(type, ctor.getGenericsTypes())) return type;
+        if (type.isArray()) return argumentTypeFor(ctor, type.getComponentType()).makeArray();
+        return erasure(type);
+    }
+
+    private static boolean usesTypeParameter(final ClassNode type, final GenericsType[] typeParams) {
+        if (type == null || typeParams == null || typeParams.length == 0) return false;
+        if (type.isArray()) return usesTypeParameter(type.getComponentType(), typeParams);
+        if (type.isGenericsPlaceHolder()) {
+            String name = type.getUnresolvedName();
+            return Arrays.stream(typeParams).anyMatch(tp -> tp.getName().equals(name));
+        }
+        GenericsType[] typeArguments = type.getGenericsTypes();
+        if (typeArguments != null) {
+            for (GenericsType ta : typeArguments) {
+                if (usesTypeParameter(ta.getType(), typeParams)
+                        || usesTypeParameter(ta.getLowerBound(), typeParams)) return true;
+                ClassNode[] bounds = ta.getUpperBounds();
+                if (bounds != null) {
+                    for (ClassNode bound : bounds) {
+                        if (usesTypeParameter(bound, typeParams)) return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean noExceptionToAvoid(ConstructorNode fromStub, ConstructorNode fromSuper) {
@@ -865,6 +1001,8 @@ public class JavaStubGenerator {
         printAnnotations(out, methodNode);
         if (!isInterfaceOrTrait(classNode)) {
             int modifiers = methodNode.getModifiers();
+            // Enum constant class bodies are not stubbed, so an abstract enum method
+            // is given a placeholder body and the stub shows it as concrete.
             if (classNode.isEnum()) modifiers &= ~Opcodes.ACC_ABSTRACT;
             else if (isDefaultTraitImpl(methodNode)) modifiers &= ~Opcodes.ACC_ABSTRACT; // GROOVY-12427: may be static
             if (methodNode.isSyntheticPublic() && hasPackageScopeXform(methodNode, PackageScopeTarget.METHODS)) modifiers &= ~Opcodes.ACC_PUBLIC;

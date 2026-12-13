@@ -76,7 +76,7 @@ public class AutoImplementASTStubber extends AbstractASTTransformation {
             if (!candidate.isAbstract()) continue;
             // Skip if the user (or a sibling stubber) has already declared this signature.
             if (classNode.getDeclaredMethod(candidate.getName(), candidate.getParameters()) != null) continue;
-            MethodNode stub = addStubMethod(classNode,
+            MethodNode stub = addStubMethod(annotation, classNode,
                     candidate.getName(),
                     candidate.getModifiers() & 0x7, // visibility only
                     candidate.getReturnType(),

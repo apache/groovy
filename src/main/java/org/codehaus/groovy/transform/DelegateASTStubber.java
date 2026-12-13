@@ -150,7 +150,7 @@ public class DelegateASTStubber extends AbstractASTTransformation {
             boolean skipLength = delegate.excludes != null
                     && (delegate.excludes.contains("length") || delegate.excludes.contains("getLength"));
             if (!skipLength && delegate.owner.getDeclaredMethod("getLength", Parameter.EMPTY_ARRAY) == null) {
-                addStubMethod(delegate.owner, "getLength", ACC_PUBLIC,
+                addStubMethod(annotation, delegate.owner, "getLength", ACC_PUBLIC,
                         ClassHelper.int_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                         returnS(defaultValueX(ClassHelper.int_TYPE)));
             }
@@ -233,7 +233,7 @@ public class DelegateASTStubber extends AbstractASTTransformation {
                 ? EmptyStatement.INSTANCE
                 : returnS(defaultValueX(returnType));
 
-        MethodNode stub = addStubMethod(delegate.owner,
+        MethodNode stub = addStubMethod(delegate.annotation, delegate.owner,
                 candidate.getName(),
                 candidate.getModifiers() & (~ACC_ABSTRACT) & (~ACC_NATIVE),
                 returnType,
@@ -265,7 +265,7 @@ public class DelegateASTStubber extends AbstractASTTransformation {
         if (willHaveGetAccessor && !ownerWillHaveGetAccessor.get()
                 && !shouldSkipPropertyMethod(prop, getterName, delegate.excludes, delegate.includes, allNames)) {
             if (delegate.owner.getDeclaredMethod(getterName, Parameter.EMPTY_ARRAY) == null) {
-                addStubMethod(delegate.owner, getterName, ACC_PUBLIC, propertyType,
+                addStubMethod(delegate.annotation, delegate.owner, getterName, ACC_PUBLIC, propertyType,
                         Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                         returnS(defaultValueX(propertyType)));
             }
@@ -274,7 +274,7 @@ public class DelegateASTStubber extends AbstractASTTransformation {
         if (willHaveIsAccessor && !ownerWillHaveIsAccessor.get()
                 && !shouldSkipPropertyMethod(prop, isserName, delegate.excludes, delegate.includes, allNames)) {
             if (delegate.owner.getDeclaredMethod(isserName, Parameter.EMPTY_ARRAY) == null) {
-                addStubMethod(delegate.owner, isserName, ACC_PUBLIC, propertyType,
+                addStubMethod(delegate.annotation, delegate.owner, isserName, ACC_PUBLIC, propertyType,
                         Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                         returnS(defaultValueX(propertyType)));
             }
@@ -289,7 +289,7 @@ public class DelegateASTStubber extends AbstractASTTransformation {
         if (shouldSkipPropertyMethod(prop, setterName, delegate.excludes, delegate.includes, allNames)) return;
         if (delegate.owner.getDeclaredMethod(setterName, params(new Parameter(nonGeneric(prop.getType()), "value"))) != null) return;
 
-        addStubMethod(delegate.owner, setterName, ACC_PUBLIC, ClassHelper.VOID_TYPE,
+        addStubMethod(delegate.annotation, delegate.owner, setterName, ACC_PUBLIC, ClassHelper.VOID_TYPE,
                 params(new Parameter(nonGeneric(prop.getType()), "value")), ClassNode.EMPTY_ARRAY,
                 EmptyStatement.INSTANCE);
     }

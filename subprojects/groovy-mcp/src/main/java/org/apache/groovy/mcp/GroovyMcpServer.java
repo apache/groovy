@@ -28,6 +28,7 @@ import org.apache.groovy.mcp.internal.ProtocolException;
 import org.apache.groovy.mcp.internal.ResourceCatalog;
 import org.apache.groovy.mcp.internal.ToolCatalog;
 import org.apache.groovy.mcp.internal.ToolFailure;
+import org.apache.groovy.mcp.internal.ToolResults;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -71,7 +72,8 @@ public final class GroovyMcpServer implements AutoCloseable {
 
     private static final String INSTRUCTIONS = "groovy-mcp answers questions about Groovy source using the "
             + "Apache Groovy compiler. It does not run scripts, and it does not enable @Grab or @ASTTest. "
-            + "Positions are 0-based UTF-16. Pass source as text with a groovy-buffer URI, or as path under "
+            + "Lines and columns are 1-based; columns count UTF-16 code units. "
+            + "Pass source as text with a groovy-buffer URI, or as path under "
             + "the server --root. Rename, format and organize-imports return edits and do not write files. "
             + "An empty rename means the compiler could not prove the binding.";
 
@@ -218,6 +220,10 @@ public final class GroovyMcpServer implements AutoCloseable {
     }
 
     private String dispatch(final Map<?, ?> raw) {
+        if (!raw.containsKey("method") && (raw.containsKey("result") || raw.containsKey("error"))) {
+            // a response: this server sends no requests, and a response is never answered
+            return null;
+        }
         if (!"2.0".equals(raw.get("jsonrpc"))) {
             return errorFor(raw, -32600, "Invalid Request");
         }
@@ -247,6 +253,9 @@ public final class GroovyMcpServer implements AutoCloseable {
     }
 
     private Object handle(final String method, final Object params, final boolean notification) {
+        if (!notification && method.startsWith("notifications/")) {
+            throw new ProtocolException(-32601, "Method not found");
+        }
         if ("initialize".equals(method)) {
             if (notification) {
                 throw new ProtocolException(-32600, "Invalid Request");
@@ -280,10 +289,10 @@ public final class GroovyMcpServer implements AutoCloseable {
             return Map.of();
         }
         if (!choice.isModern() && phase == Phase.NEW) {
-            throw new ProtocolException(-32002, "Server not initialized");
+            throw new ProtocolException(-32600, "Server not initialized");
         }
         if (!choice.isModern() && phase == Phase.INITIALIZED) {
-            throw new ProtocolException(-32002, "initialized notification required");
+            throw new ProtocolException(-32600, "initialized notification required");
         }
         return finish(dispatch(method, params), cacheable(method), choice.isModern());
     }
@@ -469,25 +478,13 @@ public final class GroovyMcpServer implements AutoCloseable {
     }
 
     private Map<String, Object> toolResult(final Map<String, Object> structured, final boolean error) {
-        Map<String, Object> body = structured;
-        boolean failed = error;
-        String json = JsonOutput.toJson(body);
-        if (json.length() > config.maxResultChars()) {
-            body = cappedError("result exceeds the size limit");
-            json = JsonOutput.toJson(body);
-            failed = true;
-            if (json.length() > config.maxResultChars()) {
-                body = cappedError("too large");
-                json = JsonOutput.toJson(body);
+        Map<String, Object> result = ToolResults.of(structured, error);
+        if (JsonOutput.toJson(result).length() > config.maxResultChars()) {
+            result = ToolResults.of(cappedError("result exceeds the size limit"), true);
+            if (JsonOutput.toJson(result).length() > config.maxResultChars()) {
+                result = ToolResults.of(cappedError("too large"), true);
             }
         }
-        Map<String, Object> content = new LinkedHashMap<>();
-        content.put("type", "text");
-        content.put("text", json);
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("content", List.of(content));
-        result.put("isError", failed);
-        result.put("structuredContent", body);
         return result;
     }
 

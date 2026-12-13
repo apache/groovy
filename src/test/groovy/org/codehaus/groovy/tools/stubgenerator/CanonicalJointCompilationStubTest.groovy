@@ -76,6 +76,11 @@ final class CanonicalJointCompilationStubTest extends StringSourcesStubTestCase 
                         // @EqualsAndHashCode stubber: declared equals(Object).
                         return a.equals(b);
                     }
+
+                    public static boolean compatible(Person a, Object b) {
+                        // @EqualsAndHashCode stubber: declared canEqual(Object).
+                        return a.canEqual(b);
+                    }
                 }
             '''
         ]
@@ -94,6 +99,7 @@ final class CanonicalJointCompilationStubTest extends StringSourcesStubTestCase 
         // @EqualsAndHashCode:
         assert personStub =~ /int\s+hashCode\(\s*\)/
         assert personStub =~ /boolean\s+equals\(\s*java\.lang\.Object\s+\w+\s*\)/
+        assert personStub =~ /boolean\s+canEqual\(\s*java\.lang\.Object\s+\w+\s*\)/
 
         // Runtime view: full transforms have replaced placeholder bodies
         // with the real implementations.
@@ -109,6 +115,8 @@ final class CanonicalJointCompilationStubTest extends StringSourcesStubTestCase 
         assert alice1.equals(alice2)
         assert !alice1.equals(bob)
         assert alice1.hashCode() == alice2.hashCode()
+        assert alice1.canEqual(bob)
+        assert !alice1.canEqual('not a person')
         // @TupleConstructor's overload chain
         def empty = personClass.newInstance()
         assert empty.name == null

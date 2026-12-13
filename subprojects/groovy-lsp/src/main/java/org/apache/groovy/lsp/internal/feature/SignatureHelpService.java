@@ -127,14 +127,19 @@ public final class SignatureHelpService {
     }
 
     private static SignatureInformation signatureInformation(final MethodNode method) {
-        StringBuilder label = new StringBuilder(method.getName()).append('(');
+        return signatureInformation(method.getName(), method);
+    }
+
+    /** {@code name} is what the caller writes, which for a constructor is the class name. */
+    static SignatureInformation signatureInformation(final String name, final MethodNode method) {
+        StringBuilder label = new StringBuilder(name).append('(');
         List<ParameterInformation> infos = new ArrayList<>();
         Parameter[] parameters = method.getParameters();
         for (int i = 0; i < parameters.length; i++) {
             if (i > 0) {
                 label.append(", ");
             }
-            String part = parameters[i].getType().getNameWithoutPackage() + " " + parameters[i].getName();
+            String part = CompletionService.typeName(parameters[i].getType()) + " " + parameters[i].getName();
             label.append(part);
             infos.add(new ParameterInformation(part));
         }

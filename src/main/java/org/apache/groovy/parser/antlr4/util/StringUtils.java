@@ -18,10 +18,9 @@
  */
 package org.apache.groovy.parser.antlr4.util;
 
-import org.apache.groovy.util.Maps;
+import org.codehaus.groovy.syntax.Numbers;
 
-import java.util.Map;
-import java.util.function.Function;
+import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -90,13 +89,29 @@ public class StringUtils {
      * @return {@code text} with those hex escapes replaced
      */
     public static String replaceHexEscapes(String text) {
-		if (!text.contains(BACKSLASH)) return text;
-		return replaceAll(text, HEX_ESCAPES_PATTERN, m -> {
-            final String _0 = m.group(0), _1 = m.group(1), _2 = m.group(2);
-            if (isLengthOdd(_1)) return _0;
-            return _1 + new String(Character.toChars(Integer.parseInt(_2, 16)));
-        });
-	}
+        int bsStart = text.indexOf('\\');
+        if (bsStart < 0) {
+            return text;
+        }
+        int len = text.length();
+        StringBuilder buf = null;
+        int lastCopied = 0;
+        while (bsStart >= 0) {
+            int bsEnd = skipBackslashes(text, bsStart, len);
+            int nextPos = bsEnd;
+            if (((bsEnd - bsStart) & 1) != 0 && bsEnd + 5 <= len && text.charAt(bsEnd) == 'u') {
+                int codePoint = parseHex4(text, bsEnd + 1);
+                if (codePoint >= 0) {
+                    buf = ensureBuffer(buf, len);
+                    buf.append(text, lastCopied, bsEnd - 1).append((char) codePoint);
+                    nextPos = bsEnd + 5;
+                    lastCopied = nextPos;
+                }
+            }
+            bsStart = text.indexOf('\\', nextPos);
+        }
+        return finishReplacement(text, buf, lastCopied, len);
+    }
 
     /**
      * Replaces an octal escape of up to three digits, when its leading
@@ -107,14 +122,29 @@ public class StringUtils {
      * @param text source text
      * @return {@code text} with those octal escapes replaced
      */
-	public static String replaceOctalEscapes(String text) {
-		if (!text.contains(BACKSLASH)) return text;
-		return replaceAll(text, OCTAL_ESCAPES_PATTERN, m -> {
-            final String _0 = m.group(0), _1 = m.group(1), _2 = m.group(2);
-            if (isLengthOdd(_1)) return _0;
-            return _1 + new String(Character.toChars(Integer.parseInt(_2, 8)));
-        });
-	}
+    public static String replaceOctalEscapes(String text) {
+        int bsStart = text.indexOf('\\');
+        if (bsStart < 0) {
+            return text;
+        }
+        int len = text.length();
+        StringBuilder buf = null;
+        int lastCopied = 0;
+        while (bsStart >= 0) {
+            int bsEnd = skipBackslashes(text, bsStart, len);
+            int nextPos = bsEnd;
+            if (((bsEnd - bsStart) & 1) != 0 && bsEnd < len && Numbers.isOctalDigit(text.charAt(bsEnd))) {
+                long packed = parseOctalEscape(text, bsEnd, len);
+                int end = (int) (packed >>> 8);
+                buf = ensureBuffer(buf, len);
+                buf.append(text, lastCopied, bsEnd - 1).append((char) (packed & 0xFF));
+                nextPos = end;
+                lastCopied = end;
+            }
+            bsStart = text.indexOf('\\', nextPos);
+        }
+        return finishReplacement(text, buf, lastCopied, len);
+    }
 
     /**
      * Replaces {@code \b}, {@code \t}, {@code \n}, {@code \f}, {@code \r},
@@ -127,15 +157,35 @@ public class StringUtils {
      * @return {@code text} with those standard escapes replaced
      */
     public static String replaceStandardEscapes(String text) {
-		if (!text.contains(BACKSLASH)) return text;
-		final String result = replaceAll(text, STANDARD_ESCAPES_PATTERN, m -> {
-            final String _0 = m.group(0), _1 = m.group(1), _2 = m.group(2);
-            if (isLengthOdd(_1)) return _0;
-            final Character character = STANDARD_ESCAPES.get(_2.charAt(0));
-            return _1 + (character != null ? character : _2);
-        });
-		return replace(result,"\\\\", "\\");
-	}
+        int bsStart = text.indexOf('\\');
+        if (bsStart < 0) {
+            return text;
+        }
+        int len = text.length();
+        StringBuilder buf = null;
+        int lastCopied = 0;
+        while (bsStart >= 0) {
+            int bsEnd = skipBackslashes(text, bsStart, len);
+            int bsCount = bsEnd - bsStart;
+            int nextPos = bsEnd;
+            int unescaped = ((bsCount & 1) != 0 && bsEnd < len) ? unescapeStandardChar(text.charAt(bsEnd)) : -1;
+            if (unescaped >= 0) {
+                buf = ensureBuffer(buf, len);
+                buf.append(text, lastCopied, bsStart);
+                buf.append(text, bsStart, bsStart + ((bsCount - 1) >>> 1));
+                buf.append((char) unescaped);
+                nextPos = bsEnd + 1;
+                lastCopied = nextPos;
+            } else if (bsCount >= 2) {
+                buf = ensureBuffer(buf, len);
+                buf.append(text, lastCopied, bsStart);
+                buf.append(text, bsStart, bsStart + ((bsCount + 1) >>> 1));
+                lastCopied = bsEnd;
+            }
+            bsStart = text.indexOf('\\', nextPos);
+        }
+        return finishReplacement(text, buf, lastCopied, len);
+    }
 
     /**
      * Replaces every {@code \r\n} in {@code text} with {@code \n}. A lone
@@ -254,35 +304,114 @@ public class StringUtils {
 	}
 
     private static String replaceEscapes(String text) {
-        if (!text.contains(BACKSLASH)) return text;
-        text = replace(text,"\\$", "$");
+        if (text.indexOf('\\') < 0) {
+            return text;
+        }
+        text = replace(text, "\\$", "$");
         text = replaceLineEscape(text);
         return replaceStandardEscapes(replaceHexEscapes(replaceOctalEscapes(text)));
     }
 
     private static String replaceLineEscape(String text) {
-        if (!text.contains(BACKSLASH)) return text;
-        text = replaceAll(text, LINE_ESCAPE_PATTERN, m -> {
-            final String _0 = m.group(0), _1 = m.group(1);
-            if (isLengthOdd(_1)) return _0;
-            return _1;
-        });
-        return text;
-    }
-
-    private static String replaceAll(final CharSequence input, final Pattern pattern, final Function<? super Matcher, String> replaceFunction) {
-        final Matcher matcher = pattern.matcher(input);
-        final StringBuilder result = new StringBuilder(input.length() + matcher.groupCount() * 8);
-        while (matcher.find()) {
-            final String replacement = replaceFunction.apply(matcher);
-            matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
+        int bsStart = text.indexOf('\\');
+        if (bsStart < 0) {
+            return text;
         }
-        matcher.appendTail(result);
-        return result.toString();
+        int len = text.length();
+        StringBuilder buf = null;
+        int lastCopied = 0;
+        while (bsStart >= 0) {
+            int bsEnd = skipBackslashes(text, bsStart, len);
+            int nextPos = bsEnd;
+            if (((bsEnd - bsStart) & 1) != 0) {
+                int lineEnd = matchLineBreakEnd(text, bsEnd, len);
+                if (lineEnd > 0) {
+                    buf = ensureBuffer(buf, len);
+                    buf.append(text, lastCopied, bsEnd - 1);
+                    nextPos = lineEnd;
+                    lastCopied = lineEnd;
+                }
+            }
+            bsStart = text.indexOf('\\', nextPos);
+        }
+        return finishReplacement(text, buf, lastCopied, len);
     }
 
-    private static boolean isLengthOdd(String str) {
-        return null != str && str.length() % 2 == 1;
+    private static int matchLineBreakEnd(final String text, final int index, final int len) {
+        if (index >= len) {
+            return -1;
+        }
+        char c = text.charAt(index);
+        if (c == '\n') {
+            return index + 1;
+        }
+        if (c == '\r') {
+            return (index + 1 < len && text.charAt(index + 1) == '\n') ? index + 2 : index + 1;
+        }
+        return -1;
+    }
+
+    private static StringBuilder ensureBuffer(final StringBuilder buf, final int capacity) {
+        return buf != null ? buf : new StringBuilder(capacity);
+    }
+
+    private static int skipBackslashes(final String text, int index, final int len) {
+        while (index < len && text.charAt(index) == '\\') {
+            index++;
+        }
+        return index;
+    }
+
+    private static String finishReplacement(final String text, final StringBuilder buf, final int lastCopied, final int len) {
+        if (buf == null) {
+            return text;
+        }
+        buf.append(text, lastCopied, len);
+        return buf.toString();
+    }
+
+    /**
+     * Parses up to three octal digits starting at {@code start} (matching {@code [0-3]?[0-7]?[0-7]}).
+     * Packs the exclusive end index in bits 8..39 and the decoded character value (0..255) in bits 0..7.
+     */
+    private static long parseOctalEscape(final String text, final int start, final int len) {
+        char d1 = text.charAt(start);
+        int val = d1 - '0';
+        int end = start + 1;
+        if (end < len && Numbers.isOctalDigit(text.charAt(end))) {
+            val = (val << 3) | (text.charAt(end) - '0');
+            end++;
+            if (d1 <= '3' && end < len && Numbers.isOctalDigit(text.charAt(end))) {
+                val = (val << 3) | (text.charAt(end) - '0');
+                end++;
+            }
+        }
+        return ((long) end << 8) | val;
+    }
+
+    private static int parseHex4(final String text, final int start) {
+        int value = 0;
+        for (int i = start, end = start + 4; i < end; i++) {
+            char c = text.charAt(i);
+            if (!HexFormat.isHexDigit(c)) {
+                return -1;
+            }
+            value = (value << 4) | HexFormat.fromHexDigit(c);
+        }
+        return value;
+    }
+
+    private static int unescapeStandardChar(final char c) {
+        return switch (c) {
+            case 'b' -> '\b';
+            case 't' -> '\t';
+            case 'n' -> '\n';
+            case 'f' -> '\f';
+            case 'r' -> '\r';
+            case 's' -> ' ';
+            case '"', '\'' -> c;
+            default -> -1;
+        };
     }
 
     /**
@@ -291,17 +420,4 @@ public class StringUtils {
 	 * Represents a failed index search.
 	 */
 	private static final int INDEX_NOT_FOUND = -1;
-    private static final String BACKSLASH = "\\";
-    private static final Pattern HEX_ESCAPES_PATTERN = Pattern.compile("(\\\\*)\\\\u([0-9abcdefABCDEF]{4})");
-    private static final Pattern OCTAL_ESCAPES_PATTERN = Pattern.compile("(\\\\*)\\\\([0-3]?[0-7]?[0-7])");
-    private static final Pattern STANDARD_ESCAPES_PATTERN = Pattern.compile("(\\\\*)\\\\([btnfrs\"'])");
-    private static final Pattern LINE_ESCAPE_PATTERN = Pattern.compile("(\\\\*)\\\\\r?\n");
-    private static final Map<Character, Character> STANDARD_ESCAPES = Maps.of(
-        'b', '\b',
-        't', '\t',
-        'n', '\n',
-        'f', '\f',
-        'r', '\r',
-        's', ' '
-    );
 }

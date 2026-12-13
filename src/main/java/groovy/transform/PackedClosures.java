@@ -56,15 +56,20 @@ import java.lang.annotation.Target;
  *       delegate chain or the MOP could intercept;</li>
  *   <li>under {@code @CompileStatic}, resolves a name against a delegate (e.g. via {@code @DelegatesTo}
  *       or {@code with}), is left to runtime resolution by a type-checking extension (mixed-mode
- *       dynamic islands), or touches {@code this}-properties of a {@code Map}-implementing owner —
- *       packing is otherwise proven sound from the type checker's resolution.</li>
+ *       dynamic islands), touches {@code this}-properties of a {@code Map}-implementing owner, or
+ *       makes an implicit call of a method of {@code Object} such as {@code toString()} or of an
+ *       instance extension method of {@code Object} other than the print methods, whose receiver
+ *       depends on what {@code rehydrate} leaves — packing is otherwise proven sound from the type
+ *       checker's resolution.</li>
  * </ul>
  * Under dynamic compilation the annotation is a trust assertion the compiler cannot verify; the
  * {@code PackedClosure} adapter then fails fast if a delegate, or a delegate-consulting
  * {@code resolveStrategy}, is later set on a packed closure whose body has a free name, or if such
  * a closure is rehydrated with a delegate, owner or this object other than its original owner.
- * Automatic packing of provably-safe {@code @CompileStatic} closures — without this annotation — is
- * available behind the {@code groovy.target.closure.pack} flag. Use {@link #mode()} to have declines
+ * Automatic packing of provably-safe closures — without this annotation — is
+ * available behind the {@code groovy.target.closure.pack} flag: {@code @CompileStatic} closures the
+ * type checker resolved without a delegate, and dynamically compiled closures whose body has no
+ * free name. Use {@link #mode()} to have declines
  * reported (or to opt a scope out); on the un-annotated flag path,
  * {@code groovy.target.closure.pack.report=true} reports every decline with its reason as a
  * compiler warning — the operational way to see where the packability boundary falls in a codebase.

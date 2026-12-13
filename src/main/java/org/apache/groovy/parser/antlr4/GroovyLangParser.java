@@ -22,7 +22,6 @@ package org.apache.groovy.parser.antlr4;
 import org.antlr.v4.runtime.FailedPredicateException;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.TokenStream;
-import org.antlr.v4.runtime.atn.ParserATNSimulator;
 import org.apache.groovy.parser.antlr4.internal.atnmanager.ParserAtnManager;
 import org.apache.groovy.util.SystemUtil;
 
@@ -39,9 +38,7 @@ public class GroovyLangParser extends GroovyParser {
      * @param input the token stream
      */
     public GroovyLangParser(TokenStream input) {
-        super(input);
-
-        this.setInterpreter(new ParserATNSimulator(this, ParserAtnManager.INSTANCE.getATN()));
+        super(input, ParserAtnManager.INSTANCE.getATN());
 
         if (GROOVY_PARSER_PROFILING_ENABLED) {
             this.setProfile(true);

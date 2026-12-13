@@ -30,12 +30,7 @@ import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.expr.ConstantExpression;
 
-import java.util.Collections;
 import java.util.List;
-import java.util.regex.Pattern;
-
-import static org.apache.groovy.parser.antlr4.util.StringUtils.matches;
-import static org.codehaus.groovy.runtime.DefaultGroovyMethods.asBoolean;
 
 /**
  * A utilities for managing groovydoc, e.g.
@@ -53,7 +48,6 @@ public class GroovydocManager {
     private static final String GROOVYDOC_PREFIX = "/**";
     private static final String RUNTIME_GROOVYDOC_PREFIX = GROOVYDOC_PREFIX + "@";
     private static final String VALUE = "value";
-    private static final Pattern SPACES_PATTERN = Pattern.compile("\\s+");
     private final boolean groovydocEnabled, runtimeGroovydocEnabled;
 
     /**
@@ -81,7 +75,7 @@ public class GroovydocManager {
             return;
         }
 
-        if (!asBoolean(node) || !asBoolean(ctx)) {
+        if (node == null || ctx == null) {
             return;
         }
 
@@ -131,76 +125,71 @@ public class GroovydocManager {
     }
 
     private String findDocCommentByNode(ParserRuleContext node) {
-        if (!asBoolean(node)) {
-            return null;
-        }
-
-        if (node instanceof GroovyParser.ClassBodyContext) {
+        if (node == null || node instanceof GroovyParser.ClassBodyContext) {
             return null;
         }
 
         ParserRuleContext parentContext = node.getParent();
-
-        if (!asBoolean(parentContext)) {
+        if (parentContext == null) {
             return null;
         }
 
-        String docCommentNodeText = null;
-        boolean sameTypeNodeBefore = false;
-        for (ParseTree child : parentContext.children) {
+        List<ParseTree> children = parentContext.children;
+        int nodeIndex = children != null ? children.indexOf(node) : -1;
+        if (nodeIndex < 0) {
+            throw new GroovyBugError("node can not be found: " + node.getText()); // The exception should never be thrown!
+        }
 
-            if (node == child) {
-                // if no doc comment node found and no siblings of same type before the node,
-                // try to find doc comment node of its parent
-                if (!asBoolean((Object) docCommentNodeText) && !sameTypeNodeBefore) {
-                    return findDocCommentByNode(parentContext);
-                }
-
-                return docCommentNodeText;
+        // Walk backward from node so only immediately preceding separator/comment
+        // siblings are inspected instead of re-scanning all earlier declarations.
+        Class<?> nodeClass = node.getClass();
+        boolean blockedByNonDocComment = false;
+        for (int i = nodeIndex - 1; i >= 0; i--) {
+            ParseTree child = children.get(i);
+            if (nodeClass == child.getClass()) { // e.g. ClassBodyDeclarationContext == ClassBodyDeclarationContext
+                return null;
             }
-
-            if (node.getClass() == child.getClass()) { // e.g. ClassBodyDeclarationContext == ClassBodyDeclarationContext
-                docCommentNodeText = null;
-                sameTypeNodeBefore = true;
+            if (blockedByNonDocComment) {
                 continue;
             }
-
-            // Doc comments are lexed as NL. After inlining `nls : NL*`, those
-            // tokens are direct children; `sep` still wraps mixed NL / SEMI.
-            List<? extends TerminalNode> nlList = newlineNodes(child);
-
-            int nlListSize = nlList.size();
-            if (0 == nlListSize) {
-                continue;
-            }
-
-            for (int i = nlListSize - 1; i >= 0; i--) {
-                String text = nlList.get(i).getText();
-
-                if (matches(text, SPACES_PATTERN)) {
-                    continue;
+            String comment = lastNonWhitespaceNlText(child);
+            if (comment != null) {
+                if (comment.startsWith(GROOVYDOC_PREFIX)) {
+                    return comment;
                 }
-
-                if (text.startsWith(GROOVYDOC_PREFIX)) {
-                    docCommentNodeText = text;
-                } else {
-                    docCommentNodeText = null;
-                }
-
-                break;
+                blockedByNonDocComment = true;
             }
         }
 
-        throw new GroovyBugError("node can not be found: " + node.getText()); // The exception should never be thrown!
+        // No doc comment found and no earlier sibling of the same type: check parent.
+        return findDocCommentByNode(parentContext);
     }
 
-    private static List<? extends TerminalNode> newlineNodes(ParseTree child) {
+    // Doc comments are lexed as NL. After inlining `nls : NL*`, those tokens are
+    // direct children; `sep` still wraps mixed NL / SEMI children.
+    private static String lastNonWhitespaceNlText(final ParseTree child) {
         if (child instanceof GroovyParser.SepContext sepContext) {
-            return sepContext.NL();
+            List<ParseTree> sepChildren = sepContext.children;
+            if (sepChildren != null) {
+                for (int i = sepChildren.size() - 1; i >= 0; i--) {
+                    String text = nonWhitespaceNlText(sepChildren.get(i));
+                    if (text != null) {
+                        return text;
+                    }
+                }
+            }
+            return null;
         }
-        if (child instanceof TerminalNode terminal && terminal.getSymbol().getType() == GroovyParser.NL) {
-            return Collections.singletonList(terminal);
+        return nonWhitespaceNlText(child);
+    }
+
+    private static String nonWhitespaceNlText(final ParseTree tree) {
+        if (tree instanceof TerminalNode terminal && terminal.getSymbol().getType() == GroovyParser.NL) {
+            String text = terminal.getText();
+            if (text != null && (text.isEmpty() || !text.isBlank())) {
+                return text;
+            }
         }
-        return Collections.emptyList();
+        return null;
     }
 }

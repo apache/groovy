@@ -50,7 +50,7 @@ public class SortableASTStubber extends AbstractASTTransformation {
 		if (!MY_TYPE.equals(annotation.getClassNode())) return;
 
 		if (parent instanceof ClassNode classNode && !classNode.isInterface()) {
-			tagAsStub(SortableASTTransformation.addComparableSurface(classNode, returnS(constX(0))));
+			tagAsStub(annotation, SortableASTTransformation.addComparableSurface(classNode, returnS(constX(0))));
 		}
 	}
 }

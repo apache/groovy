@@ -1438,7 +1438,14 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                 // Map.put(Object, Object). A value accepted for the map's value type but not of that type,
                 // such as a GString for String, is converted to it, as putAt(Map, Object, Object, Class) does.
                 ClassNode mapValueType = mapValueTypeToConvertTo(leftExpression, rType);
-                if (mapValueType != null) {
+                if (mapValueType != null && changesKindForAnInferredValueType(leftExpression, rType, mapValueType)) {
+                    // GROOVY-12837: the map's value type is only inferred, as from a map literal, and the value
+                    // would become something else to fit it, as false becomes "false"; reads of the entry have
+                    // the inferred type, so the value cannot be stored as it is either
+                    addStaticTypeError("Cannot assign value of type " + prettyPrintType(rType) + " to a map entry of type "
+                            + prettyPrintType(mapValueType) + ", the value type inferred for the map;"
+                            + " declare the map's value type to store other values, as in Map<String, Object>", rightExpression);
+                } else if (mapValueType != null) {
                     convertMapValue(expression, mapValueType);
                     resultType = mapValueType;
                 }
@@ -2855,6 +2862,62 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     }
 
     /**
+     * Tells whether a value converted to the map's value type for a property or subscript
+     * write would change what kind of value it is, a boolean or a number becoming a
+     * {@code String}, when that value type is not declared but inferred: the map is a
+     * variable declared raw, {@code def} or {@code var}, and its type comes from the
+     * value assigned to it ({@code Map m = [a: 'x']}). A {@code GString} written for a
+     * {@code String}, or a number for another number type, keeps its kind.
+     */
+    private boolean changesKindForAnInferredValueType(final Expression lhs, final ClassNode valueType, final ClassNode mapValueType) {
+        if (isStringType(mapValueType) ? implementsInterfaceOrIsSubclassOf(valueType, CHAR_SEQUENCE_TYPE)
+                : implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(mapValueType), Number_TYPE)
+                    && implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(valueType), Number_TYPE)) {
+            return false;
+        }
+        Expression receiver = null;
+        ClassNode keyType = STRING_TYPE;
+        if (lhs instanceof PropertyExpression pexp) {
+            receiver = pexp.getObjectExpression();
+        } else if (lhs instanceof VariableExpression vexp && vexp.getAccessedVariable() instanceof DynamicVariable
+                && vexp.getNodeMetaData(StaticCompilationMetadataKeys.PROPERTY_OWNER) instanceof ClassNode owner) {
+            receiver = delegateReceiver(owner); // map.with { key = value }
+        } else if (lhs instanceof BinaryExpression subscript) {
+            receiver = subscript.getLeftExpression();
+            keyType = getType(subscript.getRightExpression());
+        }
+        if (receiver instanceof VariableExpression vexp && !vexp.isThisExpression() && !vexp.isSuperExpression()) {
+            Variable variable = findTargetVariable(vexp);
+            // a parameter declared without a type, such as the "it" of map.with { it.k = v }, has the type the call gives it
+            if (variable != null && !(variable instanceof DynamicVariable)
+                    && !(variable instanceof Parameter && variable.isDynamicTyped())) {
+                // the declared type converts the value, or it is inferred
+                return mapValueTypeToConvertTo(variable.getOriginType(), keyType, valueType) == null;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns the receiver of the call, such as {@code map.with { ... }}, whose closure
+     * argument encloses the current code and has the given type as its delegate.
+     */
+    private Expression delegateReceiver(final ClassNode delegateType) {
+        for (TypeCheckingContext.EnclosingClosure enclosing : typeCheckingContext.getEnclosingClosureStack()) {
+            ClosureExpression closure = enclosing.getClosureExpression();
+            DelegationMetadata dmd = getDelegationMetadata(closure);
+            if (dmd == null || dmd.getType() != delegateType) continue;
+            for (Expression call : typeCheckingContext.getEnclosingMethodCalls()) {
+                if (call instanceof MethodCallExpression mce && !mce.isImplicitThis()
+                        && InvocationWriter.makeArgumentList(mce.getArguments()).getExpressions().contains(closure)) {
+                    return mce.getObjectExpression();
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * Type checks a write of a value to a map as the call {@code putAt(map, key, value)}.
      * Returns the map's value type when the value is accepted only by the {@code putAt}
      * whose {@link ClassTag} token the compiler supplies from that type: the value is not
@@ -2873,9 +2936,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             return null;
         }
         ClassNode mapValueType = mapTypeArguments[1].getType();
-        // the value is accepted for a variable of the value type
+        // the value is accepted for a variable of the value type; a value that is not a Class
+        // is converted to a parameterized Class as to a raw one, so it has no type arguments to check
         if (!checkCompatibleAssignmentTypes(mapValueType, valueType, null, false)
                 || (mapValueType.isUsingGenerics() && !missesGenericsTypes(valueType)
+                    && !(isClassType(mapValueType) && !isClassType(valueType))
                     && !GenericsUtils.buildWildcardType(mapValueType).isCompatibleWith(wrapTypeIfNecessary(valueType)))) {
             return null;
         }
@@ -6902,6 +6967,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private static void addReceivers(final List<Receiver<String>> receivers, final Collection<Receiver<String>> owners, final DelegationMetadata dmd, final String path) {
         int strategy = dmd.getStrategy();
         switch (strategy) {
+          case Closure.TO_SELF:
+            if (!path.isEmpty()) { // an enclosing closure that resolves to itself answers for a nested closure
+                receivers.add(new Receiver<>(CLOSURE_TYPE.getPlainNodeReference(), path.substring(0, path.length() - 1)));
+            }
+            break;
           case Closure.DELEGATE_ONLY:
           case Closure.DELEGATE_FIRST:
             addDelegateReceiver(receivers, dmd.getType(), path + "delegate");
@@ -6930,16 +7000,6 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     }
 
     /**
-     * Tells whether the innermost enclosing closure is a closure, not a lambda,
-     * whose owner is an enclosing closure.
-     */
-    private static boolean isOwnerClosure(final List<TypeCheckingContext.EnclosingClosure> enclosingClosures) {
-        return enclosingClosures.size() > 1
-            && !(enclosingClosures.get(0).getClosureExpression() instanceof LambdaExpression)
-            && !(enclosingClosures.get(1).getClosureExpression() instanceof LambdaExpression);
-    }
-
-    /**
      * Tells whether the given enclosing closure is a lambda that is statically
      * compiled to a native lambda. In such a lambda, as in Java, a method of the
      * enclosing class comes before one of {@code Closure}. A lambda in dynamic or
@@ -6950,6 +7010,62 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         ClosureExpression closure = enclosingClosure.getClosureExpression();
         return closure instanceof LambdaExpression && isStaticDispatchScope()
                 && isFunctionalInterface(closure.getNodeMetaData(PARAMETER_TYPE));
+    }
+
+    /**
+     * Tells whether a receiver path like {@code owner.delegate} goes through the
+     * owner of a lambda that is statically compiled to a native lambda. The owner
+     * of such a lambda is the enclosing instance, not the enclosing closure.
+     */
+    private boolean isBeyondNativeLambda(final String path) {
+        if (path != null) {
+            List<TypeCheckingContext.EnclosingClosure> enclosingClosures = typeCheckingContext.getEnclosingClosureStack();
+            for (int i = 0, j = 0; i < enclosingClosures.size() && path.startsWith("owner.", j); i += 1, j += 6) {
+                if (isNativeLambda(enclosingClosures.get(i))) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Tells whether the name and argument types select a public instance method
+     * of {@code Object}, like {@code toString()}.
+     */
+    private static boolean isObjectMethodCall(final String name, final ClassNode[] args) {
+        for (MethodNode method : chooseBestMethod(OBJECT_TYPE, OBJECT_TYPE.getMethods(name), args)) {
+            if (method.isPublic() && !method.isStatic()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Removes the receivers that a method of {@code Object} called in a native
+     * lambda does not go to. Such a method is the enclosing instance's, as in
+     * Java, not that of the delegate of a closure around the lambda. Likewise
+     * a method that extends {@code Object}, like {@code println()}, unless the
+     * delegate declares it.
+     *
+     * @return whether a receiver was removed
+     */
+    private boolean removeReceiversBeyondNativeLambda(final List<Receiver<String>> receivers, final String name, final ClassNode[] args) {
+        boolean objectMethod = isObjectMethodCall(name, args);
+        return receivers.removeIf(r -> isBeyondNativeLambda(r.getData())
+                && (objectMethod || isObjectExtensionMethodCall(r.getType(), name, args)));
+    }
+
+    /**
+     * Tells whether the name and argument types select, for a receiver of the
+     * given type, an instance extension method of {@code Object}, like
+     * {@code println()}.
+     */
+    private boolean isObjectExtensionMethodCall(final ClassNode receiverType, final String name, final ClassNode[] args) {
+        List<MethodNode> methods = findMethod(isClassType(receiverType) ? receiverType.getPlainNodeReference() : receiverType, name, args);
+        if (methods.isEmpty()) return false;
+        for (MethodNode method : methods) {
+            if (!(method instanceof ExtensionMethodNode extensionMethod) || extensionMethod.isStaticExtension()
+                    || !isObjectType(extensionMethod.getExtensionMethodNode().getParameters()[0].getType())) return false;
+        }
+        return true;
     }
 
     /**
@@ -7086,17 +7202,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                         mn = chooseBestMethod(CLOSURE_TYPE, CLOSURE_TYPE.getMethods(name), args);
                     }
                     if (strategy != Closure.TO_SELF) {
-                        // a method of Object is looked up on the delegate or owner, as at run time
-                        List<MethodNode> objectMethods = new ArrayList<>(mn);
-                        objectMethods.removeIf(m -> !isObjectType(m.getDeclaringClass()));
+                        // a method of Object is looked up on the delegate or owner, as at run time;
+                        // an owner that is a closure passes it on in the same way
                         mn.removeIf(m -> isObjectType(m.getDeclaringClass()));
-                        if (mn.isEmpty() && !objectMethods.isEmpty()
-                                && (strategy == Closure.OWNER_FIRST || strategy == Closure.OWNER_ONLY)
-                                && isOwnerClosure(typeCheckingContext.getEnclosingClosureStack())) {
-                            // the owner is a closure, so it is the owner's own method
-                            mn = objectMethods;
-                            chosenReceiver = new Receiver<>(CLOSURE_TYPE.getPlainNodeReference(), "owner");
-                        }
                     }
                     if (!mn.isEmpty()) {
                         receiver = CLOSURE_TYPE.getPlainNodeReference();
@@ -7114,7 +7222,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     //   - any of the potential receivers found in the instanceof temporary table
                     // in that order
                     List<Receiver<String>> receivers = new ArrayList<>();
-                    addReceivers(receivers, makeOwnerList(objectExpression), call.isImplicitThis());
+                    List<Receiver<String>> owners = makeOwnerList(objectExpression);
+                    addReceivers(receivers, owners, call.isImplicitThis());
+                    if (call.isImplicitThis() && isStaticDispatchScope() && removeReceiversBeyondNativeLambda(receivers, name, args)) {
+                        // the closure may not have let the call reach the enclosing instance
+                        for (Receiver<String> owner : owners) {
+                            if (receivers.stream().map(Receiver::getType).noneMatch(owner.getType()::equals)) receivers.add(owner);
+                        }
+                    }
 
                     MethodNode first = null;
                     for (Receiver<String> currentReceiver : receivers) {
@@ -8943,7 +9058,8 @@ trying: for (ClassNode[] signature : signatures) {
                     return initialType;
                 }
             } else if (isClassType(left) && left.isUsingGenerics() && !isClassType(right)) {
-                // a field initializer or a property write: a value that is not a Class is converted at run time
+                // a target that is not a variable, such as a field initializer, a property, attribute or map
+                // entry write, or an array element: a value that is not a Class is converted as for a raw Class
                 return left;
             }
 

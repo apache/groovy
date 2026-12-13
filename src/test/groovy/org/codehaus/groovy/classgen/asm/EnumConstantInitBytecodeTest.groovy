@@ -181,10 +181,20 @@ final class EnumConstantInitBytecodeTest extends AbstractBytecodeTestCase {
         assertDirectConstructorCall(code)
     }
 
+    // GROOVY-12864
     @Test
-    void testInitHelperIsStillGenerated() {
+    void testInitHelperIsRemovedWhenNoConstantCallsIt() {
         staticInitializerOf '''
             enum E { ONE, TWO }
+        '''
+        assert !sequence.instructions.any { it.contains(' $INIT(') }
+    }
+
+    // GROOVY-12864
+    @Test
+    void testInitHelperIsKeptWhenAConstantCallsIt() {
+        staticInitializerOf '''
+            enum E { ONE(), TWO }
         '''
         def header = sequence.instructions.find { it.contains(' $INIT([Ljava/lang/Object;)LE;') }
         assert header != null

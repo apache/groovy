@@ -139,28 +139,28 @@ public class RecordBaseASTStubber extends AbstractASTTransformation {
         int modifiers = ACC_PUBLIC | ACC_FINAL;
 
         if (shouldAddGetAt(classNode, options)) {
-            addStubMethod(classNode, GET_AT, modifiers, OBJECT_TYPE,
+            addStubMethod(annotation, classNode, GET_AT, modifiers, OBJECT_TYPE,
                     params(param(int_TYPE, "i")), ClassNode.EMPTY_ARRAY,
                     returnS(defaultValueX(OBJECT_TYPE)));
         }
         if (shouldAddToList(classNode, options)) {
-            addStubMethod(classNode, TO_LIST, modifiers, LIST_TYPE.getPlainNodeReference(),
+            addStubMethod(annotation, classNode, TO_LIST, modifiers, LIST_TYPE.getPlainNodeReference(),
                     Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                     returnS(defaultValueX(LIST_TYPE)));
         }
         if (shouldAddToMap(classNode, options)) {
-            addStubMethod(classNode, TO_MAP, modifiers, MAP_TYPE.getPlainNodeReference(),
+            addStubMethod(annotation, classNode, TO_MAP, modifiers, MAP_TYPE.getPlainNodeReference(),
                     Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                     returnS(defaultValueX(MAP_TYPE)));
         }
         if (shouldAddSize(classNode, options)) {
-            addStubMethod(classNode, SIZE, modifiers, int_TYPE,
+            addStubMethod(annotation, classNode, SIZE, modifiers, int_TYPE,
                     Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                     returnS(constX(pList.size(), true)));
         }
         if (shouldAddCopyWith(classNode, options)) {
             Parameter mapParam = param(nonGeneric(MAP_TYPE), NAMED_ARGS);
-            addStubMethod(classNode, COPY_WITH, modifiers, classNode.getPlainNodeReference(),
+            addStubMethod(annotation, classNode, COPY_WITH, modifiers, classNode.getPlainNodeReference(),
                     params(mapParam), ClassNode.EMPTY_ARRAY,
                     returnS(defaultValueX(classNode)));
         }
@@ -171,7 +171,7 @@ public class RecordBaseASTStubber extends AbstractASTTransformation {
             int size = pList.size();
             if (size <= 16 && size < TUPLE_CLASSES.length) {
                 ClassNode tupleType = makeWithoutCaching(TUPLE_CLASSES[size], false);
-                addStubMethod(classNode, COMPONENTS, modifiers, tupleType,
+                addStubMethod(annotation, classNode, COMPONENTS, modifiers, tupleType,
                         Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY,
                         returnS(defaultValueX(tupleType)));
             }

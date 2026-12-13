@@ -52,6 +52,33 @@ final class Groovy4098 {
         this.propertyFour = propertyFour
     }
 
+    static class Groovy4098Parent {
+
+        protected String propertyOne
+        protected String propertyTwo
+        protected String propertyThree
+        protected String propertyFour
+    }
+
+    static class Groovy4098Child extends Groovy4098Parent {
+
+        void setPropertyTwo(String propertyTwo) {
+            super.propertyTwo = propertyTwo
+        }
+
+        String getPropertyThree() {
+            super.propertyThree
+        }
+
+        String getPropertyFour() {
+            super.propertyFour
+        }
+
+        void setPropertyFour(String propertyFour) {
+            super.propertyFour = propertyFour
+        }
+    }
+
     //--------------------------------------------------------------------------
 
     @Test

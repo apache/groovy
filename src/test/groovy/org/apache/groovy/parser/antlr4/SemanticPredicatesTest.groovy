@@ -18,8 +18,11 @@
  */
 package org.apache.groovy.parser.antlr4
 
+import org.antlr.v4.runtime.CharStream
 import org.antlr.v4.runtime.CharStreams
+import org.antlr.v4.runtime.CommonToken
 import org.antlr.v4.runtime.CommonTokenStream
+import org.antlr.v4.runtime.ListTokenSource
 import org.antlr.v4.runtime.Token
 import org.antlr.v4.runtime.TokenStream
 import org.antlr.v4.runtime.atn.LL1Analyzer
@@ -181,6 +184,193 @@ final class SemanticPredicatesTest {
             GroovyLangParser p = parser(src)
             assert p.compilationUnit() != null
             assert 0 == p.numberOfSyntaxErrors: "Failed to parse `${src}`"
+        }
+    }
+
+    @Test
+    void 'not-in and not-instanceof delimiter predicates match exact character sets'() {
+        [' ', '\t', '\r', '\n'].each { ch ->
+            assert SemanticPredicates.isFollowedByNotInstanceofDelimiter(CharStreams.fromString(ch + 'x'))
+            assert SemanticPredicates.isFollowedByNotInDelimiter(CharStreams.fromString(ch + 'x'))
+        }
+        ['[', '(', '{'].each { ch ->
+            assert !SemanticPredicates.isFollowedByNotInstanceofDelimiter(CharStreams.fromString(ch + 'x'))
+            assert SemanticPredicates.isFollowedByNotInDelimiter(CharStreams.fromString(ch + 'x'))
+        }
+        ['a', '1', '', ']'].each { s ->
+            assert !SemanticPredicates.isFollowedByNotInstanceofDelimiter(CharStreams.fromString(s))
+            assert !SemanticPredicates.isFollowedByNotInDelimiter(CharStreams.fromString(s))
+        }
+    }
+
+    @Test
+    void 'named arg and named property arg predicates distinguish labels from expressions'() {
+        assert SemanticPredicates.isNamedArg(tokens('a: 1'))
+        assert SemanticPredicates.isNamedArg(tokens('class: 1'))
+        assert SemanticPredicates.isNamedArg(tokens('"a": 1'))
+        assert SemanticPredicates.isNamedArg(tokens('*: m'))
+        assert SemanticPredicates.isNamedArg(tokens('"a$b": 1'))
+        assert SemanticPredicates.isNamedArg(tokens('"a${"${b}"}": 1'))
+
+        assert !SemanticPredicates.isNamedArg(tokens('a + 1'))
+        assert !SemanticPredicates.isNamedArg(tokens('"a$b" + 1'))
+        assert !SemanticPredicates.isNamedArg(tokens('(a): 1'))
+        assert !SemanticPredicates.isNamedArg(tokens('[a]: 1'))
+        assert !SemanticPredicates.isNamedArg(tokens('+'))
+        assert !SemanticPredicates.isNamedArg(tokens(''))
+
+        assert SemanticPredicates.isNamedPropertyArg(tokens('a: 1'))
+        assert SemanticPredicates.isNamedPropertyArg(tokens('*: m'))
+        assert SemanticPredicates.isNamedPropertyArg(tokens('"a$b": 1'))
+        assert SemanticPredicates.isNamedPropertyArg(tokens('(a): 1'))
+        assert SemanticPredicates.isNamedPropertyArg(tokens('((a)): 1'))
+        assert SemanticPredicates.isNamedPropertyArg(tokens('[a]: 1'))
+        assert SemanticPredicates.isNamedPropertyArg(tokens('[a[0]]: 1'))
+        assert SemanticPredicates.isNamedPropertyArg(tokens('[a?[0]]: 1'))
+
+        assert !SemanticPredicates.isNamedPropertyArg(tokens('(a) + 1'))
+        assert !SemanticPredicates.isNamedPropertyArg(tokens('[a] + 1'))
+        assert !SemanticPredicates.isNamedPropertyArg(tokens('(a'))
+        assert !SemanticPredicates.isNamedPropertyArg(tokens('[a'))
+        assert !SemanticPredicates.isNamedPropertyArg(tokens('+'))
+        assert !SemanticPredicates.isNamedPropertyArg(tokens(''))
+    }
+
+    @Test
+    void 'capitalized empty call handles qualified names newlines and non-matching inputs'() {
+        assert SemanticPredicates.isCapitalizedEmptyCall(tokens('None()'))
+        assert SemanticPredicates.isCapitalizedEmptyCall(tokens('None(\n)'))
+        assert SemanticPredicates.isCapitalizedEmptyCall(tokens('Opt.None()'))
+        assert SemanticPredicates.isCapitalizedEmptyCall(tokens('a.b.None(\n\n)'))
+
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('123'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('foo()'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('None(1)'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('None + 1'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('Opt.none()'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('Opt.None(1)'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('Opt.'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('Opt.123'))
+        assert !SemanticPredicates.isCapitalizedEmptyCall(tokens('Opt.None + 1'))
+
+        // Synthetic default-channel NL between '(' and ')' exercises the explicit NL-skip loops
+        TokenStream directWithNl = new CommonTokenStream(new ListTokenSource([
+                new CommonToken(GroovyParser.CapitalizedIdentifier, 'None'),
+                new CommonToken(GroovyParser.LPAREN, '('),
+                new CommonToken(GroovyParser.NL, '\n'),
+                new CommonToken(GroovyParser.RPAREN, ')')
+        ]))
+        assert SemanticPredicates.isCapitalizedEmptyCall(directWithNl)
+
+        TokenStream qualifiedWithNl = new CommonTokenStream(new ListTokenSource([
+                new CommonToken(GroovyParser.Identifier, 'a'),
+                new CommonToken(GroovyParser.DOT, '.'),
+                new CommonToken(GroovyParser.CapitalizedIdentifier, 'None'),
+                new CommonToken(GroovyParser.LPAREN, '('),
+                new CommonToken(GroovyParser.NL, '\n'),
+                new CommonToken(GroovyParser.RPAREN, ')')
+        ]))
+        assert SemanticPredicates.isCapitalizedEmptyCall(qualifiedWithNl)
+    }
+
+    @Test
+    void 'invalid local variable declaration covers primitives void modifiers generics arrays and EOF'() {
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('1 + 2'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens(''))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('def x = 1'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('int x'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('int[] x'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('int @Anno x'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('int + 1'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('void x = null'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('void[] x'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('void x'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('List<String> x'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('String[] x'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('String @Anno x'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('String()'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo x = 1'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo x'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo.'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo.Bar @Anno x'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo.bar[] x'))
+        assert !SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo.bar x = 1'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo.bar x'))
+        assert SemanticPredicates.isInvalidLocalVariableDeclaration(tokens('foo.Bar()'))
+
+        // Supplementary UTF-16 surrogate pairs and lone surrogate in GString placeholder check
+        assert SemanticPredicates.isFollowedByJavaLetterInGString([LA: { int i -> i == 1 ? 0xD835 : 0xDC00 }] as CharStream)
+        assert !SemanticPredicates.isFollowedByJavaLetterInGString([LA: { int i -> i == 1 ? 0xD83D : 0xDE00 }] as CharStream)
+        assert !SemanticPredicates.isFollowedByJavaLetterInGString([LA: { int i -> i == 1 ? 0xD835 : (int) 'a' }] as CharStream)
+        assert !SemanticPredicates.isFollowedByJavaLetterInGString([LA: { int i -> i == 1 ? 0xD835 : 0xE000 }] as CharStream)
+    }
+
+    @Test
+    void 'annotated loop statement handles non-annotation and truncated inputs safely'() {
+        assert !SemanticPredicates.isAnnotatedLoopStatement(tokens('for (x in y) {}'))
+        assert !SemanticPredicates.isAnnotatedLoopStatement(tokens('@'))
+        assert !SemanticPredicates.isAnnotatedLoopStatement(tokens('@A.'))
+        assert !SemanticPredicates.isAnnotatedLoopStatement(tokens('@A(1'))
+        assert SemanticPredicates.isAnnotatedLoopStatement(tokens('@A(1) @B for (x in y) {}'))
+    }
+
+    @Test
+    void 'colon sensitive constructs and DSL named argument chains parse cleanly'() {
+        [
+                'assert foo(a: 1) : "msg"',
+                'assert foo({ dsl a: 1 }) : "msg"',
+                'def r = cond ? foo(a: 1) : bar(b: 2)',
+                'def r = cond ? { dsl a: 1 } : { dsl b: 2 }',
+                'foo cond ? a : b',
+                'switch (x) { case foo(a): break; case { dsl a: 1 }: break; default: break }',
+                'def s = switch (x) { case foo(a) -> 1; case { dsl a: 1 } -> 2; default -> 3 }',
+                'dsl a: 1, b: 2 chain c: 3, (k): 4, [k]: 5, "$k": 6, *: m',
+                'if (a) b else c',
+                'if (a) b\nelse c',
+                'if (a) b; else c',
+                'if (a) b;\nelse c'
+        ].each { src ->
+            GroovyLangParser p = parser(src)
+            assert p.compilationUnit() != null
+            assert 0 == p.numberOfSyntaxErrors: "Failed to parse `${src}`"
+        }
+
+        // Verify parser.reset() cleanly resets level counters for reuse
+        GroovyLangParser reusable = parser('assert a : b')
+        assert reusable.compilationUnit() != null
+        reusable.setInputStream(tokens('dsl a: 1, b: 2'))
+        reusable.reset()
+        assert reusable.compilationUnit() != null
+        assert 0 == reusable.numberOfSyntaxErrors
+    }
+
+    @Test
+    void 'enum classBody split preserves ClassBodyContext type and t == 2'() {
+        [
+                'enum E {}',
+                'enum E { ; }',
+                'enum E { int x = 1 }',
+                'enum E { A, B }',
+                'enum E { A, }',
+                'enum E { A, B; int x = 1; void m() {} }',
+                'enum E { @Deprecated A(1) { void m() {} }, B; }'
+        ].each { src ->
+            GroovyLangParser p = parser(src)
+            def cu = p.compilationUnit()
+            assert 0 == p.numberOfSyntaxErrors: "Failed to parse `${src}`"
+            List<GroovyParser.ClassBodyContext> bodies = []
+            new GroovyParserBaseVisitor<Void>() {
+                @Override
+                Void visitClassBody(GroovyParser.ClassBodyContext ctx) {
+                    bodies << ctx
+                    return super.visitClassBody(ctx)
+                }
+            }.visit(cu)
+            assert !bodies.isEmpty()
+            assert bodies[0].t == 2: "enumClassBody must populate outer ClassBodyContext.t == 2 for `${src}`"
+            if (bodies.size() > 1) {
+                assert bodies[1].t == 0: "anonymous enum constant body must keep t == 0 for `${src}`"
+            }
         }
     }
 

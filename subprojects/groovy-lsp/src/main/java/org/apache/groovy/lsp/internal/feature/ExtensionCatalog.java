@@ -40,6 +40,7 @@ import org.eclipse.lsp4j.CompletionItemKind;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -100,6 +101,52 @@ final class ExtensionCatalog {
         return methods.stream()
                 .filter(method -> method != null && method.isStatic() == staticAccess)
                 .toList();
+    }
+
+    /**
+     * Extension methods called {@code name} that a receiver of {@code type}
+     * accepts. An overload declared for several receivers is listed once,
+     * for the most specific. The catalog answers. No metaclass is created
+     * for {@code type}, because creating one introspects the class and can
+     * load its {@code BeanInfo} companion.
+     */
+    static List<MetaMethod> applicable(final Class<?> type, final String name) {
+        if (type == null || name == null) {
+            return List.of();
+        }
+        Map<String, MetaMethod> found = new LinkedHashMap<>();
+        for (MetaMethod method : EveryExtension.METHODS) {
+            Class<?> receiver = receiverOf(method);
+            if (!name.equals(method.getName()) || receiver == null || !receiver.isAssignableFrom(type)) {
+                continue;
+            }
+            MetaMethod previous = found.get(extensionKey(method));
+            if (previous == null || receiverOf(previous).isAssignableFrom(receiver)) {
+                found.put(extensionKey(method), method);
+            }
+        }
+        return List.copyOf(found.values());
+    }
+
+    private static Class<?> receiverOf(final MetaMethod method) {
+        CachedClass declaring = method.getDeclaringClass();
+        return declaring == null ? null : declaring.getTheClass();
+    }
+
+    /**
+     * {@link #EXTENSION_METHODS} plus the JDK categories the runtime serves
+     * as generated proxies, read from their source classes.
+     */
+    static final class EveryExtension {
+        static final List<MetaMethod> METHODS = load();
+
+        static List<MetaMethod> load() {
+            Set<MetaMethod> methods = new LinkedHashSet<>(EXTENSION_METHODS);
+            for (Class<?> type : DefaultGroovyMethods.DGM_LIKE_CLASSES) {
+                addInstanceExtensions(methods, type);
+            }
+            return List.copyOf(methods);
+        }
     }
 
     static Class<?> typeClass(final ClassNode receiver) {

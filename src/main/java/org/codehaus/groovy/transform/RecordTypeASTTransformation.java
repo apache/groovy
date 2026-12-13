@@ -43,7 +43,6 @@ import org.codehaus.groovy.ast.expr.ArgumentListExpression;
 import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ConstantExpression;
 import org.codehaus.groovy.ast.expr.Expression;
-import org.codehaus.groovy.ast.expr.MapEntryExpression;
 import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.BlockStatement;
@@ -67,6 +66,7 @@ import java.beans.PropertyDescriptor;
 import java.beans.SimpleBeanInfo;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -104,16 +104,13 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.ifS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.indexX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.isTrueX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.listX;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.mapEntryX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.localVarX;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.mapX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.neX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.notX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.nullX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.orX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.param;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.params;
-import static org.codehaus.groovy.ast.tools.GeneralUtils.plusX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.propX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.returnS;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.stmt;
@@ -147,6 +144,7 @@ public class RecordTypeASTTransformation extends AbstractASTTransformation imple
     private static final ClassNode SIMPLE_BEAN_INFO_TYPE = make(SimpleBeanInfo.class);
     private static final ClassNode BEAN_DESCRIPTOR_TYPE = make(BeanDescriptor.class);
     private static final ClassNode COLLECTIONS_TYPE = makeWithoutCaching(Collections.class, false);
+    private static final ClassNode LINKED_HASH_MAP_TYPE = makeWithoutCaching(LinkedHashMap.class, false);
     private static final ClassNode PROPERTY_DESCRIPTOR_TYPE = make(PropertyDescriptor.class);
     private static final ClassNode PROPERTY_DESCRIPTOR_ARRAY_TYPE = make(PropertyDescriptor[].class);
     private static final ClassNode EVENT_SET_DESCRIPTOR_TYPE = make(EventSetDescriptor.class);
@@ -463,18 +461,21 @@ public class RecordTypeASTTransformation extends AbstractASTTransformation imple
     }
 
     private void createToMap(ClassNode cNode, List<PropertyNode> pList) {
-        List<MapEntryExpression> entries = new ArrayList<>();
+        // filled by put calls: a map literal would be created by the Groovy runtime
+        VariableExpression map = localVarX("__map", LINKED_HASH_MAP_TYPE.getPlainNodeReference());
+        BlockStatement body = new BlockStatement();
+        body.addStatement(declS(map, ctorX(LINKED_HASH_MAP_TYPE.getPlainNodeReference())));
         for (PropertyNode pNode : pList) {
             String name = pNode.getName();
-            entries.add(mapEntryX(name, callThisX(name)));
+            body.addStatement(stmt(callX(map, "put", args(constX(name), callThisX(name)))));
         }
-        Statement body = returnS(callX(COLLECTIONS_TYPE, "unmodifiableMap", mapX(entries)));
+        body.addStatement(returnS(callX(COLLECTIONS_TYPE, "unmodifiableMap", map)));
         addGeneratedMethod(cNode, TO_MAP, ACC_PUBLIC | ACC_FINAL, MAP_TYPE.getPlainNodeReference(), Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, body);
     }
 
     private void createGetAt(ClassNode cNode, List<PropertyNode> pList) {
         Expression i = varX("i");
-        SwitchStatement body = switchS(i, throwS(ctorX(ILLEGAL_ARGUMENT, args(plusX(constX("No record component with index: "), i)))));
+        SwitchStatement body = switchS(i, throwS(ctorX(ILLEGAL_ARGUMENT, args(callX(constX("No record component with index: "), "concat", callX(STRING_TYPE, "valueOf", i))))));
         for (int j = 0; j < pList.size(); j++) {
             body.addCase(caseS(constX(j), returnS(callThisX(pList.get(j).getName()))));
         }

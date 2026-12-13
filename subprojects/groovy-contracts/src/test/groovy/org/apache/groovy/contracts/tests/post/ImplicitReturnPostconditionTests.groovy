@@ -254,4 +254,79 @@ class ImplicitReturnPostconditionTests extends BaseTestClass {
             a.m(200)
         }
     }
+
+    // GROOVY-12845: the compiler adds returns after contracts has done so
+    @Test
+    void early_yield_in_return_position_checks_actual_value() {
+        for (mode in ['', '@groovy.transform.CompileStatic']) {
+            for (type in ['int', 'def']) {
+                def a = new GroovyShell().evaluate '''
+                    import groovy.contracts.*
+
+                    %MODE
+                    class A {
+                        @Ensures({ result != -1 })
+                        %TYPE m(int x) {
+                            switch (x) {
+                                case 1 -> {
+                                    if (x > 0) yield 10
+                                    yield 20
+                                }
+                                case 2 -> {
+                                    if (x > 0) yield -1
+                                    yield 20
+                                }
+                                case 3 -> {
+                                    if (x < 0) yield 10
+                                    yield 30
+                                }
+                                default -> x
+                            }
+                        }
+                    }
+                    new A()
+                '''.replace('%MODE', mode).replace('%TYPE', type)
+                assert a.m(1) == 10
+                shouldFail(PostconditionViolation) { a.m(2) }
+                assert a.m(3) == 30
+                assert a.m(4) == 4
+                shouldFail(PostconditionViolation) { a.m(-1) }
+            }
+        }
+    }
+
+    // GROOVY-12845
+    @Test
+    void early_yield_in_return_position_checks_class_invariant() {
+        for (mode in ['', '@groovy.transform.CompileStatic']) {
+            def a = new GroovyShell().evaluate '''
+                import groovy.contracts.*
+
+                %MODE
+                @Invariant({ count >= 0 })
+                class A {
+                    private int count = 0
+                    @Ensures({ result < 100 })
+                    int m(int x) {
+                        count = x
+                        switch (x) {
+                            case -1 -> {
+                                if (x < 0) yield 1
+                                yield 2
+                            }
+                            case 1 -> {
+                                if (x > 0) yield 10
+                                yield 20
+                            }
+                            default -> x
+                        }
+                    }
+                }
+                new A()
+            '''.replace('%MODE', mode)
+            assert a.m(1) == 10
+            shouldFail(PostconditionViolation) { a.m(200) }
+            shouldFail(ClassInvariantViolation) { a.m(-1) }
+        }
+    }
 }

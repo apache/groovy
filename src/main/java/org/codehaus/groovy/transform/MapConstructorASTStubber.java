@@ -75,7 +75,7 @@ public class MapConstructorASTStubber extends AbstractASTTransformation {
         // emission.
         if (classNode.getDeclaredConstructors().stream().anyMatch(c -> !StubberSupport.isStub(c))) return;
 
-        addStubConstructor(classNode, ACC_PUBLIC,
+        addStubConstructor(annotation, classNode, ACC_PUBLIC,
                 params(param(MAP_TYPE, "args")),
                 ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
 
@@ -87,7 +87,7 @@ public class MapConstructorASTStubber extends AbstractASTTransformation {
         // case.
         if (memberHasValue(annotation, "noArg", Boolean.TRUE)
                 && !classNode.getProperties().isEmpty()) {
-            addStubConstructor(classNode, ACC_PUBLIC,
+            addStubConstructor(annotation, classNode, ACC_PUBLIC,
                     Parameter.EMPTY_ARRAY,
                     ClassNode.EMPTY_ARRAY, EmptyStatement.INSTANCE);
         }
