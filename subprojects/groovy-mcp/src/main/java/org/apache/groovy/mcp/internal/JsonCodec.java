@@ -22,6 +22,7 @@ import groovy.json.JsonOutput;
 import groovy.json.JsonSlurper;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -37,15 +38,50 @@ public final class JsonCodec {
     }
 
     /**
+     * Parses one message. {@link JsonSlurper} stops at the end of the first
+     * value, so text after an object or array is rejected here. Otherwise a
+     * second message on the same line would be dropped without a reply.
+     *
      * @param text one JSON value
      * @return the slurped value
      */
     public static Object parse(final String text) {
+        Object value;
         try {
-            return new JsonSlurper().setMaxNestingDepth(MAX_NESTING).parseText(text);
+            value = new JsonSlurper().setMaxNestingDepth(MAX_NESTING).parseText(text);
         } catch (RuntimeException ex) {
             throw new ProtocolException(-32700, "Parse error");
         }
+        if ((value instanceof Map || value instanceof List) && !text.substring(endOfValue(text)).isBlank()) {
+            throw new ProtocolException(-32700, "Parse error");
+        }
+        return value;
+    }
+
+    /**
+     * @param text text that starts with an object or array the parser accepted
+     * @return the index after the bracket that closes it
+     */
+    private static int endOfValue(final String text) {
+        int depth = 0;
+        boolean quoted = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quoted) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    quoted = false;
+                }
+            } else if (c == '"') {
+                quoted = true;
+            } else if (c == '{' || c == '[') {
+                depth++;
+            } else if ((c == '}' || c == ']') && --depth == 0) {
+                return i + 1;
+            }
+        }
+        return text.length();
     }
 
     /**

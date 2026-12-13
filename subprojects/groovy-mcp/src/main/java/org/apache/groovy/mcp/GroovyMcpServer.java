@@ -220,6 +220,10 @@ public final class GroovyMcpServer implements AutoCloseable {
     }
 
     private String dispatch(final Map<?, ?> raw) {
+        if (!raw.containsKey("method") && (raw.containsKey("result") || raw.containsKey("error"))) {
+            // a response: this server sends no requests, and a response is never answered
+            return null;
+        }
         if (!"2.0".equals(raw.get("jsonrpc"))) {
             return errorFor(raw, -32600, "Invalid Request");
         }
@@ -249,6 +253,9 @@ public final class GroovyMcpServer implements AutoCloseable {
     }
 
     private Object handle(final String method, final Object params, final boolean notification) {
+        if (!notification && method.startsWith("notifications/")) {
+            throw new ProtocolException(-32601, "Method not found");
+        }
         if ("initialize".equals(method)) {
             if (notification) {
                 throw new ProtocolException(-32600, "Invalid Request");
@@ -282,10 +289,10 @@ public final class GroovyMcpServer implements AutoCloseable {
             return Map.of();
         }
         if (!choice.isModern() && phase == Phase.NEW) {
-            throw new ProtocolException(-32002, "Server not initialized");
+            throw new ProtocolException(-32600, "Server not initialized");
         }
         if (!choice.isModern() && phase == Phase.INITIALIZED) {
-            throw new ProtocolException(-32002, "initialized notification required");
+            throw new ProtocolException(-32600, "initialized notification required");
         }
         return finish(dispatch(method, params), cacheable(method), choice.isModern());
     }

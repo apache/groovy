@@ -78,7 +78,9 @@ ends the process with status 0.
 `exchange` also measures the UTF-8 size of the string it is given, so
 an in-process caller cannot bypass the frame cap. JSON is parsed with
 `groovy.json.JsonSlurper` at a nesting depth of 32, and written with
-compact `JsonOutput`, so a response stays one line. Parse failures do
+compact `JsonOutput`, so a response stays one line. `JsonSlurper` stops
+at the end of the first value, so `JsonCodec.parse` rejects anything but
+whitespace after it with `-32700`. Parse failures do
 not echo the payload. Client strings that must be quoted (an unknown
 argument name, a command-line token) pass through `JsonValues.brief`,
 which keeps at most 64 code points and replaces controls.
@@ -86,7 +88,8 @@ which keeps at most 64 code points and replaces controls.
 JSON-RPC `id` is a string of at most 1024 characters, or an integral
 number. A fractional id, a boolean, or a number that does not fit in a
 64-bit integer is `-32600`, and the response id is null so the bad
-value is not copied back.
+value is not copied back. A message with a `result` or an `error` and no
+`method` is a response. The server sends no requests, so it ignores one.
 
 ## Lifecycle
 
@@ -100,7 +103,13 @@ value is not copied back.
 | `initialize` | result, once | `-32600` already initialized | `-32600` |
 | `notifications/initialized` | ignored | moves to `READY` | ignored |
 | any other `notifications/*` | ignored | ignored | ignored |
-| tools, resources, prompts | `-32002` | `-32002` | result |
+| tools, resources, prompts | `-32600` not initialized | `-32600` notification required | result |
+
+The `notifications/*` rows are for messages without an `id`. One with an
+`id` is a request for a method that does not exist: it is `-32601`, and
+does not change the phase. The "not initialized" errors do not use
+`-32002`, which MCP uses for a resource that is not found, and the
+`2026-07-28` version closes the codes around it to new uses.
 
 `initialize` selects the client's `protocolVersion` when it is one of
 `2025-11-25`, `2025-06-18`, `2025-03-26`, or `2024-11-05`. Any other
