@@ -131,7 +131,7 @@ dependencies {
         exclude(group: 'org.ow2.asm')
         exclude(module: 'ant')
     }
-    tools "org.codehaus.plexus:plexus-utils:4.0.2" // updated bridger dependency to remove vulnerability
+    tools "org.codehaus.plexus:plexus-utils:4.0.3" // updated bridger dependency to remove vulnerability
     tools "org.apache.maven:maven-core:3.9.9" // updated bridger dependency to remove vulnerability
     tools "com.jcraft:jsch:0.1.55" // updated bridger dependency to remove vulnerability
     tools "commons-io:commons-io:2.19.0" // updated bridger dependency to remove vulnerability
