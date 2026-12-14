@@ -145,7 +145,7 @@ public final class ToolCatalog {
         // A oneOf or allOf at the top of an input schema is not accepted by every model API.
         boolean named = names.contains("symbol");
         String source = (requireSource && !named ? "Pass one of text, path and uri;" : "Optional. If given, one of text, path and uri;")
-                + " uri may come with text to name its buffer.";
+                + " uri may come with text to name its buffer and keep it open.";
         Map<String, Object> properties = new LinkedHashMap<>();
         if (names.contains("text")) {
             properties.put("text", stringProp("Groovy source. " + source));

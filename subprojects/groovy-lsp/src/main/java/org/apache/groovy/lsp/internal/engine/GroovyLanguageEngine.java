@@ -210,8 +210,18 @@ public final class GroovyLanguageEngine implements AutoCloseable {
         if (uri == null) {
             return;
         }
-        context.getDocuments().close(uri.toString());
+        dropBuffer(uri);
         context.recompile();
+    }
+
+    /**
+     * Drops a buffer without compiling, as {@link #updateBuffer} replaces
+     * one. The next query on a buffer compiles the rest.
+     *
+     * @param uri buffer identity
+     */
+    public void dropBuffer(final URI uri) {
+        context.getDocuments().close(requireUri(uri).toString());
     }
 
     /**

@@ -201,6 +201,16 @@ The buffer identity is the real path, which is what `open(Path)`
 stores, so a URI that spells a symlink still finds the open file. A
 root reached through a symlink, such as `/tmp` on macOS, takes back
 the real-path URIs the server reports.
+Every open buffer is part of one compile, so before a source tool
+answers, `EngineBridge` brings the others up to date. It reads each file
+opened by `path` again under the same rules, and drops one that is gone
+or can no longer be read. It also drops the default snippet when the
+call uses another source, unless the client named it with `uri`: it is
+often a draft of the file the client opens next, and would then
+duplicate its classes. Both changes are made without compiling
+(`updateBuffer`, `dropBuffer`), so the call still compiles once.
+`groovy_close` takes the URI of an open file that is gone from disk.
+Other buffers stay open until `groovy_close`.
 `Path.startsWith` is component-wise, so a sibling directory with the
 root's name as a prefix does not match.
 

@@ -117,6 +117,20 @@ final class GroovyLanguageEngineBufferTest {
     }
 
     @Test
+    void dropBufferLeavesTheCompileToTheNextQuery() {
+        engine = new GroovyLanguageEngine()
+        def other = URI.create('groovy-buffer:other')
+        engine.openBuffer(other, 'groovy', 'class Gone {}')
+        engine.openBuffer(BUFFER, 'groovy', 'class Keep { Gone g }')
+        assert engine.diagnostics(BUFFER).isEmpty()
+        def before = engine.context().snapshot
+        engine.dropBuffer(other)
+        assert !engine.isOpen(other)
+        assert engine.context().snapshot.is(before)
+        assert engine.diagnostics(BUFFER)*.message().any { it.contains('unable to resolve class Gone') }
+    }
+
+    @Test
     void openBufferRejectsANullUri() {
         engine = new GroovyLanguageEngine()
         def failed = false
