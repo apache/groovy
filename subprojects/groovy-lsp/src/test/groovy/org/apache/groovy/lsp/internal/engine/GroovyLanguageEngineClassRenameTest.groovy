@@ -162,16 +162,108 @@ final class GroovyLanguageEngineClassRenameTest {
         assert engine.references(caret.uri, caret.line, caret.character, 200).total() == 1
     }
 
+    @Test
+    void renameFindsEveryFormTheNameIsWrittenIn() {
+        def order = 'package demo\nclass Order { static class Line { } }\n'
+        def outer = 'package demo\nclass Order { }\nclass Outer<T> { class Inner<S> { } }\n'
+        def mark = 'package demo\nimport java.lang.annotation.*\nclass Order { }\n@Target(ElementType.TYPE_USE) @interface Mark { }\n'
+        def forms = [
+            // patterns
+            ['Order', order, 'package demo\nclass U { def m(x) { if (x instanceof Order o) { o } } }\n'],
+            ['Order', order, 'package demo\nclass U { def m(x) { switch (x) { case Order o -> 1\n default -> 2 } } }\n'],
+            ['Order', 'package demo\nrecord Order(int id) { }\nrecord Box(Object o) { }\n',
+             'package demo\nclass U { def m(x) { switch (x) { case Box(Order(int i)) -> i\n default -> 2 } } }\n'],
+            // compact constructors
+            ['Order', 'package demo\nrecord Order(int id) {\n  def s() { "${id}" }\n  @Deprecated Order { assert id > 0 }\n}\n', '\n'],
+            ['Order', 'package demo\nrecord Order(int id) {\n  public Order { new Order(1) }\n}\n', '\n'],
+            // default arguments
+            ['Order', order, 'package demo\nclass U { U(Object o = new Order()) { }\n def m(o = new Order()) { o } }\n'],
+            // type arguments and bounds of constructors
+            ['Order', order, 'package demo\nclass U { def <T> U(T t) { }\n static u = new <Order>U(null) }\n'],
+            ['Order', 'package demo\nclass Order { Order() { }\n <T extends Order> Order(T t) { } }\n', '\n'],
+            // imports
+            ['Order', order, 'package other\nimport demo.Order.*\nclass U { Line l }\n'],
+            ['Line', 'package demo\nclass Order { static class Line { static class Part { } } }\n',
+             'package other\nimport demo.Order.Line.*\nclass U { Part p }\n'],
+            ['Line', order, 'package other\nimport static demo.Order.Line\nclass U { Line l }\n'],
+            ['Mark', mark, 'package other\n@demo.Mark import java.util.concurrent.Callable\nclass U { Callable c }\n'],
+            // declarations
+            ['Order', 'package demo\nsealed class Order permits Child { }\nfinal class Child extends Order { }\n', '\n'],
+            ['Order', 'package demo\nclass /* Order */ Order { } // Order\n', 'package demo\nclass U { Order o }\n'],
+            // type-use annotations
+            ['Order', mark, 'package demo\nclass U { List<@Mark Order> l }\n'],
+            ['Mark', mark, 'package demo\nclass U { List<@Mark Order> l }\n'],
+            // qualified names
+            ['Order', order, 'package other\nimport demo . Order\nclass U { Order . /* Order */ Line l }\n'],
+            ['Order', outer, 'package demo\nclass U { Outer<Order>.Inner<Integer> i }\n'],
+            ['Inner', outer, 'package demo\nclass U { Outer<Order>.Inner<Integer> i }\n'],
+            // expressions
+            ['Order', order, 'package demo\nclass U { def s = "$Order" }\n'],
+            ['Order', order, 'package demo\nclass U { def a = Order[]::new\n def b = demo.Order[][]::new }\n'],
+        ]
+        for (form in forms) {
+            def (String name, String model, String use) = form
+            openBuffers(model, use)
+            def caret = at(MODEL, model, declaration(model, name), 0)
+            def rename = engine.rename(caret.uri, caret.line, caret.character, 'Purchase')
+            def renamed = [(MODEL): model, (USE): use].collectEntries { uri, text ->
+                [uri, apply(text, rename.changes().findAll { it.uri() == uri })]
+            }
+            assert renamed[MODEL] == replaceInCode(model, name)
+            assert renamed[USE] == replaceInCode(use, name)
+            openBuffers(renamed[MODEL], renamed[USE])
+        }
+    }
+
+    @Test
+    void aClassWhoseNameHasAnotherUseIsNotRenamed() {
+        def model = 'package demo\nclass Order { }\n'
+        for (use in ['package demo\nclass U { def m() { def Order = 1\n Order } }\n',
+                     'package demo\nclass U { def m = [Order: 1] }\n',
+                     'package other\nimport java.util.List as Order\nclass U { Order o }\n']) {
+            openBuffers(model, use)
+            assert engine.rename(MODEL, 1, 6, 'Purchase').changeCount() == 0, use
+        }
+        // a comment, a string and another package's class of that name do not matter
+        openBuffers(model, 'package other\nclass Order { Order next } // Order\nclass U { def s = "Order" }\n')
+        assert engine.rename(MODEL, 1, 6, 'Purchase').changeCount() == 1
+    }
+
+    @Test
+    void aClassNamedWhereItDoesNotResolveIsNotRenamed() {
+        engine = new GroovyLanguageEngine()
+        engine.openBuffer(MODEL, 'groovy', 'package demo\nclass Order { }\n')
+        engine.openBuffer(USE, 'groovy', 'package other\nclass U { Order o }\n')
+        assert errors(USE)
+        assert engine.rename(MODEL, 1, 6, 'Purchase').changeCount() == 0
+    }
+
     private void open() {
+        openBuffers(MODEL_SOURCE, USE_SOURCE)
+    }
+
+    /** Opens both buffers in a new engine and checks that they compile. */
+    private void openBuffers(String model, String use) {
         engine?.close()
         engine = new GroovyLanguageEngine()
-        engine.openBuffer(MODEL, 'groovy', MODEL_SOURCE)
-        engine.openBuffer(USE, 'groovy', USE_SOURCE)
+        engine.openBuffer(MODEL, 'groovy', model)
+        engine.openBuffer(USE, 'groovy', use)
         assert errors(MODEL).isEmpty() && errors(USE).isEmpty()
     }
 
     private List errors(URI uri) {
-        engine.diagnostics(uri).findAll { it.severity() == 'error' }
+        engine.diagnostics(uri).findAll { it.severity() == 'Error' }
+    }
+
+    /** The text from the name in {@code class Order}, {@code record Order} and so on, to the end of its line. */
+    private static String declaration(String text, String name) {
+        def found = text =~ /\b(?:class|interface|record)\s+(?:\/\*.*?\*\/\s*)?(\b$name\b.*)/
+        assert found.find()
+        found.group(1)
+    }
+
+    private static String replaceInCode(String text, String name) {
+        text.replaceAll(/\/\*.*?\*\/|\/\/.*|\b$name\b/) { it == name ? 'Purchase' : it }
     }
 
     private static int words(String text) {

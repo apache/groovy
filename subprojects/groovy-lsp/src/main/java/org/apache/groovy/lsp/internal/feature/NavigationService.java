@@ -237,7 +237,7 @@ public final class NavigationService {
         List<Location> uses = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (CompiledDocument document : snapshot.documents()) {
-            if (document.getModule() == null || !Identifiers.containsWord(document.getText(), name)) {
+            if (document.getModule() == null || !TypeReferences.mayName(document.getText(), name)) {
                 continue;
             }
             for (TypeReferences.Segment segment : TypeReferences.of(document.getModule(), document.getText())) {
