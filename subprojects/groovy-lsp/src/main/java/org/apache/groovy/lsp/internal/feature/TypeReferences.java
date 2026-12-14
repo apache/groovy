@@ -18,12 +18,18 @@
  */
 package org.apache.groovy.lsp.internal.feature;
 
-import org.apache.groovy.lsp.internal.position.Positions;
+import org.antlr.v4.runtime.Token;
+import org.apache.groovy.ast.pattern.MatchPattern.RecordPattern;
+import org.apache.groovy.ast.pattern.MatchPattern.RestPattern;
+import org.apache.groovy.ast.pattern.MatchPattern.TypePattern;
+import org.apache.groovy.lsp.internal.compile.Identifiers;
+import org.apache.groovy.lsp.internal.util.GroovySourceTokens;
+import org.apache.groovy.parser.antlr4.GroovyLexer;
 import org.codehaus.groovy.ast.ASTNode;
-import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
 import org.codehaus.groovy.ast.ClassNode;
+import org.codehaus.groovy.ast.CompileUnit;
 import org.codehaus.groovy.ast.ConstructorNode;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.GenericsType;
@@ -40,6 +46,7 @@ import org.codehaus.groovy.ast.expr.ConstructorCallExpression;
 import org.codehaus.groovy.ast.expr.DeclarationExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
+import org.codehaus.groovy.ast.expr.PatternExpression;
 import org.codehaus.groovy.ast.expr.TupleExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.CatchStatement;
@@ -47,6 +54,8 @@ import org.codehaus.groovy.ast.stmt.ForStatement;
 import org.codehaus.groovy.control.SourceUnit;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,10 +65,11 @@ import java.util.Map;
  * its constructors, and each type reference the compiler kept a source
  * position for (declared, parameter and return types, casts, generic
  * arguments and bounds, {@code extends} and {@code implements},
- * {@code throws}, {@code catch}, imports, annotations, class literals and
- * constructor calls).
+ * {@code throws}, {@code catch}, patterns, imports, annotations, class
+ * literals and constructor calls).
  * <p>
- * A span counts only where the source text there is the class's simple
+ * Names are read from the lexer's tokens, so comments and spacing do not
+ * matter. A span counts only where the token there is the class's simple
  * name. A qualified name such as {@code Order.Line} gives one segment for
  * each class it names, so renaming {@code Order} also rewrites that
  * qualifier. An import alias is not the class's name and is left alone.
@@ -87,11 +97,12 @@ final class TypeReferences extends ClassCodeVisitorSupport {
         }
     }
 
-    private final String text;
+    /** The source's tokens, without comments and newlines. */
+    private final List<Token> tokens;
     private final Map<String, Segment> segments = new LinkedHashMap<>();
 
     private TypeReferences(final String text) {
-        this.text = text;
+        this.tokens = significant(GroovySourceTokens.tokenizeLenient(text));
     }
 
     /**
@@ -126,6 +137,49 @@ final class TypeReferences extends ClassCodeVisitorSupport {
             }
         }
         return null;
+    }
+
+    /**
+     * Whether {@code text} may write {@code name}, without tokenizing it.
+     * {@code "$Order"} counts, though {@code $} can be part of an identifier.
+     *
+     * @param text source
+     * @param name simple class name
+     * @return {@code false} when the name is not there
+     */
+    static boolean mayName(final String text, final String name) {
+        return Identifiers.containsWord(text, name) || (text != null && text.contains('$' + name));
+    }
+
+    /**
+     * Whether each identifier {@code name} in the source is a class name
+     * {@link #of} found and the compiler resolved. Otherwise the source may
+     * name a class where no reference is known, and replacing the known ones
+     * could break it. Comments and strings do not count.
+     *
+     * @param module module AST
+     * @param text source the module was compiled from
+     * @param name simple class name
+     * @return {@code true} when no use of the name is unexplained
+     */
+    static boolean explain(final ModuleNode module, final String text, final String name) {
+        List<Token> strict = significant(GroovySourceTokens.tokenize(text));
+        if (strict.isEmpty()) {
+            return false;
+        }
+        Map<String, Segment> found = new HashMap<>();
+        for (Segment segment : of(module, text)) {
+            found.put(key(segment.line(), segment.column()), segment);
+        }
+        for (Token token : strict) {
+            if (name.equals(token.getText())) {
+                Segment segment = found.get(key(token.getLine(), column(token)));
+                if (segment == null || !(segment.type().isResolved() || segment.type().isPrimaryClassNode())) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -165,6 +219,11 @@ final class TypeReferences extends ClassCodeVisitorSupport {
         }
         generics(node.getGenericsTypes());
         parameters(node.getParameters());
+        for (Parameter parameter : node.getParameters()) {
+            if (parameter.hasInitialExpression()) {
+                parameter.getInitialExpression().visit(this);
+            }
+        }
         if (node.getExceptions() != null) {
             for (ClassNode exception : node.getExceptions()) {
                 reference(exception, null);
@@ -212,7 +271,22 @@ final class TypeReferences extends ClassCodeVisitorSupport {
         if (!call.isUsingAnonymousInnerClass()) {
             reference(call.getType(), null);
         }
+        generics(call.getGenericsTypes());
         super.visitConstructorCallExpression(call);
+    }
+
+    @Override
+    public void visitPatternExpression(final PatternExpression expression) {
+        expression.getPattern().forEach(pattern -> {
+            if (pattern instanceof TypePattern typed) {
+                reference(typed.type(), null);
+            } else if (pattern instanceof RecordPattern record) {
+                reference(record.type(), null);
+            } else if (pattern instanceof RestPattern rest) {
+                reference(rest.type(), null);
+            }
+        });
+        super.visitPatternExpression(expression);
     }
 
     @Override
@@ -253,7 +327,60 @@ final class TypeReferences extends ClassCodeVisitorSupport {
         imports.addAll(module.getStaticImports().values());
         imports.addAll(module.getStaticStarImports().values());
         for (ImportNode node : imports) {
+            visitAnnotations(node);
             reference(node.getType(), null);
+            if (node.getFieldName() != null) {
+                importedMember(node);
+            }
+        }
+        for (ImportNode node : module.getStarImports()) {
+            visitAnnotations(node);
+            names(importedName(node), sourceClass(module.getUnit(), node.getPackageName()));
+        }
+    }
+
+    /**
+     * {@code import static demo.Order.Line} may import a nested class, which
+     * the import node keeps only as a member name.
+     */
+    private void importedMember(final ImportNode node) {
+        for (ClassNode owner = node.getType().redirect(); owner != null; owner = owner.getSuperClass()) {
+            for (Iterator<InnerClassNode> it = owner.getInnerClasses(); it.hasNext(); ) {
+                InnerClassNode inner = it.next();
+                if (simpleName(inner).equals(node.getFieldName())) {
+                    names(importedName(node), inner);
+                    return;
+                }
+            }
+        }
+    }
+
+    /** The tokens of the dotted name an import writes, without any alias. */
+    private List<Token> importedName(final ImportNode node) {
+        int i = indexAt(node.getLineNumber(), node.getColumnNumber());
+        while (i < tokens.size() && tokens.get(i).getType() != GroovyLexer.IMPORT) {
+            i = isAnnotation(i) ? afterAnnotation(i) : i + 1;
+        }
+        i += type(i + 1) == GroovyLexer.STATIC ? 2 : 1;
+        return dottedName(i, tokens.size());
+    }
+
+    /**
+     * The class being compiled that {@code import demo.Order.*} names, or
+     * {@code null} when the name is a package or a compiled class.
+     */
+    private static ClassNode sourceClass(final CompileUnit unit, final String packageName) {
+        if (unit == null || packageName == null) {
+            return null;
+        }
+        String name = packageName.endsWith(".") ? packageName.substring(0, packageName.length() - 1) : packageName;
+        while (true) {
+            ClassNode found = unit.getClass(name);
+            int dot = name.lastIndexOf('.');
+            if (found != null || dot < 0) {
+                return found;
+            }
+            name = name.substring(0, dot) + '$' + name.substring(dot + 1);
         }
     }
 
@@ -262,7 +389,7 @@ final class TypeReferences extends ClassCodeVisitorSupport {
             return;
         }
         if (!classNode.isScript() && !(classNode instanceof InnerClassNode inner && inner.isAnonymous())) {
-            name(classNode, classNode, false);
+            declaredName(classNode);
         }
         reference(classNode.getUnresolvedSuperClass(false), null);
         if (classNode.getInterfaces() != null) {
@@ -276,38 +403,53 @@ final class TypeReferences extends ClassCodeVisitorSupport {
     private void constructorName(final ConstructorNode constructor) {
         ClassNode owner = constructor.getDeclaringClass();
         if (owner != null && constructor.getLineNumber() > 0 && !constructor.isSynthetic()) {
-            name(constructor, owner, true);
+            constructorName(constructor, owner);
         }
     }
 
     /**
-     * The first time a declaration's span writes the class name, after its
-     * annotations. A constructor's name is followed by its parameter list.
+     * The name after {@code class}, {@code record} and so on, and the names
+     * of compact constructors, which have no node of their own.
      */
-    private void name(final AnnotatedNode node, final ClassNode type, final boolean constructor) {
-        String name = simpleName(type);
-        int line = node.getLineNumber();
-        int column = node.getColumnNumber();
-        for (AnnotationNode annotation : node.getAnnotations()) {
-            if (annotation.getLastLineNumber() > line
-                    || (annotation.getLastLineNumber() == line && annotation.getLastColumnNumber() > column)) {
-                line = annotation.getLastLineNumber();
-                column = annotation.getLastColumnNumber();
+    private void declaredName(final ClassNode classNode) {
+        int i = indexAt(classNode.getLineNumber(), classNode.getColumnNumber());
+        int end = endIndex(classNode);
+        while (i < end && !isClassKeyword(type(i))) {
+            i = isAnnotation(i) ? afterAnnotation(i) : i + 1;
+        }
+        String name = simpleName(classNode);
+        if (i + 1 >= end || !name.equals(tokens.get(i + 1).getText())) {
+            return;
+        }
+        add(tokens.get(i + 1), classNode, true);
+        int depth = 0;
+        for (i += 2; i < end; i++) {
+            switch (type(i)) {
+                case GroovyLexer.LBRACE, GroovyLexer.LPAREN, GroovyLexer.LBRACK -> depth++;
+                case GroovyLexer.RBRACE, GroovyLexer.RPAREN, GroovyLexer.RBRACK -> depth--;
+                default -> {
+                    if (depth == 1 && type(i + 1) == GroovyLexer.LBRACE && name.equals(tokens.get(i).getText())
+                            && !endsTypeClause(i)) {
+                        add(tokens.get(i), classNode, true);
+                    }
+                }
             }
         }
-        int lastLine = node.getLastLineNumber() > 0 ? node.getLastLineNumber() : line;
-        for (int at = line; at <= lastLine; at++) {
-            int[] cps = Positions.lineText(text, at).codePoints().toArray();
-            int from = at == line ? Math.max(column - 1, 0) : 0;
-            int to = at == node.getLastLineNumber() && node.getLastColumnNumber() > 0
-                    ? Math.min(cps.length, node.getLastColumnNumber() - 1) : cps.length;
-            int hit = indexOfWord(cps, name, from, to);
-            if (hit >= 0) {
-                int end = hit + name.codePointCount(0, name.length());
-                if (!constructor || opensParameters(cps, end)) {
-                    add(new Segment(at, hit + 1, end + 1, type, true));
-                }
+    }
+
+    /** The constructor's name is the one its parameter list follows. */
+    private void constructorName(final ConstructorNode constructor, final ClassNode owner) {
+        String name = simpleName(owner);
+        int end = endIndex(constructor);
+        int i = indexAt(constructor.getLineNumber(), constructor.getColumnNumber());
+        while (i < end && type(i) != GroovyLexer.LBRACE) {
+            if (isAnnotation(i)) {
+                i = afterAnnotation(i);
+            } else if (name.equals(tokens.get(i).getText()) && type(i + 1) == GroovyLexer.LPAREN) {
+                add(tokens.get(i), owner, true);
                 return;
+            } else {
+                i++;
             }
         }
     }
@@ -333,6 +475,8 @@ final class TypeReferences extends ClassCodeVisitorSupport {
             }
             if (!generic.isPlaceholder() && !generic.isWildcard()) {
                 reference(generic.getType(), null);
+            } else {
+                visitAnnotations(generic.getType().getTypeAnnotations());
             }
             if (generic.getUpperBounds() != null) {
                 for (ClassNode bound : generic.getUpperBounds()) {
@@ -363,7 +507,9 @@ final class TypeReferences extends ClassCodeVisitorSupport {
         if (type.isArray()) {
             reference(type.getComponentType(), null);
         }
+        visitAnnotations(type.getTypeAnnotations());
         generics(type.getGenericsTypes());
+        reference(type.getOuterClassType(), null); // Outer<Order>.Inner
     }
 
     /**
@@ -372,74 +518,168 @@ final class TypeReferences extends ClassCodeVisitorSupport {
      * at the first name that differs, which is a package or an alias.
      */
     private void qualifiedName(final ASTNode span, final ClassNode type) {
-        int line = span.getLineNumber();
-        int[] cps = Positions.lineText(text, line).codePoints().toArray();
-        int to = span.getLastLineNumber() == line && span.getLastColumnNumber() > 0
-                ? Math.min(cps.length, span.getLastColumnNumber() - 1) : cps.length;
-        int i = Math.max(span.getColumnNumber() - 1, 0);
-        while (i < to && (cps[i] == '.' || Character.isWhitespace(cps[i]))) {
+        int i = indexAt(span.getLineNumber(), span.getColumnNumber());
+        int end = endIndex(span);
+        if (i < end && type(i) == GroovyLexer.DOT) {
             i++;
+        } else if (i < end && type(i) == GroovyLexer.LBRACK) {
+            i = beforeDimensions(i); // Order[]::new has the position of its brackets
         }
-        List<int[]> names = new ArrayList<>();
-        while (i < to && Character.isJavaIdentifierStart(cps[i])) {
-            int start = i;
-            while (i < to && Character.isJavaIdentifierPart(cps[i])) {
-                i++;
-            }
-            names.add(new int[]{start, i});
-            if (i + 1 < to && cps[i] == '.' && Character.isJavaIdentifierStart(cps[i + 1])) {
-                i++;
-            } else {
-                break;
-            }
-        }
+        List<Token> names = dottedName(i, end);
         // Order.class, Outer.this and Outer.super end in a keyword, not a class
         if (names.size() > 1) {
-            int[] last = names.get(names.size() - 1);
-            String word = new String(cps, last[0], last[1] - last[0]);
-            if ("class".equals(word) || "this".equals(word) || "super".equals(word)) {
-                names.remove(names.size() - 1);
+            switch (names.get(names.size() - 1).getType()) {
+                case GroovyLexer.CLASS, GroovyLexer.THIS, GroovyLexer.SUPER -> names.remove(names.size() - 1);
+                default -> { }
             }
         }
-        ClassNode current = type;
-        while (current.isArray()) {
-            current = current.getComponentType();
+        ClassNode named = type;
+        while (named.isArray()) {
+            named = named.getComponentType();
         }
-        current = current.redirect();
+        names(names, named.redirect());
+    }
+
+    private void names(final List<Token> names, final ClassNode type) {
+        ClassNode current = type;
         for (int k = names.size() - 1; k >= 0 && current != null; k--) {
-            int[] name = names.get(k);
-            if (!simpleName(current).equals(new String(cps, name[0], name[1] - name[0]))) {
+            if (!simpleName(current).equals(names.get(k).getText())) {
                 return;
             }
-            add(new Segment(line, name[0] + 1, name[1] + 1, current, false));
+            add(names.get(k), current, false);
             current = current.getOuterClass();
         }
     }
 
-    private void add(final Segment segment) {
-        segments.putIfAbsent(segment.line() + ":" + segment.column(), segment);
-    }
-
-    private static boolean opensParameters(final int[] cps, final int from) {
+    /**
+     * The names of a dotted name from token {@code from}, skipping
+     * annotations and the type arguments of an enclosing class, as in
+     * {@code Outer<String>.@Mark Inner}.
+     */
+    private List<Token> dottedName(final int from, final int end) {
+        List<Token> names = new ArrayList<>();
         int i = from;
-        while (i < cps.length && Character.isWhitespace(cps[i])) {
+        while (i < end) {
+            while (isAnnotation(i)) {
+                i = afterAnnotation(i);
+            }
+            if (i >= end || !isWord(tokens.get(i))) {
+                break;
+            }
+            names.add(tokens.get(i++));
+            if (type(i) == GroovyLexer.LT) {
+                i = afterGroup(i, GroovyLexer.LT, GroovyLexer.GT);
+            }
+            if (type(i) != GroovyLexer.DOT) {
+                break;
+            }
             i++;
         }
-        return i < cps.length && cps[i] == '(';
+        return names;
     }
 
-    private static int indexOfWord(final int[] cps, final String name, final int from, final int to) {
-        int[] word = name.codePoints().toArray();
-        for (int i = Math.max(from, 0); i + word.length <= to; i++) {
-            boolean match = true;
-            for (int j = 0; j < word.length && match; j++) {
-                match = cps[i + j] == word[j];
-            }
-            if (match && (i == 0 || !Character.isJavaIdentifierPart(cps[i - 1]))
-                    && (i + word.length >= cps.length || !Character.isJavaIdentifierPart(cps[i + word.length]))) {
-                return i;
+    private void add(final Token token, final ClassNode type, final boolean declaration) {
+        int column = column(token);
+        int length = token.getText().codePointCount(0, token.getText().length());
+        segments.putIfAbsent(key(token.getLine(), column),
+                new Segment(token.getLine(), column, column + length, type, declaration));
+    }
+
+    private static String key(final int line, final int column) {
+        return line + ":" + column;
+    }
+
+    private static int column(final Token token) {
+        return token.getCharPositionInLine() + 1;
+    }
+
+    /** The lexer gives a comment the type of a newline. */
+    private static List<Token> significant(final List<Token> all) {
+        return all.stream().filter(token -> token.getType() != GroovyLexer.NL).toList();
+    }
+
+    /** The type of token {@code i}, or {@link Token#EOF} past the last one. */
+    private int type(final int i) {
+        return i < tokens.size() ? tokens.get(i).getType() : Token.EOF;
+    }
+
+    /** Index of the first token at or after a position in compiler coordinates. */
+    private int indexAt(final int line, final int column) {
+        int low = 0;
+        int high = tokens.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            Token token = tokens.get(mid);
+            if (token.getLine() < line || (token.getLine() == line && column(token) < column)) {
+                low = mid + 1;
+            } else {
+                high = mid;
             }
         }
-        return -1;
+        return low;
+    }
+
+    private int endIndex(final ASTNode node) {
+        return node.getLastLineNumber() > 0 ? indexAt(node.getLastLineNumber(), node.getLastColumnNumber())
+                : indexAt(node.getLineNumber() + 1, 1);
+    }
+
+    /** Index of the first name of the array type whose {@code [} is token {@code at}. */
+    private int beforeDimensions(final int at) {
+        int i = at;
+        while (i > 1 && type(i - 1) == GroovyLexer.RBRACK && type(i - 2) == GroovyLexer.LBRACK) {
+            i -= 2;
+        }
+        i = Math.max(i - 1, 0);
+        while (i > 1 && type(i - 1) == GroovyLexer.DOT) {
+            i -= 2;
+        }
+        return i;
+    }
+
+    private static boolean isWord(final Token token) {
+        return Character.isJavaIdentifierStart(token.getText().codePointAt(0));
+    }
+
+    private static boolean isClassKeyword(final int type) {
+        return switch (type) {
+            case GroovyLexer.CLASS, GroovyLexer.INTERFACE, GroovyLexer.ENUM, GroovyLexer.TRAIT, GroovyLexer.RECORD -> true;
+            default -> false;
+        };
+    }
+
+    /** Whether token {@code i} ends a clause before a body, as in {@code throws Order {}}. */
+    private boolean endsTypeClause(final int i) {
+        return switch (type(i - 1)) {
+            case GroovyLexer.THROWS, GroovyLexer.EXTENDS, GroovyLexer.IMPLEMENTS, GroovyLexer.PERMITS,
+                 GroovyLexer.COMMA, GroovyLexer.DOT -> true;
+            default -> false;
+        };
+    }
+
+    private boolean isAnnotation(final int i) {
+        return type(i) == GroovyLexer.AT && type(i + 1) != GroovyLexer.INTERFACE;
+    }
+
+    /** Index after the annotation whose {@code @} is token {@code at}. */
+    private int afterAnnotation(final int at) {
+        int i = at + 2;
+        while (type(i) == GroovyLexer.DOT) {
+            i += 2;
+        }
+        return type(i) == GroovyLexer.LPAREN ? afterGroup(i, GroovyLexer.LPAREN, GroovyLexer.RPAREN) : i;
+    }
+
+    /** Index after the bracket that closes the one at {@code from}. */
+    private int afterGroup(final int from, final int open, final int close) {
+        int depth = 0;
+        for (int i = from; i < tokens.size(); i++) {
+            if (type(i) == open) {
+                depth++;
+            } else if (type(i) == close && --depth == 0) {
+                return i + 1;
+            }
+        }
+        return tokens.size();
     }
 }

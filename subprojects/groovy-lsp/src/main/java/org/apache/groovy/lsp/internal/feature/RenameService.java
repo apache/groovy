@@ -59,7 +59,9 @@ import java.util.Map;
  * <p>
  * A class is renamed wherever {@link TypeReferences} finds its name. That
  * needs an AST for every buffer that mentions it, so a class named in a
- * Java buffer, or in a buffer that did not parse, is not renamed.
+ * Java buffer, or in a buffer that did not parse, is not renamed. Nor is
+ * one whose name a buffer also writes where no reference to a class was
+ * found, such as a variable of the same name.
  */
 public final class RenameService {
 
@@ -231,8 +233,9 @@ public final class RenameService {
     }
 
     /**
-     * A class can be renamed when an open buffer declares it and every
-     * buffer that writes its name has an AST to find the name in.
+     * A class can be renamed when an open buffer declares it and
+     * {@link TypeReferences} explains every use of its name in the buffers.
+     * One it cannot place might be a use that the rename would miss.
      */
     private static boolean renamable(final ClassNode type, final CompilationSnapshot snapshot) {
         if (declaringDocument(type, snapshot) == null) {
@@ -240,7 +243,8 @@ public final class RenameService {
         }
         String name = TypeReferences.simpleName(type);
         for (CompiledDocument document : snapshot.documents()) {
-            if (document.getModule() == null && Identifiers.containsWord(document.getText(), name)) {
+            if (TypeReferences.mayName(document.getText(), name) && (document.getModule() == null
+                    || !TypeReferences.explain(document.getModule(), document.getText(), name))) {
                 return false;
             }
         }

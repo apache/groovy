@@ -199,8 +199,12 @@ call. Wrong edits are worse for an agent than a refused rename.
   the declaration, the constructor names and every type reference the
   compiler kept a position for, and each class a qualified name such as
   `Order.Line` writes. An import alias is not the class's name and is
-  left alone. A class is not renamed when no open buffer declares it,
-  or when a Java buffer or one that did not parse writes its name. Call and
+  left alone. Names are read from `GroovyLexer` tokens, not from text. A
+  class is not renamed when no open buffer declares it, when a Java
+  buffer or one that did not parse writes its name, or when a buffer
+  has an identifier of that name that `TypeReferences` cannot place: it
+  may be a use the rename would miss. So a variable or map key with the
+  class's name also blocks the rename. Call and
   type hierarchy incoming/outgoing/super/sub walk the snapshot.
   Types that resolved from Java sources jump via `JavaSymbolIndex`
   (javac `Trees`, captured before `generate()`).
