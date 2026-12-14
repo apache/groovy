@@ -409,7 +409,12 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                     addMetaMethodToIndex(m, mainClassMethodHeader);
                 }
                 if (c != theCachedClass && isValidAccessorName(m.getName())) { // GROOVY-11803
-                    metaMethodIndex.addMetaMethod(m, metaMethodIndex.indexMap.computeIfAbsent(c.getTheClass(), k -> new HashMap<>()));
+                    boolean inheritable = m.isPublic() && !m.isStatic();
+                    for (CachedClass i : interfaces) {
+                        if (i == c || (inheritable && i != theCachedClass && c.isAssignableFrom(i.getTheClass()))) { // GROOVY-12888
+                            metaMethodIndex.addMetaMethod(m, metaMethodIndex.indexMap.computeIfAbsent(i.getTheClass(), k -> new HashMap<>()));
+                        }
+                    }
                 }
             }
         }
