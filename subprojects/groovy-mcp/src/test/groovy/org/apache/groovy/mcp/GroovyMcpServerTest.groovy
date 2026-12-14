@@ -562,6 +562,105 @@ final class GroovyMcpServerTest {
     }
 
     @Test
+    void anOpenFileFollowsTheFileOnDisk(@TempDir Path root) {
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of(), 1 << 20, 200, 1 << 20))
+        ready(server)
+        def dep = root.resolve('Dep.groovy')
+        Files.writeString(dep, 'class Dep { }')
+        Files.writeString(root.resolve('Use.groovy'), 'class Use { Dep d }')
+        def depUri = tool('groovy_outline', [path: 'Dep.groovy']).structuredContent.uri as String
+        def useUri = tool('groovy_outline', [path: 'Use.groovy']).structuredContent.uri as String
+        assert messages([uri: useUri]) == []
+
+        // edited: seen by a query that passes the other file, its own URI, or no source
+        Files.writeString(dep, 'class Edited { }')
+        assert messages([path: 'Use.groovy']) == ['unable to resolve class Dep']
+        assert tool('groovy_outline', [uri: depUri]).structuredContent.outline*.name == ['Edited']
+        Files.writeString(dep, 'class Again { }')
+        assert tool('groovy_symbols', [query: '']).structuredContent.symbols*.name.toSet() == ['Again', 'Use', 'd'] as Set
+        Files.writeString(dep, 'class Dep { }')
+        assert tool('groovy_definition', [symbol: 'Dep']).structuredContent.definitions*.uri == [depUri]
+        assert messages([uri: useUri]) == []
+
+        // moved to another file: not a duplicate
+        Files.move(dep, root.resolve('Moved.groovy'))
+        assert messages([path: 'Moved.groovy']) == []
+        assert messages([uri: useUri]) == []
+
+        // no longer readable under the rules for a path
+        Files.writeString(root.resolve('Moved.groovy'), 'class Dep { }' + ' ' * 200)
+        assert messages([uri: useUri]) == ['unable to resolve class Dep']
+    }
+
+    @Test
+    void anOpenFileThatIsGoneFromDiskCanBeClosed(@TempDir Path root) {
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+        def file = Files.writeString(root.resolve('A.groovy'), 'class A { }')
+        def uri = tool('groovy_outline', [path: 'A.groovy']).structuredContent.uri as String
+        Files.delete(file)
+        assert tool('groovy_close', [uri: uri]).structuredContent.closed == true
+        assert tool('groovy_close', [uri: uri]).isError == true
+    }
+
+    @Test
+    void aFileReplacedByALinkIsDropped(@TempDir Path folder) {
+        def root = Files.createDirectories(folder.resolve('root'))
+        def secret = Files.writeString(folder.resolve('Secret.groovy'), 'class Secret { }')
+        def file = Files.writeString(root.resolve('A.groovy'), 'class A { }')
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+        tool('groovy_outline', [path: 'A.groovy'])
+        Files.delete(file)
+        try {
+            Files.createSymbolicLink(file, secret)
+        } catch (UnsupportedOperationException | IOException ex) {
+            Assumptions.assumeTrue(false, 'symlinks are not available')
+        }
+        assert tool('groovy_symbols', [query: '']).structuredContent.symbols == []
+    }
+
+    @Test
+    void anUnnamedSnippetClosesWhenAnotherSourceIsUsed(@TempDir Path root) {
+        Files.writeString(root.resolve('Foo.groovy'), 'class Foo { }')
+        Files.writeString(root.resolve('Bar.groovy'), 'class Bar { }')
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+        def snippet = 'groovy-buffer:snippet'
+        def barUri = tool('groovy_outline', [path: 'Bar.groovy']).structuredContent.uri
+
+        // a draft, then the file it was a draft of
+        assert messages([text: 'class Foo { int x }']) == []
+        assert tool('groovy_symbols', [query: 'Foo']).structuredContent.symbols*.location*.uri == [snippet]
+        assert messages([uri: snippet]) == []
+        assert messages([path: 'Foo.groovy']) == []
+        assert tool('groovy_diagnostics', [uri: snippet]).structuredContent.error == 'uri is not open'
+
+        // the same for an open buffer and for a named one
+        for (next in [[uri: barUri], [text: 'class Named { }', uri: 'groovy-buffer:named']]) {
+            tool('groovy_diagnostics', [text: 'class Draft { }'])
+            assert messages(next) == []
+            assert tool('groovy_symbols', [query: 'Draft']).structuredContent.symbols == []
+        }
+        // a call that is refused leaves it
+        tool('groovy_diagnostics', [text: 'class Draft { }'])
+        assert tool('groovy_diagnostics', [uri: 'groovy-buffer:none']).isError == true
+        assert messages([uri: snippet]) == []
+
+        // named, it stays
+        assert messages([text: 'class Kept { }', uri: snippet]) == []
+        assert messages([path: 'Bar.groovy']) == []
+        assert messages([uri: snippet]) == []
+        assert messages([text: 'class User { Kept k }', uri: 'groovy-buffer:user']) == []
+    }
+
+    private List<String> messages(Map arguments) {
+        def result = tool('groovy_diagnostics', arguments)
+        assert result.isError == false
+        result.structuredContent.diagnostics*.message*.trim()
+    }
+
+    @Test
     void deeplyNestedSourceIsNotReportedAsClean() {
         server = new GroovyMcpServer()
         ready(server)

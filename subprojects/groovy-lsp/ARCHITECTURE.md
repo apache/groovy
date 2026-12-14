@@ -214,8 +214,10 @@ call. Wrong edits are worse for an agent than a refused rename.
   records. Positions are 0-based UTF-16. Rename, format and
   organize-imports return edits; they do not write files. `open(Path)`
   reads a file from disk. Queries take the URI that open returned.
-  Buffer methods (`openBuffer` / `updateBuffer` / `closeBuffer`) take any URI the caller
-  chooses. A non-`file:` URI keeps the compiler from treating the buffer
+  Buffer methods (`openBuffer` / `updateBuffer` / `closeBuffer` /
+  `dropBuffer`) take any URI the caller chooses. `updateBuffer` and
+  `dropBuffer` leave the compile to the next query.
+  A non-`file:` URI keeps the compiler from treating the buffer
   as a path. The engine does not reserve buffer names and does not add
   workspace folders, so constructing it never compiles a checkout root.
   Completions, semantic tokens and signature help are URI queries on an

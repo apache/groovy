@@ -93,6 +93,22 @@ The published input schemas list the arguments and say these rules in their desc
 A `text` buffer uses the `groovy-buffer` scheme only.
 `groovy_rename` requires `newName` in addition to the position.
 
+[[mcp-buffers]]
+=== Open buffers
+
+A source passed to a tool stays open after the call, and all open buffers are compiled together.
+`groovy_close` closes one.
+That lets a query on one file see the classes of another, and it is how references and rename cover several files.
+It also has some consequences:
+
+* Two open buffers that declare the same class are reported as a duplicate class definition. Scripts count too: `a/build.groovy` and `b/build.groovy` both declare a class named `build`. Close one to check the other.
+* To check a changed version of an open file as `text`, close the file first.
+* Every compile covers all the open buffers, so close the ones that are no longer needed.
+
+A file opened by `path` is read again before each query, so the answer is for the file as it is on disk.
+A file that has been deleted, or can no longer be read, is closed.
+A `text` without a `uri` is closed when a call passes a different source. Give it a `uri` to keep it open.
+
 [[mcp-symbol]]
 === Naming a declaration
 
