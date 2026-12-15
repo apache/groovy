@@ -62,8 +62,8 @@ public class ParameterTypes {
     }
 
     protected final void setParametersTypes(CachedClass[] pt) {
-        this.parameterTypes = pt;
         isVargsMethod = pt.length > 0 && pt[pt.length - 1].isArray;
+        this.parameterTypes = pt;
     }
 
     public CachedClass[] getParameterTypes() {
