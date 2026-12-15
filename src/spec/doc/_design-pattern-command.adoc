@@ -53,7 +53,7 @@ Command1 --r--> Receiver1
 
 The sequence of interactions is as shown below for an arbitrary receiver:
 
-[plantuml, CommandSequence, png]
+[plantuml, CommandSequence, svg, opts=inline, alt="A sequence diagram. The client sends a command to an intermediary, which sends actionN to receiverN."]
 ....
 !pragma layout smetana
 client -> intermediary: command
