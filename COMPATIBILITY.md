@@ -2738,23 +2738,30 @@ instance of a subclass of `Outer`, the subclass's. It now reaches the
 superclass's property, accessor or field, as `super.p` and `super.@f` do.
 `Outer.super.m()` already called the superclass's method, except for an
 enclosing instance of a subclass of `Outer`, where it called the method that
-`super.m()` in the subclass would call (`Outer`'s, if `Outer` overrides `m`);
-it now calls the method of `Outer`'s superclass. Under `@TypeChecked` and
-`@CompileStatic`, these property and field forms failed to compile ("No such
-property: super") and now compile with the same meaning.
+`super.m()` in the subclass would call (`Outer`'s, or that of a class between
+`Outer` and the subclass, if it overrides `m`); it now calls the method of
+`Outer`'s superclass. A static method or property that `N` or `Outer` hides is
+reached as `super.sm()` and `super.sp` reach it (GROOVY-12519). Under
+`@TypeChecked` and `@CompileStatic`, `N.this` failed to compile ("No such
+property: this"), and so did the method, property and field forms through
+`N.super` and `Outer.super` ("No such property: super"); they now compile, with
+the meaning they have in dynamic Groovy.
 
 **Who is affected.** Dynamic code that reads or writes a property or field
 through `N.super` or `Outer.super` where `N` or `Outer`, or the class of the
-enclosing instance, declares or overrides that member. The access now reaches
-the superclass's member; use `this.p`, `N.this.p` or `Outer.this.p` where the
-class's own member is intended. Classes compiled by an earlier release keep
-the old behaviour until they are recompiled.
+enclosing instance, declares or overrides that member, and dynamic code that
+calls `Outer.super.m()` on an enclosing instance of a subclass of `Outer` where
+`Outer`, or a class between `Outer` and the subclass, overrides `m`. The access
+now reaches the superclass's member; use `this.p`, `N.this.p` or `Outer.this.p`
+where the class's own member is intended. Classes compiled by an earlier
+release keep the old behaviour until they are recompiled.
 
-**What is unchanged.** Unqualified `super`, `Outer.this`, `Iface.super.m()`
-for interface default methods, method calls through `N.super` and through
-`Outer.super` on an instance of `Outer` itself, and members that no class
-below the superclass declares. `ExpressionUtils.isOuterSuperExpression` is
-new; there are no other API changes.
+**What is unchanged.** Unqualified `super`, `Outer.this` and `Iface.super.m()`
+for interface default methods; in dynamic Groovy, calls of instance methods
+through `N.super`, and through `Outer.super` on an instance of `Outer` itself;
+and members that no class below the superclass declares.
+`ExpressionUtils.isOuterSuperExpression` is new; there are no other API
+changes.
 
 ### Groovy 7 — a serializable lambda inside a closure can use the closure's delegate (GROOVY-12830)
 
