@@ -405,6 +405,86 @@ final class AsyncAwaitTest {
         '''
     }
 
+    // GROOVY-12897
+    @Test
+    void testScopeWaitsForACancelledChildThatIgnoresItsInterrupt() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.TimeUnit
+            import java.util.concurrent.atomic.AtomicBoolean
+            import static groovy.test.GroovyAssert.shouldFail
+
+            def started = new CountDownLatch(1)
+            def finished = new AtomicBoolean()
+            def e = shouldFail(RuntimeException) {
+                AsyncScope.withScope { scope ->
+                    scope.async {
+                        started.countDown()
+                        // sleeps to a deadline, going back to sleep when interrupted
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+                        for (long left; (left = deadline - System.nanoTime()) > 0;) {
+                            try {
+                                TimeUnit.NANOSECONDS.sleep(left)
+                            } catch (InterruptedException ignored) {
+                            }
+                        }
+                        finished.set(true)
+                    }
+                    scope.async { started.await(); throw new RuntimeException('early') }
+                }
+            }
+            assert e.message == 'early'
+            assert finished.get()   // the cancelled child had ended by the time withScope returned
+        '''
+    }
+
+    // GROOVY-12897
+    @Test
+    void testScopeCloseKeepsWaitingWhenInterruptedAndRestoresTheInterrupt() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.TimeUnit
+            import java.util.concurrent.atomic.AtomicBoolean
+
+            def started = new CountDownLatch(1)
+            def finished = new AtomicBoolean()
+            def caught = null
+            boolean finishedAtReturn = false
+            boolean interruptedAfter = false
+            def closer = Thread.start {
+                try {
+                    AsyncScope.withScope { scope ->
+                        scope.async {
+                            started.countDown()
+                            // sleeps to a deadline, going back to sleep when interrupted
+                            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+                            for (long left; (left = deadline - System.nanoTime()) > 0;) {
+                                try {
+                                    TimeUnit.NANOSECONDS.sleep(left)
+                                } catch (InterruptedException ignored) {
+                                }
+                            }
+                            finished.set(true)
+                        }
+                        scope.async { started.await(); throw new RuntimeException('early') }
+                    }
+                } catch (RuntimeException e) {
+                    caught = e
+                    finishedAtReturn = finished.get()
+                    interruptedAfter = Thread.currentThread().isInterrupted()
+                }
+            }
+            started.await()
+            closer.interrupt()   // the closing thread is interrupted while the scope waits for the child
+            closer.join(5000)
+            assert caught?.message == 'early'
+            assert finishedAtReturn
+            assert interruptedAfter
+        '''
+    }
+
     @Test
     void testScopeWaitsForAllChildren() {
         assertScript '''
