@@ -3075,6 +3075,32 @@ grammar can’t check for, and resolves classes.
 * _Output_: write the binary output to the file system
 * _Finalization_: Perform any last cleanup
 
+.The compilation phases, and where transformations and static type checking run
+[plantuml, CompilationPhases, svg, opts=inline, alt="The nine compilation phases in order: initialization, parsing, conversion, semantic analysis, canonicalization, instruction selection, class generation, output and finalization. Local transformations run in semantic analysis or a later phase. Static type checking runs in instruction selection, so code added in that phase or later is not type checked."]
+....
+!pragma layout smetana
+start
+:1. Initialization\nopen sources, apply the configuration;
+:2. Parsing\nsource to parse tree;
+:3. Conversion\nparse tree to AST;
+:4. Semantic analysis\nresolve classes, checks the grammar cannot make; <<info>>
+note right
+  local transformations run
+  in this phase or a later one
+end note
+:5. Canonicalization\ncomplete the AST;
+:6. Instruction selection\nprepare for class generation; <<info>>
+note right
+  @TypeChecked and @CompileStatic run here:
+  code added in this phase or later
+  is not type checked
+end note
+:7. Class generation\nbytecode in memory;
+:8. Output\nwrite class files;
+:9. Finalization\nclean up;
+stop
+....
+
 Generally speaking, there is more type information available later in
 the phases. If your transformation is concerned with reading the AST,
 then a later phase where information is more plentiful might be a good
