@@ -1988,6 +1988,47 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12518, GROOVY-12522: extension methods as the accessors, which the class overrides
+    @Test
+    void testSuperPropertyIncrementAndCompoundAssignmentThroughExtensionMethods() {
+        assertScript '''
+            import java.util.function.Supplier
+
+            class Text extends File {
+                Text(File file) { super(file.path) }
+                String getText() { 'own' }
+                void setText(String s) { throw new UnsupportedOperationException(s) }
+                String test() {
+                    super.text = 'a'
+                    super.text += 'b'
+                    super.text++
+                    def c = { -> super.text += 'c' }
+                    c()
+                    Supplier<String> lambda = () -> super.text += 'd'
+                    lambda.get()
+                    new File(path).getText('UTF-8')
+                }
+                class Inner {
+                    String test() {
+                        Text.super.text += 'e'
+                        def c = { -> Text.super.text += 'f' }
+                        c()
+                        new File(Text.this.path).getText('UTF-8')
+                    }
+                }
+            }
+            def file = File.createTempFile('text', '.txt')
+            try {
+                def text = new Text(file)
+                assert text.test() == 'accd'
+                assert new Text.Inner(text).test() == 'accdef'
+                assert text.text == 'own'
+            } finally {
+                file.delete()
+            }
+        '''
+    }
+
     @Test
     void testPrivateFieldAccessInClosure1() {
         assertScript '''
