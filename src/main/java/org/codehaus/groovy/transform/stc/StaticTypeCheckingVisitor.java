@@ -5218,16 +5218,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else {
             prepareFinalFieldFlow(node.getDeclaringClass());
         }
-        if (!extension.beforeVisitMethod(node)) {
-            ErrorCollector collector = node.getNodeMetaData(ERROR_COLLECTOR);
-            if (collector != null) {
-                typeCheckingContext.getErrorCollector().addCollectorContents(collector);
-            } else {
-                startMethodInference(node, typeCheckingContext.getErrorCollector());
+        // GROOVY-12901: the extensions of the method receive its before and after events, too
+        doWithTypeCheckingExtensions(node, method -> {
+            if (!extension.beforeVisitMethod(method)) {
+                ErrorCollector collector = method.getNodeMetaData(ERROR_COLLECTOR);
+                if (collector != null) {
+                    typeCheckingContext.getErrorCollector().addCollectorContents(collector);
+                } else {
+                    startMethodInference(method, typeCheckingContext.getErrorCollector());
+                }
+                method.removeNodeMetaData(ERROR_COLLECTOR);
             }
-            node.removeNodeMetaData(ERROR_COLLECTOR);
-        }
-        extension.afterVisitMethod(node);
+            extension.afterVisitMethod(method);
+        });
     }
 
     /**
