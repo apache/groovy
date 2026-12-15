@@ -282,6 +282,73 @@ final class AsyncAwaitTest {
         '''
     }
 
+    // GROOVY-12893
+    @Test
+    void testScopeFailFastWhenTheBodyHasAlreadyReturned() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+
+            def release = new CountDownLatch(1)   // lets the sibling finish when the test is done
+            def caught = null
+            def waiter = Thread.startDaemon {
+                try {
+                    AsyncScope.withScope { scope ->
+                        scope.async { release.await(); 'sibling' }
+                        scope.async { Thread.sleep(100); throw new RuntimeException('early') }
+                        // the body returns at once, so withScope is already closing the scope
+                        // when the second task fails
+                    }
+                } catch (RuntimeException e) {
+                    caught = e
+                }
+            }
+            try {
+                waiter.join(5000)
+                assert caught?.message == 'early'
+            } finally {
+                release.countDown()
+            }
+        '''
+    }
+
+    // GROOVY-12893
+    @Test
+    void testScopeFailFastInterruptsTheSiblings() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.TimeUnit
+            import static groovy.test.GroovyAssert.shouldFail
+
+            def siblingStarted = new CountDownLatch(1)
+            def siblingInterrupted = new CountDownLatch(1)
+            def release = new CountDownLatch(1)   // lets the sibling finish when the test is done
+            try {
+                shouldFail(RuntimeException) {
+                    AsyncScope.withScope { scope ->
+                        scope.async {
+                            siblingStarted.countDown()
+                            try {
+                                release.await()
+                            } catch (InterruptedException e) {
+                                siblingInterrupted.countDown()
+                            }
+                        }
+                        def failing = scope.async {
+                            siblingStarted.await()
+                            throw new RuntimeException('early')
+                        }
+                        await failing   // the body is still running when the failure arrives
+                    }
+                }
+                assert siblingInterrupted.await(5, TimeUnit.SECONDS)
+            } finally {
+                release.countDown()
+            }
+        '''
+    }
+
     @Test
     void testScopeWaitsForAllChildren() {
         assertScript '''

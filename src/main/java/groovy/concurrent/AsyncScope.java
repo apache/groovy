@@ -44,8 +44,10 @@ import java.util.function.Supplier;
  * <p>
  * By default, the scope uses a <b>fail-fast</b> policy: when any child
  * task completes exceptionally, all sibling tasks are cancelled
- * immediately. The first failure becomes the primary exception;
- * subsequent failures are added as suppressed exceptions.
+ * immediately, even if the body has already returned and the scope is
+ * waiting for them, and a sibling that is running is interrupted. The
+ * first failure becomes the primary exception; subsequent failures are
+ * added as suppressed exceptions.
  * <p>
  * A failure is rethrown as the exception the task threw, including a
  * checked exception, as {@code await} does.
@@ -107,7 +109,7 @@ public interface AsyncScope extends AutoCloseable {
     int getChildCount();
 
     /**
-     * Cancels all child tasks.
+     * Cancels all child tasks, interrupting those that are running.
      */
     void cancelAll();
 
