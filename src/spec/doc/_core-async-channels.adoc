@@ -94,6 +94,44 @@ subscriber the same way.
 composition method returns a new channel connected to the source
 by a background task.
 
+.The composition methods, each arrow a background task moving values from one channel to another
+[plantuml, ChannelComposition, svg, opts=inline, alt="Four small pipelines. filter and map: source goes through filter, keeping values over 50, to a new channel, which goes through map, doubling each value, to pipeline. merge: channelA and channelB both feed one merged channel. split: orders feeds highPriority with the values whose priority is over 5, and normal with the rest. tap: source feeds output with every value, and monitor with a copy of each."]
+....
+!pragma layout smetana
+hide stereotype
+left to right direction
+skinparam nodesep 12
+skinparam ranksep 50
+rectangle "tap" {
+  queue "source" as ts <<info>>
+  queue "monitor" as tm <<good>>
+  queue "output" as to <<good>>
+  ts --> tm : a copy of each
+  ts --> to : every value
+}
+rectangle "split" {
+  queue "orders" as so <<info>>
+  queue "normal" as sn <<good>>
+  queue "highPriority" as sh <<good>>
+  so --> sn : the rest
+  so --> sh : it.priority > 5
+}
+rectangle "merge" {
+  queue "channelA" as ma <<info>>
+  queue "channelB" as mb <<info>>
+  queue "merged" as mm <<good>>
+  ma --> mm
+  mb --> mm
+}
+rectangle "filter and map" {
+  queue "source" as fs <<info>>
+  queue "new channel" as fm
+  queue "pipeline" as fp <<good>>
+  fs --> fm : filter { it > 50 }
+  fm --> fp : map { it * 2 }
+}
+....
+
 === filter
 
 [source,groovy]
