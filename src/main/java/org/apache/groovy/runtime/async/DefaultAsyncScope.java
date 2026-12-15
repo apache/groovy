@@ -73,6 +73,8 @@ public final class DefaultAsyncScope implements AsyncScope {
     private final Set<CompletableFuture<?>> interruptedRunners = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<DefaultAsyncScope> childScopes = new ArrayList<>();
     private boolean closed;
+    // set by the first child that fails in a fail-fast scope: a child launched after it is not run
+    private boolean failed;
     private final Executor executor;
     private final boolean failFast;
     private final AsyncScope parent;
@@ -81,7 +83,8 @@ public final class DefaultAsyncScope implements AsyncScope {
      * Creates a scope that runs children on {@code executor}.
      * {@code executor} must be non-null. When {@code failFast} is true, a child that
      * completes with an error cancels the other registered children with interrupt,
-     * also while {@link #close()} is waiting for them. The parent is {@link #current()}. When that
+     * also while {@link #close()} is waiting for them, and a child launched after that
+     * failure is not run. The parent is {@link #current()}. When that
      * parent is a {@code DefaultAsyncScope} and is not closed, this scope is registered
      * as its child. No task is started here.
      *
@@ -229,12 +232,20 @@ public final class DefaultAsyncScope implements AsyncScope {
                 throw new IllegalStateException(
                         "AsyncScope is closed — cannot launch new tasks");
             }
+            if (failFast && failed) {
+                // a sibling has already failed: the task is not run
+                cf.cancel(true);
+                return GroovyPromise.of(cf);
+            }
             pruneCompleted();
             children.add(cf);
             if (failFast) {
                 cf.whenComplete((v, err) -> {
                     if (err != null) {
                         synchronized (lock) {
+                            if (!(AsyncSupport.unwrap(err) instanceof CancellationException)) {
+                                failed = true;
+                            }
                             // also once closed: close() may be waiting for the siblings
                             cancelAllLocked();
                         }
