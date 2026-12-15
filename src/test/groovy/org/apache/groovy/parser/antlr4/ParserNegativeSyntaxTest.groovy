@@ -2174,9 +2174,9 @@ final class ParserNegativeSyntaxTest {
             |    }
             |}
             |'''.stripMargin(), '''\
-            |Missing ')' @ line 5, column 26.
+            |Unexpected input: '(' @ line 5, column 21.
             |                   for (int i=0; i<fields.size(); i++) {
-            |                            ^
+            |                       ^
             |
             |1 error'''.stripMargin())
     }
@@ -4025,6 +4025,22 @@ final class ParserNegativeSyntaxTest {
             |1 error
             |'''.stripMargin()
         expectContains 'foo { a(b(1))\n  (int 5 }', "Missing ')' @ line 2, column 8."
+    }
+
+    // GROOVY-12892
+    @Test
+    void 'closed group the parser failed at is not a missing paren'() {
+        // `(int i` reads as a cast, but the group it opens is closed
+        expectParseError '[1, 2].\n    for (int i = 0; i < 2; i++) {}', '''\
+            |Unexpected input: '(' @ line 2, column 9.
+            |       for (int i = 0; i < 2; i++) {}
+            |           ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains '[].for (int i = 0; i < 2; i++) {}', "Unexpected input: '(' @ line 1, column 8."
+        // a cast that really is unclosed in there is still reported
+        expectContains 'println ((int 123)', "Missing ')' @ line 1, column 15."
     }
 
     // GROOVY-12695: a primitive type name where a variable name belongs is named,

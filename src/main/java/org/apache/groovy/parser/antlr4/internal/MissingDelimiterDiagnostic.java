@@ -390,8 +390,10 @@ final class MissingDelimiterDiagnostic {
      * The parser names the opener of a group whose content it cannot accept, so
      * in {@code println ((int 123)} the offending token is the first {@code (}
      * and the unclosed cast is inside it.  When every group in there is closed,
-     * as in {@code println ((1 +* 2) + foo(bar(1)))}, no closer is missing and
-     * what follows the offending token is not at fault.
+     * as in {@code println ((1 +* 2) + foo(bar(1)))}, no closer is missing, so
+     * neither the offending token nor what follows it is at fault: the index
+     * before the offending token.  That rules out the opener itself, which
+     * reads as a cast in {@code for (int i = 0; ...)} too.
      * {@link Integer#MAX_VALUE} when the exception does not say or the group is
      * never closed, so that nothing is ruled out.
      */
@@ -418,7 +420,7 @@ final class MissingDelimiterDiagnostic {
                     closerMissing = true;
                 }
                 if (open.isEmpty()) {
-                    return closerMissing ? t.getTokenIndex() : offending.getTokenIndex();
+                    return closerMissing ? t.getTokenIndex() : offending.getTokenIndex() - 1;
                 }
             }
         }
