@@ -450,6 +450,35 @@ for await (msg in sub2) { println "Sub2: $msg" }
 
 Late subscribers only receive messages sent after they subscribe.
 
+.The example above, with a late subscriber added
+[plantuml, BroadcastChannel, svg, opts=inline, alt="A sequence diagram. sub1 and sub2 subscribe. The producer sends hello, and the broadcast puts a copy in each subscriber's buffer; the send completes once both have accepted it. A late subscriber then subscribes. The producer sends world, which goes to sub1, sub2 and the late subscriber. The producer closes the broadcast, which closes every subscriber; the late subscriber received only world."]
+....
+!pragma layout smetana
+hide footbox
+hide stereotype
+participant "producer" as p
+participant "BroadcastChannel" as b <<accent>>
+participant "sub1" as s1
+participant "sub2" as s2
+participant "late subscriber" as s3
+b <- s1 : subscribe()
+b <- s2 : subscribe()
+p -> b : send('hello')
+b -> s1 : 'hello'
+b -> s2 : 'hello'
+note over b : the send completes once every\nsubscriber has accepted the value
+b <- s3 : subscribe()
+p -> b : send('world')
+b -> s1 : 'world'
+b -> s2 : 'world'
+b -> s3 : 'world'
+p -> b : close()
+b -> s1 : close
+b -> s2 : close
+b -> s3 : close
+note over s3 : received only 'world'
+....
+
 === Flow.Publisher interop
 
 A `BroadcastChannel` can also be exposed as a `java.util.concurrent.Flow.Publisher`
