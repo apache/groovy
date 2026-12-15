@@ -23,8 +23,12 @@ import groovy.concurrent.Awaitable;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -62,6 +66,11 @@ public final class DefaultAsyncScope implements AsyncScope {
 
     private final Object lock = new Object();
     private final List<CompletableFuture<?>> children = new ArrayList<>();
+    // the thread running each child that has started and not yet finished, so that cancelling
+    // the child can interrupt it: CompletableFuture.cancel ignores mayInterruptIfRunning
+    private final Map<CompletableFuture<?>, Thread> runners = new IdentityHashMap<>();
+    // the children whose runner this scope has interrupted, so only that interrupt is cleared
+    private final Set<CompletableFuture<?>> interruptedRunners = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<DefaultAsyncScope> childScopes = new ArrayList<>();
     private boolean closed;
     private final Executor executor;
@@ -72,7 +81,7 @@ public final class DefaultAsyncScope implements AsyncScope {
      * Creates a scope that runs children on {@code executor}.
      * {@code executor} must be non-null. When {@code failFast} is true, a child that
      * completes with an error cancels the other registered children with interrupt,
-     * unless the scope is already closed. The parent is {@link #current()}. When that
+     * also while {@link #close()} is waiting for them. The parent is {@link #current()}. When that
      * parent is a {@code DefaultAsyncScope} and is not closed, this scope is registered
      * as its child. No task is started here.
      *
@@ -156,7 +165,7 @@ public final class DefaultAsyncScope implements AsyncScope {
             scopeSnapshot = new ArrayList<>(childScopes);
         }
         for (CompletableFuture<?> child : taskSnapshot) {
-            child.cancel(true);
+            cancel(child);
         }
         for (DefaultAsyncScope child : scopeSnapshot) {
             child.cancelAll();
@@ -226,7 +235,8 @@ public final class DefaultAsyncScope implements AsyncScope {
                 cf.whenComplete((v, err) -> {
                     if (err != null) {
                         synchronized (lock) {
-                            if (!closed) cancelAllLocked();
+                            // also once closed: close() may be waiting for the siblings
+                            cancelAllLocked();
                         }
                     }
                 });
@@ -235,11 +245,33 @@ public final class DefaultAsyncScope implements AsyncScope {
 
         try {
             executor.execute(() -> {
+                synchronized (lock) {
+                    if (cf.isDone()) return; // cancelled before it started
+                    runners.put(cf, Thread.currentThread());
+                }
+                T result = null;
+                Throwable failure = null;
                 try {
-                    T result = withCurrent(this, task);
-                    cf.complete(result);
+                    result = withCurrent(this, task);
                 } catch (Throwable t) {
-                    cf.completeExceptionally(t);
+                    failure = t;
+                } finally {
+                    boolean interruptedByScope;
+                    synchronized (lock) {
+                        runners.remove(cf);
+                        interruptedByScope = interruptedRunners.remove(cf);
+                    }
+                    // no cancel can interrupt this thread from here on; clear the scope's own
+                    // interrupt, which may have come too late for the task, so that it cannot
+                    // reach whatever the thread runs next
+                    if (interruptedByScope) {
+                        Thread.interrupted();
+                    }
+                }
+                if (failure == null) {
+                    cf.complete(result);
+                } else {
+                    cf.completeExceptionally(failure);
                 }
             });
         } catch (RuntimeException | Error e) {
@@ -255,7 +287,22 @@ public final class DefaultAsyncScope implements AsyncScope {
 
     private void cancelAllLocked() {
         for (CompletableFuture<?> child : children) {
-            child.cancel(true);
+            cancel(child);
+        }
+    }
+
+    /**
+     * Cancels a child and interrupts the thread running it, if it has started.
+     */
+    private void cancel(CompletableFuture<?> child) {
+        if (child.cancel(true)) {
+            synchronized (lock) {
+                Thread runner = runners.get(child);
+                if (runner != null) {
+                    interruptedRunners.add(child);
+                    runner.interrupt();
+                }
+            }
         }
     }
 
