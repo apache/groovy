@@ -457,6 +457,18 @@ final class OpenClosureTest {
         }
     }
 
+    // GROOVY-12840
+    @Test
+    void multipleAssignmentToLocalsPacksOpenAndWritesTheLocals() {
+        // the targets are locals of the method, whatever their names; the free name read beside them
+        // is what makes the closure an open one
+        ['foo', 'owner', 'delegate'].each { String name ->
+            String src = "class H { def free = 3; def run() { def $name = 0, other = 0; def c = { -> ($name, other) = [1, free] }; c(); [$name, other] } }"
+            assertPacksOpen(src)
+            assertEquals([[1, 3], [1, 3]], bothWays(src, 'new H().run()'), name)
+        }
+    }
+
     @Test
     void pureCoreIsATemplateOverResolvers() {
         // the "free variables as input" reading: the SAME hoisted body under two different
