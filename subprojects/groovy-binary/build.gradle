@@ -46,6 +46,33 @@ tasks.named('asciidoctor') {
             reldir_groovysh: '.'
 }
 
+// The book's index.adoc pulls its chapters, and the code they show, from across the repository
+// with include::, which Gradle cannot see. Its tasks therefore also take as inputs every file the
+// includes reach, followed from index.adoc when the inputs are checked, and the doc directories
+// whose images the chapters show; otherwise a chapter-only change leaves the book stale.
+def bookIndex = file('src/spec/doc/index.adoc')
+def bookIncludes = providers.provider {
+    Set<File> seen = []
+    List<File> todo = [bookIndex]
+    while (todo) {
+        File adoc = todo.pop()
+        if (!seen.add(adoc) || !adoc.name.endsWith('.adoc')) continue
+        (adoc.getText('UTF-8') =~ /(?m)^\s*include::([^\[]+)\[/).each { match, target ->
+            File included = new File(adoc.parentFile, target).canonicalFile
+            if (included.file) todo << included
+        }
+    }
+    seen
+}
+def bookDocDirs = files(rootProject.file('src/spec/doc'),
+        rootProject.file('subprojects').listFiles().collect { new File(it, 'src/spec/doc') }.findAll { it.directory })
+['asciidoctor', 'asciidoctorPdf'].each { name ->
+    tasks.named(name) {
+        inputs.files(bookIncludes).withPropertyName('bookIncludes').withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.files(bookDocDirs).withPropertyName('bookDocDirs').withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+}
+
 distribution {
     docs ':', 'org.codehaus.groovy.runtime.ArrayGroovyMethods',
             'org.codehaus.groovy.runtime.DefaultGroovyMethods',
