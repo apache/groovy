@@ -53,7 +53,7 @@ In Java, the `Component` class is essential as it provides the type used for bot
 
 For our purposes, we will assemble the following hierarchy of components.
 
-[plantuml, CompositeComponents, png]
+[plantuml, CompositeComponents, svg, opts=inline, alt="An object tree. The root holds leaf A, comp B and leaf C, and comp B holds leaf B1 and leaf B2."]
 ....
 !pragma layout smetana
 object root
