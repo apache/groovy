@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797233043365,
+  "lastUpdate": 1797319215106,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8460,6 +8460,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.hidden",
             "value": 873,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1619,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "5890ac887ae2e09c4e3a05c5352d397e98862014",
+          "message": "GROOVY-12892: do not report the closed group the parser failed at as a missing ')'\n\nWhen the parser fails at the opener of a group that is closed, the opener\nitself was still taken for an unclosed cast: in `[].for (int i = 0; ...)`\nthe `(int i` of the loop was reported as `Missing ')'`. Leave the opener\nout as well as what follows it, so the error is reported where the parser\nfails, as for `[].for(1;2;3)`.",
+          "timestamp": "2026-12-15T06:19:34Z",
+          "url": "https://github.com/apache/groovy/commit/5890ac887ae2e09c4e3a05c5352d397e98862014"
+        },
+        "date": 1797319214539,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4143,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 442,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 874,
             "unit": "classes"
           },
           {
