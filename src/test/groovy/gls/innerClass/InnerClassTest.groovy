@@ -3080,11 +3080,13 @@ final class InnerClassTest {
         """
     }
 
-    // GROOVY-12514: 'Type.this.name' within an inner subclass reads what 'this.name' reads
+    // GROOVY-12514: 'Type.this.name' within an inner subclass reads and writes what 'this.name' reads and writes
     @ParameterizedTest
     @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
     void testQualifiedThisOfCurrentInnerSubclass(String mode) {
         assertScript """
+            import java.util.function.Supplier
+
             $mode
             class Base {
                 private String z
@@ -3098,14 +3100,23 @@ final class InnerClassTest {
                         [Sub.this.z, this.z, { -> Sub.this.z }(), (() -> Sub.this.z)(),
                          Sub.this.pub, Sub.this.prop, { -> Sub.this.prop }(), Sub.this.toString()]
                     }
-                    List write() { Sub.this.z = 'w'; [z0, Base.this.z0] }
+                    List write() {
+                        List log = []
+                        Sub.this.z = 'w'; log << [z0, Base.this.z0]
+                        def c = { -> Sub.this.z = 'c' }; c(); log << [z0, Base.this.z0]
+                        Supplier<String> l = () -> Sub.this.z = 'l'; l.get(); log << [z0, Base.this.z0]
+                        def d = { -> Sub.this.z += '+' }; d(); log << [z0, Base.this.z0]
+                        Sub.this.pub = 'p'; Sub.this.prop = 'q'; log << [pub, prop, Base.this.pub, Base.this.prop]
+                        def e = { -> Sub.this.pub = 'pc'; Sub.this.prop = 'qc' }; e(); log << [pub, prop]
+                        Supplier<String> m = () -> Sub.this.prop = 'ql'; m.get(); log << [pub, prop, Base.this.pub, Base.this.prop]
+                    }
                     String toString() { 's' }
                 }
                 List test() { [new Sub('inner').read(), new Sub('inner').write()] }
             }
             assert new Base('outer').test() == [
                 ['outer', 'outer', 'outer', 'outer', 'inner', 'inner', 'inner', 's'],
-                ['inner', 'w']
+                [['inner', 'w'], ['inner', 'c'], ['inner', 'l'], ['inner', 'l+'], ['p', 'q', 'outer', 'outer'], ['pc', 'qc'], ['pc', 'ql', 'outer', 'outer']]
             ]
         """
     }
@@ -3324,14 +3335,16 @@ final class InnerClassTest {
             class Base {
                 String q = 'q:base'
                 protected String x = 'x:base'
+                int n = 1
                 String m() { 'm:base' }
                 String getP() { 'p:base' }
-                String base() { q + ',' + x }
+                String base() { q + ',' + x + ',' + n }
             }
             $mode
             class Outer extends Base {
                 String q = 'q:outer'
                 protected String x = 'x:outer'
+                int n = 100
                 String m() { 'm:outer' }
                 String getP() { 'p:outer' }
                 class In {
@@ -3339,6 +3352,12 @@ final class InnerClassTest {
                         List read = [Outer.super.q, Outer.super.@x, Outer.super.m(), Outer.super.p, { -> Outer.super.q + Outer.super.m() }()]
                         Outer.super.q = 'q:w'
                         Outer.super.@x = 'x:w'
+                        Outer.super.n++
+                        Outer.super.n += 10
+                        ++Outer.super.n
+                        Outer.super.n--
+                        def c = { -> Outer.super.n += 100 }
+                        c()
                         read + [Outer.this.base()]
                     }
                 }
@@ -3346,12 +3365,61 @@ final class InnerClassTest {
             class Sub extends Outer {
                 String q = 'q:sub'
                 protected String x = 'x:sub'
+                int n = 1000
                 String m() { 'm:sub' }
                 String getP() { 'p:sub' }
             }
+            class Mid extends Outer {
+                int n = 500
+                String m() { 'm:mid' }
+                String getP() { 'p:mid' }
+            }
+            class Deep extends Mid {
+            }
             def sub = new Sub()
-            assert new Outer.In(sub).test() == ['q:base', 'x:base', 'm:base', 'p:base', 'q:basem:base', 'q:w,x:w']
-            assert [sub.q, sub.@x] == ['q:sub', 'x:sub']
+            assert new Outer.In(sub).test() == ['q:base', 'x:base', 'm:base', 'p:base', 'q:basem:base', 'q:w,x:w,112']
+            assert [sub.q, sub.@x, sub.n] == ['q:sub', 'x:sub', 1000]
+            def deep = new Deep()
+            assert new Outer.In(deep).test() == ['q:base', 'x:base', 'm:base', 'p:base', 'q:basem:base', 'q:w,x:w,112']
+            assert [deep.q, deep.n, deep.m(), deep.p] == ['q:outer', 500, 'm:mid', 'p:mid']
+        """
+    }
+
+    // GROOVY-12514, GROOVY-12517, GROOVY-12519: 'N.super.sm()' and 'Outer.super.sm()' call the static method of the superclass that the class hides
+    @ParameterizedTest
+    @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testQualifiedSuperOfOuterClassWithHiddenStaticMethod(String mode) {
+        assertScript """
+            import java.util.function.Supplier
+
+            class Base {
+                static String sm() { 'sm:base' }
+                static String getSq() { 'sq:base' }
+            }
+            $mode
+            class Outer extends Base {
+                static String sm() { 'sm:outer' }
+                static String getSq() { 'sq:outer' }
+                class In {
+                    List test() {
+                        def c = { -> Outer.super.sm() }
+                        Supplier<String> l = () -> Outer.super.sm()
+                        [Outer.super.sm(), c(), l.get(), Outer.super.sq, { -> Outer.super.sq }()]
+                    }
+                }
+                List anonymous() {
+                    new Object() {
+                        List test() { [Outer.super.sm(), { -> Outer.super.sm() }()] }
+                    }.test()
+                }
+                static class N extends Base {
+                    static String sm() { 'sm:n' }
+                    List test() { [N.super.sm(), { -> N.super.sm() }(), N.super.sq] }
+                }
+            }
+            assert new Outer.In(new Outer()).test() == ['sm:base', 'sm:base', 'sm:base', 'sq:base', 'sq:base']
+            assert new Outer().anonymous() == ['sm:base', 'sm:base']
+            assert new Outer.N().test() == ['sm:base', 'sm:base', 'sq:base']
         """
     }
 
