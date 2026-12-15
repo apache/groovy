@@ -90,8 +90,8 @@ public class ParameterTypes {
      * @param pt the array of cached parameter types
      */
     protected final void setParametersTypes(CachedClass[] pt) {
-        this.parameterTypes = pt;
         isVargsMethod = pt.length > 0 && pt[pt.length - 1].isArray;
+        this.parameterTypes = pt;
     }
 
     /**
