@@ -419,6 +419,7 @@ svg[data-diagram-type] [fill="#E3EFF5"] { fill: var(--diagram-info-bg); }
 svg[data-diagram-type] [fill="#E6F4E8"] { fill: var(--diagram-good-bg); }
 svg[data-diagram-type] [fill="#FBE5E1"] { fill: var(--diagram-bad-bg); }
 svg[data-diagram-type] [fill="#FDEBDD"] { fill: var(--diagram-accent-bg); }
+svg[data-diagram-type] [style*="stroke:#000000"],
 svg[data-diagram-type] [style*="stroke:#181818"],
 svg[data-diagram-type] [style*="stroke:#222222"] { stroke: var(--text-main) !important; }
 svg[data-diagram-type] [style*="stroke:#245F78"] { stroke: var(--heading-accent) !important; }
