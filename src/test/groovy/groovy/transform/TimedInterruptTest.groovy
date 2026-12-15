@@ -70,6 +70,48 @@ final class TimedInterruptTest {
         '''
     }
 
+    // GROOVY-12900
+    @Test
+    void testRecord() {
+        assertScript shell, '''
+            @TimedInterrupt(5L)
+            record Point(int x, int y) {
+                String report() {
+                    "$x, $y"
+                }
+            }
+
+            def p = new Point(1, 2)
+            assert p.toString() == 'Point[x=1, y=2]'
+            assert p == new Point(1, 2)
+            assert p.report() == '1, 2'
+        '''
+    }
+
+    // GROOVY-12900
+    @Test
+    void testDeclaredMethodOfRecordIsVisited() {
+        assertScript shell, '''
+            import java.util.concurrent.*
+            import static groovy.test.GroovyAssert.shouldFail
+
+            @TimedInterrupt(applyToAllClasses=false, value=1L, unit=TimeUnit.MILLISECONDS)
+            record Point(int x, int y) {
+                String report() {
+                    "$x, $y"
+                }
+            }
+
+            def p = new Point(1, 2)
+            sleep 50
+            def err = shouldFail(TimeoutException) {
+                p.report()
+            }
+            assert err.message.contains('Execution timed out after 1 milliseconds')
+            assert p.toString() == 'Point[x=1, y=2]'
+        '''
+    }
+
     @Test
     void testStaticMethodIsNotVisited() {
         assertScript shell, '''
