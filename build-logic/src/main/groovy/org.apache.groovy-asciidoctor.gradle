@@ -39,8 +39,30 @@ configurations {
     asciidocExtensions
 }
 
-tasks.withType(AbstractAsciidoctorTask).configureEach {
+/**
+ * Every file reached by following the include:: directives from the given AsciiDoc files,
+ * transitively, the given files among them. Gradle cannot see these includes, which bring in
+ * other documents and the example code they show, so a task that does not declare them as
+ * inputs stays up to date, or is restored stale from the build cache, when only they change.
+ */
+def includedFiles = { Collection<File> documents ->
+    Set<File> seen = []
+    List<File> todo = documents.collect { it.canonicalFile }
+    while (todo) {
+        File file = todo.pop()
+        if (!seen.add(file) || !file.name.endsWith('.adoc')) continue
+        (file.getText('UTF-8') =~ /(?m)^\s*include::([^\[]+)\[/).each { match, target ->
+            File included = new File(file.parentFile, target).canonicalFile
+            if (included.file) todo << included
+        }
+    }
+    seen
+}
+
+tasks.withType(AbstractAsciidoctorTask).configureEach { task ->
     outputs.cacheIf { true }
+    inputs.files(providers.provider { includedFiles(task.sourceFileTree.files) })
+            .withPropertyName('includedFiles').withPathSensitivity(PathSensitivity.RELATIVE)
     usesService(ConcurrentExecutionControlBuildService.restrict(AbstractAsciidoctorTask, gradle))
     configurations 'asciidocExtensions'
     jvm {
