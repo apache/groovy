@@ -512,6 +512,34 @@ prints:
 include::../test/TraitsSpecificationTest.groovy[tags=alternatehandler_output,indent=0]
 ----
 
+.Where each message goes in the two classes, with what each trait prints
+[plantuml, StackableTraits, svg, opts=inline, alt="A sequence diagram of the two classes. In Handler, the last declared trait, LoggingHandler, gets each message first: it prints Seeing foo and calls super.on, which reaches SayHandler; SayHandler passes foo on to DefaultHandler, which prints Received foo, but answers sayHello itself, printing I say Hello!. In AlternateHandler, SayHandler comes first: it passes foo on to LoggingHandler, which prints Seeing foo and calls super.on, reaching DefaultHandler, which prints Received foo; sayHello is answered by SayHandler alone, so nothing logs it."]
+....
+hide footbox
+participant "caller" as c
+participant LoggingHandler as L
+participant SayHandler as S
+participant DefaultHandler as D
+== Handler implements DefaultHandler, SayHandler, LoggingHandler ==
+c -> L : on('foo')
+note over L : Seeing foo with payload [:]
+L -> S : super.on
+S -> D : super.on
+note over D : Received foo with payload [:]
+c -> L : on('sayHello')
+note over L : Seeing sayHello with payload [:]
+L -> S : super.on
+note over S : I say Hello!
+== AlternateHandler implements DefaultHandler, LoggingHandler, SayHandler ==
+c -> S : on('foo')
+S -> L : super.on
+note over L : Seeing foo with payload [:]
+L -> D : super.on
+note over D : Received foo with payload [:]
+c -> S : on('sayHello')
+note over S : I say Hello!
+....
+
 The reason is that now, since the `SayHandler` consumes the message without calling `super`, the logging handler is
 not called anymore.
 
