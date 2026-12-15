@@ -18,6 +18,7 @@
  */
 package org.codehaus.groovy.runtime;
 
+import groovy.concurrent.AsyncChannel;
 import groovy.io.GroovyPrintWriter;
 import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
@@ -16428,6 +16429,20 @@ public class DefaultGroovyMethods extends DefaultGroovyMethodsSupport {
         List accept = new ArrayList();
         List reject = new ArrayList();
         return split(closure, accept, reject, InvokerHelper.asIterator(self));
+    }
+
+    /**
+     * Splits the values of a channel into two new channels based on the closure condition.
+     * A Groovy-friendly variant of {@link AsyncChannel#split(java.util.function.Predicate)}.
+     *
+     * @param self    an AsyncChannel
+     * @param closure a closure condition
+     * @return a list of two channels: [matching, non-matching]
+     * @since 6.0.2
+     */
+    public static <T> List<AsyncChannel<T>> split(AsyncChannel<T> self, @ClosureParams(FirstParam.FirstGenericType.class) Closure closure) {
+        BooleanClosureWrapper bcw = new BooleanClosureWrapper(closure);
+        return self.split(bcw::call);
     }
 
     /**
