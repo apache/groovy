@@ -3868,7 +3868,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-10817: Incorrect line number reporting
-    @NotYetImplemented @Test
+    @Test
     void testGroovy10817() {
         def src = new String((            'LyoNCiAqIFRoaXMgc2NyaXB0IGlzIHJ1biB3aGVuIGEgc2tpbiBpcyBzZWxlY3RlZC4NCiAqIFRoZSBz' +
             'Y3JpcHQgcHJvZHVjZXMgdGhlIHVzZXIgaW50ZXJmYWNlLCBhbmQgY2FuIGJlIGVkaXRlZCB0byBhZGQg' +
