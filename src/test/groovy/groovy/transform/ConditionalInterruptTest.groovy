@@ -180,6 +180,34 @@ final class ConditionalInterruptTest {
         '''
     }
 
+    // GROOVY-12900
+    @Test
+    void testRecord() {
+        assertScript shell, '''
+            class Helper {
+                static boolean interrupt
+            }
+
+            @ConditionalInterrupt(applyToAllClasses=false, value={ Helper.interrupt })
+            record Point(int x, int y) {
+                String report() {
+                    "$x, $y"
+                }
+            }
+
+            def p = new Point(1, 2)
+            assert p.toString() == 'Point[x=1, y=2]'
+            assert p == new Point(1, 2)
+            assert p.report() == '1, 2'
+
+            Helper.interrupt = true
+            shouldFail(InterruptedException) {
+                p.report()
+            }
+            assert p.toString() == 'Point[x=1, y=2]'
+        '''
+    }
+
     @Test
     void testSharedContext() {
         assertScript shell, '''
