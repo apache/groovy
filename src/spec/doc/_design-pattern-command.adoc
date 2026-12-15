@@ -32,7 +32,7 @@ decouples swing code from receivers like buttons, menu items and panels.
 
 The class diagram showing the typical classes is:
 
-[plantuml, CommandClasses, png]
+[plantuml, CommandClasses, svg, opts=inline, alt="A class diagram. A client calls execute(String command) on the Command interface. Command1 implements it, and calls action1(args1) on Receiver1."]
 ....
 !pragma layout smetana
 skinparam nodesep 100
