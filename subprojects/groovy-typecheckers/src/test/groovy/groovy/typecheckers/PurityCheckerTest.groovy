@@ -712,4 +712,24 @@ final class PurityCheckerTest {
             assert w.toString() == 'x'
         '''
     }
+
+    // GROOVY-12901
+    @Test
+    void checker_of_a_method_in_a_type_checked_class() {
+        for (type in ['CompileStatic', 'TypeChecked']) {
+            def err = shouldFail new GroovyShell(), """
+                import groovy.transform.*
+
+                @$type
+                class Counter {
+                    int count = 0
+
+                    @Pure @$type(extensions = 'groovy.typecheckers.PurityChecker')
+                    int next() { count = 1; 0 }
+                }
+            """
+            assert err.message.contains("@Pure violation: field assignment to 'count'")
+            assert err.message.contains('1 error')
+        }
+    }
 }
