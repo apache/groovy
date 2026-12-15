@@ -1169,30 +1169,37 @@ public class ClosureWriter {
         return holder;
     }
 
-    /** Names assigned or incremented in the given code (declarations with initializers excluded). */
+    /**
+     * Names assigned, alone or as a target of a multiple assignment, or incremented in the given code
+     * (declarations with initializers excluded).
+     */
     private static Set<String> collectWrittenNames(final Statement code) {
         Set<String> written = new HashSet<>();
         if (code == null) return written;
         code.visit(new CodeVisitorSupport() { // descends into nested closures
             @Override public void visitBinaryExpression(final BinaryExpression be) {
                 if (Types.isAssignment(be.getOperation().getType())
-                        && !(be instanceof DeclarationExpression)
-                        && be.getLeftExpression() instanceof VariableExpression) {
-                    written.add(((VariableExpression) be.getLeftExpression()).getName());
+                        && !(be instanceof DeclarationExpression)) {
+                    Expression left = be.getLeftExpression();
+                    if (left instanceof TupleExpression tuple) { // (a, b) = list
+                        tuple.getExpressions().forEach(this::recordWrite);
+                    } else {
+                        recordWrite(left);
+                    }
                 }
                 super.visitBinaryExpression(be);
             }
             @Override public void visitPostfixExpression(final PostfixExpression pe) {
-                recordIncrement(pe.getExpression());
+                recordWrite(pe.getExpression());
                 super.visitPostfixExpression(pe);
             }
             @Override public void visitPrefixExpression(final PrefixExpression pe) {
-                recordIncrement(pe.getExpression());
+                recordWrite(pe.getExpression());
                 super.visitPrefixExpression(pe);
             }
-            private void recordIncrement(final Expression operand) {
-                if (operand instanceof VariableExpression) {
-                    written.add(((VariableExpression) operand).getName());
+            private void recordWrite(final Expression target) {
+                if (target instanceof VariableExpression ve) {
+                    written.add(ve.getName());
                 }
             }
         });
