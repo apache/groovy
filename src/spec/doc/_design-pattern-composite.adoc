@@ -27,7 +27,7 @@ The https://en.wikipedia.org/wiki/Composite_pattern[Composite Pattern] allows yo
 
 Consider this usage of the composite pattern where we want to call `toString()` on either `Leaf` or `Composite` objects.
 
-[plantuml, CompositeClasses, png]
+[plantuml, CompositeClasses, svg, opts=inline, alt="A class diagram. componentClient uses Component, which declares toString(). Leaf and Composite both extend Component, and a Composite holds any number of child Components."]
 ....
 !pragma layout smetana
 skinparam linetype ortho
