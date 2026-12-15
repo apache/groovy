@@ -295,7 +295,8 @@ final class MissingDelimiterDiagnostic {
      * <ul>
      *   <li>type is a built-in primitive / {@code void} (e.g. {@code (int 123)}), or</li>
      *   <li>the token after the type is a literal or {@code '('}
-     *       (e.g. {@code (Foo)1}, {@code (Foo)(x)})</li>
+     *       (e.g. {@code (Foo)1}, {@code (Foo)(x)}), where a {@code '('} only
+     *       counts in a group that is never closed: {@code (foo(x))} is a call</li>
      * </ul>
      * A {@code (} whose {@code )} precedes {@code failureStart} is skipped: the
      * parser accepted that group before anything went wrong, so it is
@@ -345,6 +346,9 @@ final class MissingDelimiterDiagnostic {
             if (nt == DOT || nt == LT || nt == LBRACK || nt == SAFE_INDEX) {
                 continue;
             }
+            if (!primitiveType && nt == LPAREN && skipBalanced(tokens, i, LPAREN, RPAREN) > 0) {
+                continue; // a call in closed parens: (bar(1))
+            }
             if (primitiveType || isHighConfidenceCastOperand(nt)) {
                 return new Hit(MSG_RPAREN, next);
             }
@@ -382,12 +386,14 @@ final class MissingDelimiterDiagnostic {
 
     /**
      * Token index of the last token the failure involves: the offending token
-     * or, when that opens a group, the end of the group.  The parser names the
-     * opener of a group whose content it cannot accept, so in
-     * {@code println ((int 123)} the offending token is the first {@code (}
-     * and the unclosed cast is inside it.  {@link Integer#MAX_VALUE} when the
-     * exception does not say or the group is never closed, so that nothing is
-     * ruled out.
+     * or, when that opens a group that lacks a closer, the end of the group.
+     * The parser names the opener of a group whose content it cannot accept, so
+     * in {@code println ((int 123)} the offending token is the first {@code (}
+     * and the unclosed cast is inside it.  When every group in there is closed,
+     * as in {@code println ((1 +* 2) + foo(bar(1)))}, no closer is missing and
+     * what follows the offending token is not at fault.
+     * {@link Integer#MAX_VALUE} when the exception does not say or the group is
+     * never closed, so that nothing is ruled out.
      */
     private static int failureEnd(final RecognitionException e, final List<Token> tokens) {
         Token offending = e == null ? null : e.getOffendingToken();
@@ -398,6 +404,7 @@ final class MissingDelimiterDiagnostic {
             return offending.getTokenIndex();
         }
         Deque<Integer> open = new ArrayDeque<>();
+        boolean closerMissing = false;
         for (Token t : tokens) {
             if (t.getTokenIndex() < offending.getTokenIndex()) {
                 continue;
@@ -408,10 +415,10 @@ final class MissingDelimiterDiagnostic {
             } else if (isCloseDelimiter(type)) {
                 // a closer of another kind ends the groups that lack theirs
                 while (!open.isEmpty() && !closes(open.pop(), type)) {
-                    // keep unwinding
+                    closerMissing = true;
                 }
                 if (open.isEmpty()) {
-                    return t.getTokenIndex();
+                    return closerMissing ? t.getTokenIndex() : offending.getTokenIndex();
                 }
             }
         }

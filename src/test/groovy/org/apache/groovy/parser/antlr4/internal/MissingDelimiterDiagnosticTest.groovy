@@ -456,7 +456,7 @@ final class MissingDelimiterDiagnosticTest {
     @Test
     void 'cast-like group inside the group that the offending token opens reports the paren'() {
         // the parser names the opener of a group whose content it cannot accept
-        ['((int 1)', '[(int 1]', '{ (int 1 }', '([(int 1)])'].each { source ->
+        ['((int 1)', '[(int 1]', '{ (int 1 }', '([(int 1])'].each { source ->
             def tokens = tokenStream(source)
             def opener = tokens.get(0)
             def one = findFirst(tokens) { it.type == IntegerLiteral }
@@ -465,6 +465,29 @@ final class MissingDelimiterDiagnosticTest {
             assertEquals "Missing ')'", hit.message, source
             assertEquals one.charPositionInLine, hit.at.charPositionInLine, source
         }
+    }
+
+    // GROOVY-12892
+    @Test
+    void 'cast-like group inside the closed group that the offending token opens is not at fault'() {
+        // no closer is missing in any of them, so `(bar(1`, `(int a` and
+        // `(bar 1` are not casts that lack theirs
+        ['((1 +* 2) + foo(bar(1)))', '{ (1 +* 2)\n foo(bar(1)) }', '(1 +* 2, foo((int a) -> a))', '[(1 +* 2), (bar 1)]'].each { source ->
+            def tokens = tokenStream(source)
+            assertNull MissingDelimiterDiagnostic.locate(tokens, stubException(setOf(COMMA), tokens.get(0))), source
+        }
+    }
+
+    // GROOVY-12892
+    @Test
+    void 'closed call in parens does not hide the unclosed cast after it'() {
+        def tokens = tokenStream('{ a(b(1))\n (int 5 }')
+        def five = findFirst(tokens) { it.text == '5' }
+        def hit = MissingDelimiterDiagnostic.locate(tokens, stubException(setOf(COMMA), tokens.get(0)))
+        assertNotNull hit
+        assertEquals "Missing ')'", hit.message
+        assertEquals five.line, hit.at.line
+        assertEquals five.charPositionInLine, hit.at.charPositionInLine
     }
 
     @Test
