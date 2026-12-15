@@ -156,6 +156,46 @@ include::../test/AsyncAwaitSpecTest.groovy[tags=all_settled,indent=0]
 | Hedged requests, graceful degradation with fallbacks
 |===
 
+The same three tasks under each combinator: task B fails after 100 ms, task C succeeds after 200 ms and task A
+after 300 ms.
+
+.When each combinator completes, and with what (times in milliseconds)
+[plantuml, AwaitableCombinators, svg, opts=inline, alt="A timing diagram of three tasks and the four combinators. Task B fails at 100 milliseconds, task C succeeds at 200 and task A at 300. all and any both throw B's error at 100. first returns C at 200. allSettled returns all three outcomes at 300."]
+....
+scale 100 as 125 pixels
+concise "task A" as A
+concise "task B" as B
+concise "task C" as C
+concise "all" as all
+concise "allSettled" as settled
+concise "any" as any
+concise "first" as first
+
+@0
+A is running
+B is running
+C is running
+all is waiting
+settled is waiting
+any is waiting
+first is waiting
+
+@100
+B is fails #FBE5E1
+all is "throws B's error" #FBE5E1
+any is "throws B's error" #FBE5E1
+
+@200
+C is "succeeds: C" #E6F4E8
+first is "returns C" #E6F4E8
+
+@300
+A is "succeeds: A" #E6F4E8
+settled is "returns all three outcomes" #E6F4E8
+
+@500
+....
+
 NOTE: `all` and `allSettled` accept an empty source list and complete with an
 empty result. `any` and `first` require at least one source (and reject `null`
 elements), throwing `IllegalArgumentException` otherwise — a "race" or "first
