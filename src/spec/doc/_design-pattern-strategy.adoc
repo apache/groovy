@@ -23,7 +23,7 @@
 
 The http://en.wikipedia.org/wiki/Strategy_pattern[Strategy Pattern] allows you to abstract away particular algorithms from their usage. This allows you to easily swap the algorithm being used without having to change the calling code. The general form of the pattern is:
 
-[plantuml, StrategyClasses, png]
+[plantuml, StrategyClasses, svg, opts=inline, alt="A class diagram. A Context holds a Strategy, which declares algorithmMethod(). ConcreteStrategy1 and ConcreteStrategy2 to ConcreteStrategyN implement it."]
 ....
 !pragma layout smetana
 hide fields
