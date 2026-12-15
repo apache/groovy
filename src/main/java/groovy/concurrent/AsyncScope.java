@@ -121,6 +121,12 @@ public interface AsyncScope extends AutoCloseable {
      * Closes the scope, waiting for all child tasks to complete.
      * If any child failed and fail-fast is enabled, remaining children
      * are cancelled and the first failure is rethrown.
+     * <p>
+     * As with {@code StructuredTaskScope.close()}, no child outlives the
+     * scope: a cancelled child is waited for until the thread running it
+     * has finished, so a task that ignores its interrupt delays the close.
+     * An interrupt of the closing thread does not end the wait; its
+     * interrupt status is restored when the close completes.
      *
      * @apiNote The failure is rethrown as itself, so this method can throw a
      * checked exception it does not declare; see the class documentation.
@@ -211,8 +217,8 @@ public interface AsyncScope extends AutoCloseable {
 
     /**
      * Creates a scope with a timeout. If the body does not complete within
-     * the specified duration, all child tasks are cancelled and the scope
-     * throws {@link TimeoutException}.
+     * the specified duration, all child tasks are cancelled and, once they
+     * have ended, the scope throws {@link TimeoutException}.
      *
      * @param timeout the maximum duration for the scope
      * @param body    the function to execute within the scope

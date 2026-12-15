@@ -207,6 +207,23 @@ public final class DefaultAsyncScope implements AsyncScope {
                 }
             }
         }
+        // As StructuredTaskScope.close does, wait for the threads of cancelled children
+        // too: cancelling a child interrupts its thread, but the task may not stop at once,
+        // or at all if it ignores the interrupt, and it must not outlive the scope. An
+        // interrupt does not end the wait; it is kept for the caller.
+        boolean interrupted = false;
+        synchronized (lock) {
+            while (!runners.isEmpty()) {
+                try {
+                    lock.wait();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
         // Deregister from parent
         if (parent instanceof DefaultAsyncScope parentScope) {
             parentScope.deregisterChildScope(this);
@@ -271,6 +288,7 @@ public final class DefaultAsyncScope implements AsyncScope {
                     synchronized (lock) {
                         runners.remove(cf);
                         interruptedByScope = interruptedRunners.remove(cf);
+                        lock.notifyAll(); // close() may be waiting for this thread
                     }
                     // no cancel can interrupt this thread from here on; clear the scope's own
                     // interrupt, which may have come too late for the task, so that it cannot
@@ -343,8 +361,8 @@ public final class DefaultAsyncScope implements AsyncScope {
 
     /**
      * Creates a scope with a timeout. If the body does not complete within
-     * the duration, all children are cancelled and {@link TimeoutException}
-     * is thrown.
+     * the duration, all children are cancelled and, once they have ended,
+     * {@link TimeoutException} is thrown.
      */
     public static <T> T withScopeTimeout(Executor executor, Duration timeout,
                                           Function<AsyncScope, T> body) throws TimeoutException {
