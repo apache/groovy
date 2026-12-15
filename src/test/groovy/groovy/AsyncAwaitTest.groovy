@@ -349,6 +349,62 @@ final class AsyncAwaitTest {
         '''
     }
 
+    // GROOVY-12895
+    @Test
+    void testScopeFailFastCancelsAChildLaunchedAfterTheFailure() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.atomic.AtomicBoolean
+
+            def release = new CountDownLatch(1)   // lets a late child that does run finish when the test is done
+            def lateRan = new AtomicBoolean()
+            def late = null
+            def caught = null
+            def waiter = Thread.startDaemon {
+                try {
+                    AsyncScope.withScope { scope ->
+                        def failing = scope.async { throw new RuntimeException('early') }
+                        try {
+                            await failing
+                        } catch (RuntimeException ignored) {
+                            // the failure has happened, so fail-fast has been triggered
+                        }
+                        late = scope.async { lateRan.set(true); release.await(); 'late' }
+                    }
+                } catch (RuntimeException e) {
+                    caught = e
+                }
+            }
+            try {
+                waiter.join(5000)
+                assert caught?.message == 'early'
+                assert late.isCancelled()
+                assert !lateRan.get()
+            } finally {
+                release.countDown()
+            }
+        '''
+    }
+
+    // GROOVY-12895
+    @Test
+    void testScopeWithoutFailFastRunsAChildLaunchedAfterAFailure() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import groovy.concurrent.Awaitable
+            import static groovy.test.GroovyAssert.shouldFail
+
+            def scope = AsyncScope.create(Awaitable.getExecutor(), false)
+            def failing = scope.async { throw new RuntimeException('early') }
+            shouldFail(RuntimeException) { await failing }
+            def late = scope.async { 'late' }
+            assert await(late) == 'late'
+            def e = shouldFail(RuntimeException) { scope.close() }
+            assert e.message == 'early'
+        '''
+    }
+
     @Test
     void testScopeWaitsForAllChildren() {
         assertScript '''
@@ -4879,19 +4935,17 @@ final class AsyncAwaitTest {
     void testSharedLaterFailureIsSuppressedOnce() {
         assertScript '''
             import groovy.concurrent.AsyncScope
+            import groovy.concurrent.Awaitable
             import static groovy.test.GroovyAssert.shouldFail
 
             def first = new IllegalStateException('first')
             def shared = new IllegalStateException('shared')
-            def e = shouldFail(IllegalStateException) {
-                AsyncScope.withScope { scope ->
-                    def a = scope.async { throw first }
-                    try { await a } catch (IllegalStateException ignored) { }
-                    scope.async { throw shared }
-                    scope.async { throw shared }
-                    null
-                }
-            }
+            // without fail-fast every child runs, and close() takes their failures in launch order
+            def scope = AsyncScope.create(Awaitable.getExecutor(), false)
+            scope.async { throw first }
+            scope.async { throw shared }
+            scope.async { throw shared }
+            def e = shouldFail(IllegalStateException) { scope.close() }
             assert e.is(first)
             assert e.suppressed as List == [shared]
 

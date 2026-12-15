@@ -45,9 +45,11 @@ import java.util.function.Supplier;
  * By default, the scope uses a <b>fail-fast</b> policy: when any child
  * task completes exceptionally, all sibling tasks are cancelled
  * immediately, even if the body has already returned and the scope is
- * waiting for them, and a sibling that is running is interrupted. The
- * first failure becomes the primary exception; subsequent failures are
- * added as suppressed exceptions.
+ * waiting for them, and a sibling that is running is interrupted. A task
+ * launched after the failure is not run: {@link #async(Supplier)} returns
+ * an {@link Awaitable} that is already cancelled. The first failure
+ * becomes the primary exception; subsequent failures are added as
+ * suppressed exceptions.
  * <p>
  * A failure is rethrown as the exception the task threw, including a
  * checked exception, as {@code await} does.
@@ -81,7 +83,9 @@ public interface AsyncScope extends AutoCloseable {
     /**
      * Launches a child task within this scope.
      * The task's lifetime is bound to the scope: when the scope is closed,
-     * all incomplete child tasks are cancelled.
+     * all incomplete child tasks are cancelled. In a fail-fast scope where a
+     * child has already failed, the task is not run, and the returned
+     * {@code Awaitable} is already cancelled.
      *
      * @param supplier the task body to execute
      * @param <T>      the result type
