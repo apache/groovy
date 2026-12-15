@@ -181,6 +181,60 @@ final class Groovy12820 {
     }
 
     @ParameterizedTest
+    @ValueSource(strings=['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testSubscriptNestedInSubscriptWrite(String mode) {
+        [
+            // each entry: the calls on a, then the calls on b; every index is evaluated once
+            'a[b[2]] = 7'       : [['put 12=7'], ['get 2']],
+            'a[b[2]++] = 7'     : [['put 12=7'], ['get 2', 'put 2=13']],
+            'a[++b[2]] = 7'     : [['put 13=7'], ['get 2', 'put 2=13']],
+            'a[b[2] += 3] = 7'  : [['put 15=7'], ['get 2', 'put 2=15']],
+            'a[b[2]] += 7'      : [['get 12', 'put 12=29'], ['get 2']],
+            'a[b[2]++] += 7'    : [['get 12', 'put 12=29'], ['get 2', 'put 2=13']],
+            'a[b[2] += 3] += 7' : [['get 15', 'put 15=32'], ['get 2', 'put 2=15']],
+            'a[b[2]]++'         : [['get 12', 'put 12=23'], ['get 2']],
+            'a[b[2]++]++'       : [['get 12', 'put 12=23'], ['get 2', 'put 2=13']],
+            'a[b[b[2]]] = 7'    : [['put 22=7'], ['get 2', 'get 12']],
+            'a[b[2]] = b[3]'    : [['put 12=13'], ['get 2', 'get 3']],
+            'a[b[2]] += b[3]++' : [['get 12', 'put 12=35'], ['get 2', 'get 3', 'put 3=14']],
+            // the implicit-this call still finds Box#plus(String)
+            'a[b[plus("s").size()]++] += 7': [['get 13', 'put 13=30'], ['get 3', 'put 3=14']],
+        ].each { statement, calls ->
+            assertScript BOX.replace('MODE', mode).replace('MEMBER', """
+                List<String> calls = []
+                Integer getAt(Integer i) { calls << ('get ' + i); i + 10 }
+                void putAt(Integer i, Integer n) { calls << ('put ' + i + '=' + n) }
+                void m(In a, In b) { $statement }
+            """) + """
+                def a = new Box('A').inner(), b = new Box('B').inner()
+                new Box('C').inner().m(a, b)
+                assert [a.calls, b.calls] == ${calls.inspect()}
+            """
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings=['@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'])
+    void testMissingSubscriptMethodNestedInSubscriptWrite(String mode) {
+        [
+            // only Box declares getAt(int)
+            'a[b[2]] = "v"'            : 'Cannot find matching method Box$In#getAt(int)',
+            'a[b[2]++] = "v"'          : 'Cannot find matching method Box$In#getAt(int)',
+            'a[b[2]] += "v"'           : 'Cannot find matching method Box$In#getAt(int)',
+            'a["k"] = b[2]'            : 'Cannot find matching method Box$In#getAt(int)',
+            // the nested read is fine, and only Box declares putAt(int, String)
+            'a[b["x"].size()] = "v"'   : 'Cannot find matching method Box$In#putAt(int, java.lang.String)',
+        ].each { statement, message ->
+            def err = shouldFail BOX.replace('MODE', mode).replace('MEMBER', """
+                String getAt(String s) { s }
+                void putAt(String s, String v) { }
+                void m(In a, In b) { $statement }
+            """) + "new Box('A')"
+            assert err.message.contains(message)
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings=['TypeChecked', 'CompileStatic'])
     void testExtensionLooksUpMethodWhileOperatorIsTyped(String mode) {
         String extended = "@groovy.transform.$mode(extensions='bugs.Groovy12820\$OuterLookupProbe')"
