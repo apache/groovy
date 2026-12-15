@@ -420,6 +420,7 @@ li.L1, li.L3, li.L5, li.L7, li.L9 { background: var(--code-line-alt); }
 svg[data-diagram-type] { max-width: 100%; height: auto; }
 svg[data-diagram-type] [fill="#000000"],
 svg[data-diagram-type] [fill="#181818"],
+svg[data-diagram-type] [fill="#333333"],
 svg[data-diagram-type] [fill="#222222"] { fill: var(--text-main); }
 svg[data-diagram-type] [fill="#F1F1F1"] { fill: var(--bg-alt); }
 svg[data-diagram-type] [fill="#E2E2F0"] { fill: var(--diagram-participant-bg); }
@@ -434,7 +435,9 @@ svg[data-diagram-type] [fill="#B4A7E5"] { fill: var(--diagram-interface-spot); }
 svg[data-diagram-type] [fill="#D3D3D3"] { fill: var(--diagram-other-spot); }
 svg[data-diagram-type] [style*="stroke:#000000"],
 svg[data-diagram-type] [style*="stroke:#181818"],
-svg[data-diagram-type] [style*="stroke:#222222"] { stroke: var(--text-main) !important; }
+svg[data-diagram-type] [style*="stroke:#222222"],
+svg[data-diagram-type] [style*="stroke:#333333"] { stroke: var(--text-main) !important; }
+svg[data-diagram-type] [style*="stroke:#006400"] { stroke: var(--diagram-good) !important; }
 svg[data-diagram-type] [style*="stroke:#245F78"] { stroke: var(--heading-accent) !important; }
 svg[data-diagram-type] [style*="stroke:#2E7D32"] { stroke: var(--diagram-good) !important; }
 svg[data-diagram-type] [style*="stroke:#BA3925"] { stroke: var(--text-heading) !important; }
