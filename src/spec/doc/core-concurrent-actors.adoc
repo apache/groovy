@@ -494,7 +494,7 @@ no zombies after shutdown.
 === End-to-end: a connection handshake
 
 A common FSM shape — `disconnected → authenticating → connected` —
-combining all three capabilities:
+combining `become` and `stash`:
 
 .The handshake's phases, and what each does with other messages
 [plantuml, ActorHandshake, svg, opts=inline, alt="A state diagram. The actor starts disconnected, where a command is answered with the state unchanged. connect moves it to authenticating, where commands are stashed. auth-ok moves it to connected and replays the stashed commands; there each command adds 1 to ops."]
