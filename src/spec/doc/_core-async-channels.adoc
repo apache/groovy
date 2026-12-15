@@ -201,6 +201,13 @@ def output = source.tap(monitor)
 // output gets all values; monitor gets copies for logging
 ----
 
+`tap` does not close the monitor when the source ends. The caller owns
+the monitor and closes it, for example once `output` has ended. Each
+value goes to the monitor before `output`, and `tap` waits for the
+monitor to accept it, so a monitor that fills up holds `output` back
+until it is read. A monitor that has been closed is skipped, and values
+still pass through to `output`.
+
 [[async-channel-select]]
 == Channel Select
 
