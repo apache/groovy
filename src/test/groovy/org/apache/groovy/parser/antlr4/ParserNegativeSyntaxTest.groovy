@@ -3990,6 +3990,43 @@ final class ParserNegativeSyntaxTest {
         expectContains 'def x = [1 2]\nprintln(foo(1))', "Unexpected input: '[1 2' @ line 1, column 12."
     }
 
+    // GROOVY-12892
+    @Test
+    void 'valid code inside the group where parsing failed is not a missing paren'() {
+        // the parser names the opener of the group, and nothing in the group
+        // lacks a closer
+        expectParseError 'println ((1 +* 2) + foo(bar(1)))', '''\
+            |Unexpected input: '(' @ line 1, column 9.
+            |   println ((1 +* 2) + foo(bar(1)))
+            |           ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectParseError 'foo { (1 +* 2)\n  foo(bar(1)) }', '''\
+            |Unexpected input: '{' @ line 1, column 5.
+            |   foo { (1 +* 2)
+            |       ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains 'println (1 +* 2, foo((int a) -> a))', "Unexpected input: '(' @ line 1, column 9."
+        expectContains 'foo { (1 +* 2)\n  for (int i = 0; i < 1; i++) {} }', "Unexpected input: '{' @ line 1, column 5."
+    }
+
+    // GROOVY-12892
+    @Test
+    void 'missing paren beside a nested call is not reported at the call'() {
+        // the closer is missing at the end, not at `(bar(1))`
+        expectParseError 'println ((1 + foo(bar(1)))', '''\
+            |Missing ')' @ line 1, column 27.
+            |   println ((1 + foo(bar(1)))
+            |                             ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains 'foo { a(b(1))\n  (int 5 }', "Missing ')' @ line 2, column 8."
+    }
+
     // GROOVY-12695: a primitive type name where a variable name belongs is named,
     // with the caret on the name, whichever declaration form is used
 
