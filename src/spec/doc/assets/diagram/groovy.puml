@@ -1,0 +1,54 @@
+/'
+ '  Licensed to the Apache Software Foundation (ASF) under one
+ '  or more contributor license agreements.  See the NOTICE file
+ '  distributed with this work for additional information
+ '  regarding copyright ownership.  The ASF licenses this file
+ '  to you under the Apache License, Version 2.0 (the
+ '  "License"); you may not use this file except in compliance
+ '  with the License.  You may obtain a copy of the License at
+ '
+ '    http://www.apache.org/licenses/LICENSE-2.0
+ '
+ '  Unless required by applicable law or agreed to in writing,
+ '  software distributed under the License is distributed on an
+ '  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ '  KIND, either express or implied.  See the License for the
+ '  specific language governing permissions and limitations
+ '  under the License.
+ '/
+
+/'
+ ' Colours shared by the PlantUML diagrams in the documentation. The build passes this file to
+ ' PlantUML as its config (the plantumlconfig attribute), so a diagram only names a colour.
+ '
+ ' Everything else keeps PlantUML's default look. assets/css/theme.css matches those default
+ ' colours, and the ones below, exactly and swaps each for a theme colour, so a diagram inlined
+ ' as SVG ([plantuml, Name, svg, opts=inline]) follows the reader's light or dark choice. A
+ ' colour added or changed here needs the same change there.
+ '
+ ' A diagram gives an element one of these colours with a stereotype, for example
+ ' :use it; <<good>>  or  state connected <<good>>. Where a stereotype would be printed as a
+ ' label, as on a class or a component, the diagram adds  hide stereotype.
+ '   info    neutral emphasis, such as the start of a flow
+ '   good    a success or the expected outcome
+ '   bad     a failure or an error
+ '   accent  the Groovy part of a picture that also shows other things
+ '/
+<style>
+.info {
+  BackgroundColor #E3EFF5
+  LineColor #245F78
+}
+.good {
+  BackgroundColor #E6F4E8
+  LineColor #2E7D32
+}
+.bad {
+  BackgroundColor #FBE5E1
+  LineColor #BA3925
+}
+.accent {
+  BackgroundColor #FDEBDD
+  LineColor #DB4800
+}
+</style>

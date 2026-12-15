@@ -89,6 +89,15 @@
     --code-atv: #080;
     --code-dec: #606;
     --code-line-alt: #eee;
+
+    /* diagram colours (light): PlantUML's own and those in assets/diagram/groovy.puml */
+    --diagram-participant-bg: #e2e2f0;
+    --diagram-note-bg: #feffdd;
+    --diagram-info-bg: #e3eff5;
+    --diagram-good-bg: #e6f4e8;
+    --diagram-good: #2e7d32;
+    --diagram-bad-bg: #fbe5e1;
+    --diagram-accent-bg: #fdebdd;
 }
 
 /* ===== Dark Mode ===== */
@@ -158,6 +167,14 @@
     --code-atv: #a5d6ff;
     --code-dec: #ffa657;
     --code-line-alt: hsl(198, 15%, 14%);
+
+    --diagram-participant-bg: hsl(235, 15%, 22%);
+    --diagram-note-bg: hsl(55, 25%, 18%);
+    --diagram-info-bg: hsl(198, 30%, 20%);
+    --diagram-good-bg: hsl(130, 25%, 18%);
+    --diagram-good: hsl(130, 40%, 58%);
+    --diagram-bad-bg: hsl(8, 35%, 20%);
+    --diagram-accent-bg: hsl(20, 45%, 19%);
 }
 
 /* System preference dark mode */
@@ -227,6 +244,14 @@
         --code-atv: #a5d6ff;
         --code-dec: #ffa657;
         --code-line-alt: hsl(198, 15%, 14%);
+
+        --diagram-participant-bg: hsl(235, 15%, 22%);
+        --diagram-note-bg: hsl(55, 25%, 18%);
+        --diagram-info-bg: hsl(198, 30%, 20%);
+        --diagram-good-bg: hsl(130, 25%, 18%);
+        --diagram-good: hsl(130, 40%, 58%);
+        --diagram-bad-bg: hsl(8, 35%, 20%);
+        --diagram-accent-bg: hsl(20, 45%, 19%);
     }
 }
 
@@ -376,6 +401,30 @@ p a > code:hover { color: var(--text-code-hover); }
 .fun { color: var(--code-typ); }
 pre.prettyprint { border-color: var(--bg-listing-border); }
 li.L1, li.L3, li.L5, li.L7, li.L9 { background: var(--code-line-alt); }
+
+/*
+ * PlantUML diagrams inlined as SVG ([plantuml, Name, svg, opts=inline]). PlantUML writes literal
+ * colours, its defaults and the ones in assets/diagram/groovy.puml, as fill attributes and in
+ * stroke styles; each is matched exactly and given the theme's colour. The strokes need
+ * !important to win over the inline style, and still apply where a CSP blocks inline styles.
+ */
+svg[data-diagram-type] { max-width: 100%; height: auto; }
+svg[data-diagram-type] [fill="#000000"],
+svg[data-diagram-type] [fill="#181818"],
+svg[data-diagram-type] [fill="#222222"] { fill: var(--text-main); }
+svg[data-diagram-type] [fill="#F1F1F1"] { fill: var(--bg-alt); }
+svg[data-diagram-type] [fill="#E2E2F0"] { fill: var(--diagram-participant-bg); }
+svg[data-diagram-type] [fill="#FEFFDD"] { fill: var(--diagram-note-bg); }
+svg[data-diagram-type] [fill="#E3EFF5"] { fill: var(--diagram-info-bg); }
+svg[data-diagram-type] [fill="#E6F4E8"] { fill: var(--diagram-good-bg); }
+svg[data-diagram-type] [fill="#FBE5E1"] { fill: var(--diagram-bad-bg); }
+svg[data-diagram-type] [fill="#FDEBDD"] { fill: var(--diagram-accent-bg); }
+svg[data-diagram-type] [style*="stroke:#181818"],
+svg[data-diagram-type] [style*="stroke:#222222"] { stroke: var(--text-main) !important; }
+svg[data-diagram-type] [style*="stroke:#245F78"] { stroke: var(--heading-accent) !important; }
+svg[data-diagram-type] [style*="stroke:#2E7D32"] { stroke: var(--diagram-good) !important; }
+svg[data-diagram-type] [style*="stroke:#BA3925"] { stroke: var(--text-heading) !important; }
+svg[data-diagram-type] [style*="stroke:#DB4800"] { stroke: var(--accent-color) !important; }
 
 /* AsciiDoc color classes - dark mode adjustments */
 [data-theme="dark"] .aqua { color: #00e5e5; }

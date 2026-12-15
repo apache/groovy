@@ -47,6 +47,14 @@ tasks.withType(AbstractAsciidoctorTask).configureEach {
         jvmArgs("--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens", "java.base/java.io=ALL-UNNAMED")
         jvmArgs("-Xmx2g")
     }
+    // the colours shared by the PlantUML diagrams (see the file). asciidoctor-diagram keys its own
+    // cache on a diagram's source alone, so the cache is dropped to redraw them all when it changes
+    def plantumlConfig = rootProject.file('src/spec/doc/assets/diagram/groovy.puml')
+    inputs.file(plantumlConfig).withPropertyName('plantumlConfig').withPathSensitivity(PathSensitivity.NONE)
+    attributes plantumlconfig: plantumlConfig.absolutePath
+    doFirst {
+        new File(outputDir, '.asciidoctor/diagram').deleteDir()
+    }
 }
 
 asciidoctor {

@@ -23,8 +23,9 @@ import org.asciidoctor.extension.spi.ExtensionRegistry;
 
 /**
  * Automatically registers the extensions used by Groovy's documentation, the
- * documentation link inline macros (jdk, gjdk, gapi, gapid), when this JAR is
- * on the AsciidoctorJ classpath. Requires AsciidoctorJ 3.1.0 or later.
+ * documentation link inline macros (jdk, gjdk, gapi, gapid) and the processor
+ * that keeps the alt text of an inlined SVG diagram, when this JAR is on the
+ * AsciidoctorJ classpath. Requires AsciidoctorJ 3.1.0 or later.
  *
  * @since 7.0.0
  */
@@ -40,6 +41,7 @@ public class GroovyDocExtensionRegistry implements ExtensionRegistry {
                 .inlineMacro(new DocLinkMacroProcessor("jdk", true, true))
                 .inlineMacro(new DocLinkMacroProcessor("gjdk", false))
                 .inlineMacro(new DocLinkMacroProcessor("gapi", false))
-                .inlineMacro(new DocLinkMacroProcessor("gapid", true));
+                .inlineMacro(new DocLinkMacroProcessor("gapid", true))
+                .treeprocessor(new InlineSvgLabelTreeprocessor());
     }
 }
