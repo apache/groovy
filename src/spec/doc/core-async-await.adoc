@@ -289,6 +289,27 @@ all siblings are cancelled immediately:
 include::../test/AsyncAwaitSpecTest.groovy[tags=scope_fail_fast,indent=0]
 ----
 
+.Fail-fast in the example above
+[plantuml, AsyncScopeFailFast, svg, opts=inline, alt="A sequence diagram of the example. withScope runs the body, which launches child 1, which would play for 5 seconds, and child 2, and returns; the scope then waits for its children. Child 2 throws player disconnected. The scope cancels child 1 and interrupts it, and from then on a task launched in the scope is not run. Child 1 ends, and only then does withScope rethrow player disconnected to the caller."]
+....
+!pragma layout smetana
+hide footbox
+hide stereotype
+participant "caller" as caller
+participant "AsyncScope" as scope <<accent>>
+participant "child 1\n(plays for 5 s)" as c1
+participant "child 2" as c2
+caller -> scope : withScope { scope -> ... }
+scope -> c1 : async
+scope -> c2 : async
+note over scope : the body returns, and the\nscope waits for its children
+c2 --> scope : throws 'player disconnected'
+scope -> c1 : cancel and interrupt
+note over scope : a task launched from\nnow on is not run
+c1 --> scope : ends
+scope --> caller : rethrows 'player disconnected'
+....
+
 The scope waits for every child to finish, even without explicit `await` calls:
 
 [source,groovy]
