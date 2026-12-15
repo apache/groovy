@@ -19,23 +19,24 @@
 package org.apache.groovy.asciidoctor;
 
 import org.asciidoctor.Asciidoctor;
-import org.asciidoctor.jruby.extension.spi.ExtensionRegistry;
+import org.asciidoctor.extension.spi.ExtensionRegistry;
 
 /**
- * Automatically registers the documentation link inline macros
- * (jdk, gjdk, gapi, gapid) when this JAR is on the AsciidoctorJ classpath.
+ * Automatically registers the extensions used by Groovy's documentation, the
+ * documentation link inline macros (jdk, gjdk, gapi, gapid), when this JAR is
+ * on the AsciidoctorJ classpath. Requires AsciidoctorJ 3.1.0 or later.
  *
- * @since 6.0.0
+ * @since 7.0.0
  */
-public class DocLinkExtensionRegistry implements ExtensionRegistry {
+public class GroovyDocExtensionRegistry implements ExtensionRegistry {
     /**
-     * Registers Groovy's documentation link macros with the supplied Asciidoctor instance.
+     * Registers Groovy's documentation extensions with the supplied Asciidoctor instance.
      *
      * @param asciidoctor the Asciidoctor instance to extend
      */
     @Override
     public void register(Asciidoctor asciidoctor) {
-        asciidoctor.javaExtensionRegistry()
+        asciidoctor.getExtensionRegistry()
                 .inlineMacro(new DocLinkMacroProcessor("jdk", true, true))
                 .inlineMacro(new DocLinkMacroProcessor("gjdk", false))
                 .inlineMacro(new DocLinkMacroProcessor("gapi", false))
