@@ -319,7 +319,8 @@ final class GroovyMcpServerTest {
 
     @Test
     void smallLimitsRejectOversizedPayloadsAndAServerWithoutRootRejectsPaths(@TempDir Path root) {
-        server = new GroovyMcpServer(new McpServerConfig(null, List.of(), 130, 16, 32))
+        server = new GroovyMcpServer(McpServerConfig.builder()
+                .maxMessageBytes(130).maxSourceChars(16).maxResultChars(32).build())
         ready(server)
         def hugeLine = '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"' + ('x' * 80) + '"}}'
         assert json(server.exchange(hugeLine)).error.message.contains('exceeds')
@@ -328,8 +329,7 @@ final class GroovyMcpServerTest {
         def oversized = tool('groovy_diagnostics', [text: 'class BigEnough {}'])
         assert oversized.isError == true
         assert oversized.structuredContent.error == 'too large'
-        def sourceCapped = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, 16, McpServerConfig.DEFAULT_MAX_RESULT_CHARS))
+        def sourceCapped = new GroovyMcpServer(McpServerConfig.builder().maxSourceChars(16).build())
         try {
             ready(sourceCapped)
             def limited = call(sourceCapped, 'groovy_diagnostics', [text: 'class BigEnough {}'])
@@ -337,8 +337,7 @@ final class GroovyMcpServerTest {
         } finally {
             sourceCapped.close()
         }
-        def rootedSmall = new GroovyMcpServer(new McpServerConfig(root, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, 16, McpServerConfig.DEFAULT_MAX_RESULT_CHARS))
+        def rootedSmall = new GroovyMcpServer(McpServerConfig.builder().root(root).maxSourceChars(16).build())
         try {
             ready(rootedSmall)
             Files.writeString(root.resolve('Big.groovy'), 'class BigEnough {}')
@@ -348,8 +347,7 @@ final class GroovyMcpServerTest {
             rootedSmall.close()
         }
 
-        def rooted = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 32))
+        def rooted = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(32).build())
         try {
             ready(rooted)
             def fat = call(rooted, 'groovy_tokens', [text: SAMPLE])
@@ -361,16 +359,14 @@ final class GroovyMcpServerTest {
         }
         // the limit counts the payload twice: in content and in structuredContent
         def payload = JsonOutput.toJson([closed: false]).length()
-        def twice = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, payload + 10))
+        def twice = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(payload + 10).build())
         try {
             ready(twice)
             assert call(twice, 'groovy_close', [uri: 'groovy-buffer:none']).isError == true
         } finally {
             twice.close()
         }
-        def wide = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 200))
+        def wide = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(200).build())
         try {
             ready(wide)
             def limited = call(wide, 'groovy_tokens', [text: SAMPLE])
@@ -563,7 +559,8 @@ final class GroovyMcpServerTest {
 
     @Test
     void anOpenFileFollowsTheFileOnDisk(@TempDir Path root) {
-        server = new GroovyMcpServer(new McpServerConfig(root, List.of(), 1 << 20, 200, 1 << 20))
+        server = new GroovyMcpServer(McpServerConfig.builder().root(root)
+                .maxMessageBytes(1 << 20).maxSourceChars(200).maxResultChars(1 << 20).build())
         ready(server)
         def dep = root.resolve('Dep.groovy')
         Files.writeString(dep, 'class Dep { }')
@@ -769,7 +766,8 @@ final class GroovyMcpServerTest {
         for (List<Integer> bad : [[0, 1, 1], [1, 0, 1], [1, 1, 0]]) {
             def rejected = false
             try {
-                new McpServerConfig(null, null, bad[0], bad[1], bad[2])
+                McpServerConfig.builder().maxMessageBytes(bad[0]).maxSourceChars(bad[1])
+                        .maxResultChars(bad[2]).build()
             } catch (IllegalArgumentException ignored) {
                 rejected = true
             }
@@ -1255,8 +1253,7 @@ final class GroovyMcpServerTest {
         assert types.outline.size() == 300
 
         // a result limit below the node cap drops more nodes instead of failing
-        def small = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 8000))
+        def small = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(8000).build())
         try {
             ready(small)
             def fitted = call(small, 'groovy_outline', [text: large])
@@ -1276,8 +1273,7 @@ final class GroovyMcpServerTest {
         } finally {
             small.close()
         }
-        def tiny = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 200))
+        def tiny = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(200).build())
         try {
             // not even the empty tree fits
             ready(tiny)
