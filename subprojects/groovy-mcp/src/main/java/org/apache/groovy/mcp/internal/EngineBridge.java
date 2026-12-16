@@ -77,6 +77,9 @@ public final class EngineBridge {
     private final Set<URI> files = new LinkedHashSet<>();
     /** Whether {@link #SNIPPET} is open for a {@code text} that came without a {@code uri}. */
     private boolean unnamedSnippet;
+    /** The length of each open buffer, for the caps on open buffers. */
+    private final Map<URI, Integer> lengths = new LinkedHashMap<>();
+    private long openChars;
 
     /**
      * @param engine session owned by the server
@@ -357,13 +360,31 @@ public final class EngineBridge {
     }
 
     /**
-     * Drops a buffer. Does not delete a file. A file that is gone from disk
-     * can still be closed by the URI it was reported under.
+     * Drops a buffer, or every buffer. Does not delete a file. A file that
+     * is gone from disk can still be closed by the URI it was reported under.
      *
      * @param args tool arguments
      * @return whether a buffer was open
      */
     public Map<String, Object> close(final ArgumentMap args) {
+        boolean all = args.optionalBoolean("all", false);
+        if (all && args.has("uri")) {
+            throw new ToolFailure("pass uri or all, not both");
+        }
+        if (all) {
+            boolean open = !lengths.isEmpty();
+            for (URI uri : List.copyOf(lengths.keySet())) {
+                engine.dropBuffer(uri);
+                dropped(uri);
+            }
+            files.clear();
+            unnamedSnippet = false;
+            engine.compileNow();
+            return ordered("closed", open);
+        }
+        if (!args.has("uri")) {
+            throw new ToolFailure("uri or all is required");
+        }
         String text = args.requiredString("uri");
         URI given = parseUri(text);
         URI uri = files.contains(given) ? given : existingUri(text);
@@ -371,8 +392,23 @@ public final class EngineBridge {
         if (open) {
             files.remove(uri);
             engine.closeBuffer(uri);
+            dropped(uri);
         }
         return ordered("closed", open);
+    }
+
+    /**
+     * @return how many buffers are open
+     */
+    public int openBuffers() {
+        return lengths.size();
+    }
+
+    /**
+     * @return the UTF-16 length of all open buffers together
+     */
+    public long openChars() {
+        return openChars;
     }
 
     private List<Map<String, Object>> siteMaps(final List<Site> sites) {
@@ -417,8 +453,9 @@ public final class EngineBridge {
             URI id = uri ? bufferUri(args.requiredString("uri")) : SNIPPET;
             reloadFiles(null);
             leaveSnippet(id);
+            admit(id, source.length());
             unnamedSnippet = !uri;
-            return engine.openBuffer(id, "groovy", source);
+            return opened(id, "groovy", source);
         }
         if (path) {
             PathPolicy.SourceFile file = paths.readFile(args.requiredString("path"), config.maxSourceChars());
@@ -426,8 +463,11 @@ public final class EngineBridge {
             URI id = Uris.normalize(file.path().toUri());
             reloadFiles(id);
             leaveSnippet(id);
+            if (!files.contains(id)) {
+                admit(id, file.text().length());
+            }
             files.add(id);
-            return engine.openBuffer(id, language, file.text());
+            return opened(id, language, file.text());
         }
         if (uri) {
             URI id = existingUri(args.requiredString("uri"));
@@ -464,9 +504,47 @@ public final class EngineBridge {
             if (text == null) {
                 it.remove();
                 engine.dropBuffer(uri);
+                dropped(uri);
             } else {
                 engine.updateBuffer(uri, text);
+                track(uri, text.length());
             }
+        }
+    }
+
+    /**
+     * Refuses a buffer that would pass a cap on open buffers. A buffer that
+     * is already open counts as replaced. Nothing is evicted: a buffer the
+     * client thinks is open would otherwise go missing from the compile.
+     */
+    private void admit(final URI uri, final int length) {
+        Integer current = lengths.get(uri);
+        if (current == null && lengths.size() >= config.maxOpenBuffers()) {
+            throw new ToolFailure("too many open buffers (limit " + config.maxOpenBuffers()
+                    + "); close some with groovy_close");
+        }
+        long total = openChars - (current == null ? 0 : current) + length;
+        if (total > config.maxOpenChars()) {
+            throw new ToolFailure("open buffers would pass " + config.maxOpenChars()
+                    + " characters; close some with groovy_close");
+        }
+    }
+
+    private URI opened(final URI uri, final String language, final String text) {
+        URI result = engine.openBuffer(uri, language, text);
+        track(uri, text.length());
+        return result;
+    }
+
+    private void track(final URI uri, final int length) {
+        Integer previous = lengths.put(uri, length);
+        openChars += length - (previous == null ? 0 : previous);
+    }
+
+    private void dropped(final URI uri) {
+        Integer previous = lengths.remove(uri);
+        if (previous != null) {
+            openChars -= previous;
         }
     }
 
@@ -489,6 +567,7 @@ public final class EngineBridge {
         if (unnamedSnippet && !SNIPPET.equals(next)) {
             unnamedSnippet = false;
             engine.dropBuffer(SNIPPET);
+            dropped(SNIPPET);
         }
     }
 

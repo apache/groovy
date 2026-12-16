@@ -40,21 +40,32 @@ public final class McpServerConfig {
     /** Default JSON payload cap, in characters. */
     public static final int DEFAULT_MAX_RESULT_CHARS = 512 * 1024;
 
+    /** Default cap on the buffers open at once. */
+    public static final int DEFAULT_MAX_OPEN_BUFFERS = 64;
+
+    /** Default cap on the characters of all open buffers together. */
+    public static final int DEFAULT_MAX_OPEN_CHARS = 4 * 1024 * 1024;
+
     private final Path root;
     private final List<String> classpath;
     private final int maxMessageBytes;
     private final int maxSourceChars;
     private final int maxResultChars;
+    private final int maxOpenBuffers;
+    private final int maxOpenChars;
 
     private McpServerConfig(final Builder builder) {
         this.classpath = builder.classpath == null ? List.of() : List.copyOf(builder.classpath);
         this.root = builder.root == null ? null : builder.root.toAbsolutePath().normalize();
-        if (builder.maxMessageBytes < 1 || builder.maxSourceChars < 1 || builder.maxResultChars < 1) {
+        if (builder.maxMessageBytes < 1 || builder.maxSourceChars < 1 || builder.maxResultChars < 1
+                || builder.maxOpenBuffers < 1 || builder.maxOpenChars < 1) {
             throw new IllegalArgumentException("limits must be positive");
         }
         this.maxMessageBytes = builder.maxMessageBytes;
         this.maxSourceChars = builder.maxSourceChars;
         this.maxResultChars = builder.maxResultChars;
+        this.maxOpenBuffers = builder.maxOpenBuffers;
+        this.maxOpenChars = builder.maxOpenChars;
     }
 
     /**
@@ -119,6 +130,21 @@ public final class McpServerConfig {
     }
 
     /**
+     * @return maximum number of buffers open at once
+     */
+    public int maxOpenBuffers() {
+        return maxOpenBuffers;
+    }
+
+    /**
+     * @return maximum UTF-16 length of all open buffers together; a file
+     *         that is already open is read again even when it has grown past it
+     */
+    public int maxOpenChars() {
+        return maxOpenChars;
+    }
+
+    /**
      * Collects the settings of a {@link McpServerConfig}. Caps are checked
      * by {@link #build()}.
      */
@@ -129,6 +155,8 @@ public final class McpServerConfig {
         private int maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
         private int maxSourceChars = DEFAULT_MAX_SOURCE_CHARS;
         private int maxResultChars = DEFAULT_MAX_RESULT_CHARS;
+        private int maxOpenBuffers = DEFAULT_MAX_OPEN_BUFFERS;
+        private int maxOpenChars = DEFAULT_MAX_OPEN_CHARS;
 
         private Builder() {
         }
@@ -175,6 +203,24 @@ public final class McpServerConfig {
          */
         public Builder maxResultChars(final int maxResultChars) {
             this.maxResultChars = maxResultChars;
+            return this;
+        }
+
+        /**
+         * @param maxOpenBuffers see {@link McpServerConfig#maxOpenBuffers()}
+         * @return this builder
+         */
+        public Builder maxOpenBuffers(final int maxOpenBuffers) {
+            this.maxOpenBuffers = maxOpenBuffers;
+            return this;
+        }
+
+        /**
+         * @param maxOpenChars see {@link McpServerConfig#maxOpenChars()}
+         * @return this builder
+         */
+        public Builder maxOpenChars(final int maxOpenChars) {
+            this.maxOpenChars = maxOpenChars;
             return this;
         }
 

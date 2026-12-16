@@ -43,7 +43,7 @@ public final class ToolCatalog {
     private static final Set<String> OUTLINE = Set.of("text", "path", "uri", "maxDepth", "includeGenerated");
     private static final Set<String> RENAME = Set.of("text", "path", "uri", "line", "character", "symbol", "newName");
     private static final Set<String> FORMAT = Set.of("text", "path", "uri", "tabSize", "insertSpaces");
-    private static final Set<String> CLOSE = Set.of("uri");
+    private static final Set<String> CLOSE = Set.of("uri", "all");
 
     private final List<Tool> tools;
     private final Map<String, Tool> byName;
@@ -89,7 +89,7 @@ public final class ToolCatalog {
                         "Rename edits when the compiler can prove the binding. Empty when it cannot. Does not write."
                                 + " symbol must name one open-buffer declaration.",
                         "Rename", schema(RENAME, true, true), RENAME, bridge::rename),
-                tool("groovy_close", "Drops an open buffer. Does not delete a file.",
+                tool("groovy_close", "Drops an open buffer, or every open buffer. Does not delete a file.",
                         "Close buffer", schema(CLOSE, false, false), CLOSE, bridge::close)
         );
         this.tools = listed;
@@ -155,8 +155,12 @@ public final class ToolCatalog {
         }
         if (names.contains("uri")) {
             String uri = "groovy-buffer URI, or a file URI already opened under --root.";
-            properties.put("uri", stringProp(names.equals(CLOSE) ? uri
+            properties.put("uri", stringProp(names.equals(CLOSE) ? uri + " Pass uri or all."
                     : uri + " " + source));
+        }
+        if (names.contains("all")) {
+            properties.put("all", Map.of("type", "boolean", "description",
+                    "Close every open buffer. Pass uri or all."));
         }
         String position = named ? " Give line and character together, with text, path or uri, or give symbol instead." : "";
         if (names.contains("line")) {
@@ -197,9 +201,6 @@ public final class ToolCatalog {
         schema.put("properties", Collections.unmodifiableMap(properties));
         schema.put("additionalProperties", Boolean.FALSE);
         List<String> required = new ArrayList<>();
-        if (names.equals(CLOSE)) {
-            required.add("uri");
-        }
         if (positioned && !named) {
             required.add("line");
             required.add("character");

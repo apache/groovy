@@ -121,9 +121,9 @@ final class GroovyMcpSchemaTest {
         assert accepts(format, [text: 'class A {}', tabSize: 4, insertSpaces: true])
 
         def closeSchema = byName.groovy_close
-        assert closeSchema['required'] == ['uri']
+        assert closeSchema['required'] == null
         assert accepts(closeSchema, [uri: 'groovy-buffer:other'])
-        assert !accepts(closeSchema, [:])
+        assert accepts(closeSchema, [all: true])
 
         // the combinations the descriptions rule out are refused when the tool runs
         def refused = [
