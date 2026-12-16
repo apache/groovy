@@ -136,6 +136,60 @@ final class CustomMetaClassTest {
         assert CustomMetaClassTestMetaClass == getMetaClass().delegate.class
     }
 
+    // GROOVY-12908
+    @Test
+    void testAdaptingMetaClassSubclassOfMetaClassImplInterceptsIndyCalls() {
+        def registry = GroovySystem.metaClassRegistry
+        def originalMetaClass = registry.getMetaClass(AdaptingTarget)
+        try {
+            def adaptingMetaClass = new InterceptingAdaptingMetaClass(registry, AdaptingTarget, originalMetaClass)
+            registry.setMetaClass(AdaptingTarget, adaptingMetaClass)
+
+            def target = new AdaptingTarget()
+            def callSite = { AdaptingTarget t -> t.greet() }
+
+            adaptingMetaClass.intercept = true
+            assert callSite(target) == 'intercepted'
+
+            adaptingMetaClass.intercept = false
+            assert callSite(target) == 'original'
+
+            adaptingMetaClass.intercept = true
+            assert callSite(target) == 'intercepted'
+        } finally {
+            registry.setMetaClass(AdaptingTarget, originalMetaClass)
+        }
+    }
+
+    static class AdaptingTarget {
+        String greet() { 'original' }
+    }
+
+    static class InterceptingAdaptingMetaClass extends MetaClassImpl implements AdaptingMetaClass {
+        private MetaClass adaptee
+        boolean intercept
+
+        InterceptingAdaptingMetaClass(MetaClassRegistry registry, Class<?> theClass, MetaClass adaptee) {
+            super(registry, theClass)
+            this.adaptee = adaptee
+            super.initialize()
+        }
+
+        @Override
+        MetaClass getAdaptee() { adaptee }
+
+        @Override
+        void setAdaptee(MetaClass metaClass) { this.adaptee = metaClass }
+
+        @Override
+        Object invokeMethod(Object object, String methodName, Object[] arguments) {
+            if (intercept && methodName == 'greet') {
+                return 'intercepted'
+            }
+            return adaptee.invokeMethod(object, methodName, arguments)
+        }
+    }
+
     static class MyDelegatingMetaClass extends DelegatingMetaClass {
         MyDelegatingMetaClass(final Class a_class) {
             super(a_class);

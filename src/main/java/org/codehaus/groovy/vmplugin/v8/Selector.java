@@ -31,7 +31,7 @@ import groovy.lang.MetaClassImpl.MetaConstructor;
 import groovy.lang.MetaMethod;
 import groovy.lang.MetaProperty;
 import groovy.lang.MissingMethodException;
-import groovy.lang.ProxyMetaClass;
+import groovy.lang.AdaptingMetaClass;
 import org.apache.groovy.internal.metaclass.GroovyObjectOverrides;
 import org.apache.groovy.runtime.indy.IndyInvalidation;
 import org.codehaus.groovy.GroovyBugError;
@@ -1609,14 +1609,14 @@ public abstract class Selector {
     //--------------------------------------------------------------------------
 
     /**
-     * @return {@code mc} if {@code ClosureMetaClass}, {@code ExpandoMetaClass} or not {@code ProxyMetaClass}; otherwise null
+     * @return {@code mc} if {@code ClosureMetaClass}, {@code ExpandoMetaClass} or not {@code AdaptingMetaClass}; otherwise null
      */
     private static MetaClassImpl getMetaClassImpl(final MetaClass mc, final boolean includeEMC) {
         boolean valid = (mc.getClass() == ClosureMetaClass.class)
                 || (includeEMC && mc instanceof ExpandoMetaClass)
-                || (mc instanceof MetaClassImpl && !(mc instanceof ExpandoMetaClass || mc instanceof ProxyMetaClass)); // GROOVY-11813
+                || (mc instanceof MetaClassImpl && !(mc instanceof ExpandoMetaClass || mc instanceof AdaptingMetaClass)); // GROOVY-11813, GROOVY-12908
         if (!valid) {
-            if (LOG_ENABLED) LOG.info("meta class isn't a ClosureMetaClass, ExpandoMetaClass, or non-proxy MetaClassImpl; normal method selection path disabled.");
+            if (LOG_ENABLED) LOG.info("meta class isn't a ClosureMetaClass, ExpandoMetaClass, or non-adapting MetaClassImpl; normal method selection path disabled.");
             return null;
         }
         if (LOG_ENABLED) LOG.info("meta class is a recognized MetaClassImpl");
