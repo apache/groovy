@@ -58,6 +58,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.plusX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.propX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.throwS
 import static org.codehaus.groovy.ast.tools.GeneralUtils.varX
+import static org.codehaus.groovy.transform.AbstractInterruptibleASTTransformation.isDisabled
 import static org.codehaus.groovy.transform.AbstractInterruptibleASTTransformation.isUncheckedRecordMethod
 
 /**
@@ -90,6 +91,12 @@ class TimedInterruptibleASTTransformation extends AbstractASTTransformation {
         AnnotatedNode annotatedNode = (AnnotatedNode) nodes[1]
         if (!MY_TYPE.equals(node.classNode)) {
             internalError("Transformation called from wrong annotation: $node.classNode.name")
+        }
+        // an annotation with enabled=false only marks its node to be left out
+        if (memberHasValue(node, 'enabled', false)) return
+        if (node.getMember('value') == null) {
+            addError('@TimedInterrupt needs a value unless enabled is false', node)
+            return
         }
 
         def checkOnMethodStart = getConstantAnnotationParameter(node, CHECK_METHOD_START_MEMBER, Boolean.TYPE, true)
@@ -255,6 +262,7 @@ class TimedInterruptibleASTTransformation extends AbstractASTTransformation {
          */
         @Override
         void visitClass(ClassNode node) {
+            if (isDisabled(node, MY_TYPE)) return
             String startTime = basename + '$startTime'
             String expireTime = basename + '$expireTime'
             if (node.getDeclaredField(expireTime) == null) {
@@ -311,7 +319,7 @@ class TimedInterruptibleASTTransformation extends AbstractASTTransformation {
          */
         @Override
         void visitField(FieldNode node) {
-            if (!node.isStatic() && !node.isSynthetic()) {
+            if (!node.isStatic() && !node.isSynthetic() && !isDisabled(node, MY_TYPE)) {
                 super.visitField node
             }
         }
@@ -323,8 +331,20 @@ class TimedInterruptibleASTTransformation extends AbstractASTTransformation {
          */
         @Override
         void visitProperty(PropertyNode node) {
-            if (!node.isStatic() && !node.isSynthetic()) {
+            if (!node.isStatic() && !node.isSynthetic() && !isDisabled(node, MY_TYPE)) {
                 super.visitProperty node
+            }
+        }
+
+        /**
+         * Skips a declaration whose own annotation turns this transformation off.
+         *
+         * @param expression the declaration being visited
+         */
+        @Override
+        void visitDeclarationExpression(DeclarationExpression expression) {
+            if (!isDisabled(expression, MY_TYPE)) {
+                super.visitDeclarationExpression(expression)
             }
         }
 
@@ -377,6 +397,7 @@ class TimedInterruptibleASTTransformation extends AbstractASTTransformation {
          */
         @Override
         void visitMethod(MethodNode node) {
+            if (isDisabled(node, MY_TYPE)) return
             if (checkOnMethodStart && !node.isSynthetic() && !node.isStatic() && !node.isAbstract()
                     && !isUncheckedRecordMethod(node)) {
                 def code = node.code

@@ -2467,6 +2467,16 @@ class A {
     void method2() { ... } // no interrupt checks
 }
 ----
+|enabled|true|Set to false on a class, method, field or declaration to leave it without the interrupt checks that another `@ThreadInterrupt` would add. See gapi:groovy.transform.ThreadInterrupt[] for details.|
+[source,groovy]
+----
+@ThreadInterrupt
+class A {
+    void method1() { ... } // interrupt checks added
+    @ThreadInterrupt(enabled=false)
+    void method2() { ... } // no interrupt checks
+}
+----
 |=======================================================================
 
 [[xform-TimedInterrupt]]
@@ -2546,6 +2556,16 @@ class A {
     void method2() { ... } // no interrupt checks
 }
 ----
+|enabled|true|Set to false on a class, method, field or declaration to leave it without the timeout checks that another `@TimedInterrupt` would add. See gapi:groovy.transform.TimedInterrupt[] for details.|
+[source,groovy]
+----
+@TimedInterrupt(10)
+class A {
+    void method1() { ... } // timeout checks added
+    @TimedInterrupt(enabled=false)
+    void method2() { ... } // no timeout checks
+}
+----
 |=======================================================================
 
 WARNING: `@TimedInterrupt` is currently not compatible with static methods!
@@ -2618,6 +2638,16 @@ class A {
     @ConditionalInterrupt(applyToAllMembers=false)
     void method1() { ... } // interrupt checked added
     void method2() { ... } // no interrupt checks
+}
+----
+|enabled|true|Set to false on a class, method, field or declaration to leave it without the conditional checks that another `@ConditionalInterrupt` would add. See gapi:groovy.transform.ConditionalInterrupt[] for details.|
+[source,groovy]
+----
+@ConditionalInterrupt({ counter++ > 10 })
+class A {
+    void method1() { ... } // conditional checks added
+    @ConditionalInterrupt(enabled=false)
+    void method2() { ... } // no conditional checks
 }
 ----
 |=======================================================================

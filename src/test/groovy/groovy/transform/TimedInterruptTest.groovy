@@ -330,4 +330,109 @@ final class TimedInterruptTest {
             instance.myMethod()
         }
     }
+
+    // GROOVY-12905
+    @Test
+    void testEnabledFalseLeavesMembersOut() {
+        assertScript shell, '''
+            import java.util.concurrent.*
+            import static groovy.test.GroovyAssert.shouldFail
+
+            @TimedInterrupt(applyToAllClasses=false, value=250L, unit=TimeUnit.MILLISECONDS)
+            class C {
+                @TimedInterrupt(enabled=false)
+                def cleanup = { 'field' }
+
+                def work() { 'work' }
+
+                @TimedInterrupt(enabled=false)
+                def report() {
+                    int n = 0
+                    for (i in 1..3) n += i
+                    "report $n"
+                }
+
+                def local() {
+                    @TimedInterrupt(enabled=false)
+                    def c = { 'local' }
+                    c
+                }
+            }
+
+            def c = new C()
+            def local = c.local()
+            sleep 300
+            shouldFail(TimeoutException) {
+                c.work()
+            }
+            assert c.report() == 'report 6'
+            assert c.cleanup() == 'field'
+            assert local() == 'local'
+        '''
+    }
+
+    // GROOVY-12905
+    @Test
+    void testEnabledFalseLeavesClassOut() {
+        assertScript shell, '''
+            import java.util.concurrent.*
+            import static groovy.test.GroovyAssert.shouldFail
+
+            @TimedInterrupt(value=250L, unit=TimeUnit.MILLISECONDS)
+            class A {
+                def work() { 'a' }
+            }
+
+            @TimedInterrupt(enabled=false)
+            class B {
+                def work() { 'b' }
+            }
+
+            def a = new A(), b = new B()
+            sleep 300
+            def thrown = null
+            try {
+                a.work()
+            } catch (e) {
+                thrown = e
+            }
+            assert thrown instanceof TimeoutException
+            assert b.work() == 'b'
+        '''
+    }
+
+    // GROOVY-12905
+    @Test
+    void testEnabledFalseOnMethodOfEmulatedRecord() {
+        assertScript shell, '''
+            import java.util.concurrent.*
+            import static groovy.test.GroovyAssert.shouldFail
+
+            @TimedInterrupt(applyToAllClasses=false, value=250L, unit=TimeUnit.MILLISECONDS)
+            @RecordOptions(mode=RecordTypeMode.EMULATE)
+            record Point(int x, int y) {
+                @TimedInterrupt(enabled=false)
+                String toString() {
+                    "($x, $y)"
+                }
+            }
+
+            def p = new Point(1, 2)
+            sleep 300
+            assert p.toString() == '(1, 2)'
+            shouldFail(TimeoutException) {
+                p.hashCode()
+            }
+        '''
+    }
+
+    // GROOVY-12905
+    @Test
+    void testValueIsRequiredUnlessDisabled() {
+        def err = shouldFail shell, '''
+            @TimedInterrupt
+            class C {}
+        '''
+        assert err.message.contains('@TimedInterrupt needs a value unless enabled is false')
+    }
 }

@@ -104,6 +104,7 @@ class ThreadInterruptibleASTTransformation extends AbstractInterruptibleASTTrans
      */
     @Override
     void visitMethod(MethodNode method) {
+        if (isDisabled(method, TYPE)) return
         if (checkOnMethodStart && !method.isAbstract() && !method.isSynthetic()
                 && !isUncheckedRecordMethod(method)) {
             Statement code = method.code

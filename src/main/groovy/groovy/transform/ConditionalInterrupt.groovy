@@ -154,8 +154,22 @@ import java.lang.annotation.Target
 
     /**
      * Conditional check - set as a closure expression.
+     * Required unless {@link #enabled()} is false.
      *
      * @return the closure expression used to decide whether execution should be interrupted
      */
-    Class value()
+    Class value() default Undefined.CLASS
+
+    /**
+     * Set this to false to leave the annotated class, method, field or declaration without conditional checks,
+     * in a class or script that has them otherwise. Normally not required, since leaving off the
+     * annotation has the same effect, but it allows one member to be left out of blanket coverage:
+     * for example, a method that must run to completion even once execution has been interrupted,
+     * or a hand-written method of an emulated record that should go without the check that the
+     * record's generated methods get.
+     *
+     * @return {@code false} to leave the annotated node without conditional checks
+     * @since 7.0.0
+     */
+    boolean enabled() default true
 }

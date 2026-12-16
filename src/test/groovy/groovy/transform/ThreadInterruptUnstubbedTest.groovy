@@ -64,4 +64,110 @@ final class ThreadInterruptUnstubbedTest {
             """
         }
     }
+
+    // GROOVY-12905
+    @Test
+    void testEnabledFalseLeavesMembersOut() {
+        assertScript shell, '''
+            import static groovy.test.GroovyAssert.shouldFail
+
+            @ThreadInterrupt(applyToAllClasses=false)
+            class C {
+                @ThreadInterrupt(enabled=false)
+                def cleanup = { 'field' }
+
+                def work() { 'work' }
+
+                @ThreadInterrupt(enabled=false)
+                def report() {
+                    int n = 0
+                    for (i in 1..3) n += i
+                    "report $n"
+                }
+
+                def local() {
+                    @ThreadInterrupt(enabled=false)
+                    def c = { 'local' }
+                    c
+                }
+            }
+
+            def c = new C()
+            def local = c.local()
+            Thread.currentThread().interrupt()
+            try {
+                shouldFail(InterruptedException) {
+                    c.work()
+                }
+                Thread.currentThread().interrupt()
+                assert c.report() == 'report 6'
+                assert c.cleanup() == 'field'
+                assert local() == 'local'
+            } finally {
+                Thread.interrupted()
+            }
+        '''
+    }
+
+    // GROOVY-12905
+    @Test
+    void testEnabledFalseLeavesClassOut() {
+        assertScript shell, '''
+            import static groovy.test.GroovyAssert.shouldFail
+
+            @ThreadInterrupt
+            class A {
+                def work() { 'a' }
+            }
+
+            @ThreadInterrupt(enabled=false)
+            class B {
+                def work() { 'b' }
+            }
+
+            def a = new A(), b = new B()
+            Thread.currentThread().interrupt()
+            try {
+                def thrown = null
+                try {
+                    a.work()
+                } catch (e) {
+                    thrown = e
+                }
+                assert thrown instanceof InterruptedException
+                Thread.currentThread().interrupt()
+                assert b.work() == 'b'
+            } finally {
+                Thread.interrupted()
+            }
+        '''
+    }
+
+    // GROOVY-12905
+    @Test
+    void testEnabledFalseOnMethodOfEmulatedRecord() {
+        assertScript shell, '''
+            import static groovy.test.GroovyAssert.shouldFail
+
+            @ThreadInterrupt(applyToAllClasses=false)
+            @RecordOptions(mode=RecordTypeMode.EMULATE)
+            record Point(int x, int y) {
+                @ThreadInterrupt(enabled=false)
+                String toString() {
+                    "($x, $y)"
+                }
+            }
+
+            def p = new Point(1, 2)
+            Thread.currentThread().interrupt()
+            try {
+                assert p.toString() == '(1, 2)'
+                shouldFail(InterruptedException) {
+                    p.hashCode()
+                }
+            } finally {
+                Thread.interrupted()
+            }
+        '''
+    }
 }

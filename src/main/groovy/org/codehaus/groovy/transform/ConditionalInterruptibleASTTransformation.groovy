@@ -20,6 +20,7 @@ package org.codehaus.groovy.transform
 
 import groovy.transform.CompileStatic
 import groovy.transform.ConditionalInterrupt
+import org.codehaus.groovy.ast.ASTNode
 import org.codehaus.groovy.ast.AnnotatedNode
 import org.codehaus.groovy.ast.AnnotationNode
 import org.codehaus.groovy.ast.ClassHelper
@@ -33,6 +34,8 @@ import org.codehaus.groovy.ast.expr.Expression
 import org.codehaus.groovy.ast.tools.ClosureUtils
 import org.codehaus.groovy.ast.tools.GeneralUtils
 import org.codehaus.groovy.control.CompilePhase
+import org.codehaus.groovy.control.SourceUnit
+import org.codehaus.groovy.syntax.SyntaxException
 
 /**
  * Allows "interrupt-safe" executions of scripts by adding a custom conditional
@@ -57,6 +60,23 @@ class ConditionalInterruptibleASTTransformation extends AbstractInterruptibleAST
      */
     protected ClassNode type() {
         ClassHelper.make(ConditionalInterrupt)
+    }
+
+    /**
+     * Reports a missing {@code value} instead of failing on it, now that it has a default so that
+     * {@code enabled=false} can be given alone.
+     *
+     * @param nodes the annotation and the annotated node
+     * @param source the source unit being transformed
+     */
+    @Override
+    void visit(ASTNode[] nodes, SourceUnit source) {
+        def node = nodes[0]
+        if (node instanceof AnnotationNode && getBooleanAnnotationParameter(node, 'enabled', true) && node.getMember('value') == null) {
+            source.addErrorAndContinue(new SyntaxException('@ConditionalInterrupt needs a value unless enabled is false', node))
+            return
+        }
+        super.visit(nodes, source)
     }
 
     /**
@@ -159,6 +179,7 @@ class ConditionalInterruptibleASTTransformation extends AbstractInterruptibleAST
      */
     @Override
     void visitMethod(MethodNode node) {
+        if (isDisabled(node, type())) return
         if (node.name == conditionMethod && !node.isSynthetic()) return // do not visit the generated method
         if (node.name == 'run' && currentClass.isScript() && node.parameters.length == 0) {
             // the run() method should not have the statement added, otherwise the script binding won't be set before
