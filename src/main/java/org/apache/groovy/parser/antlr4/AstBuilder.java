@@ -943,19 +943,25 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     }
 
     /**
-     * Multi-catch(1..*) clause will be unpacked to several normal catch clauses, so the return type is List
+     * Multi-catch(1..*) clause will be unpacked to several normal catch clauses, so the return type is List.
+     * The parameter of each clause unpacked from a multi-catch carries all the types of the multi-catch,
+     * as node metadata under the key {@code CatchStatement.class}, so the type checker can treat it as
+     * the union of those types, as javac does.
      *
      * @param ctx the parse tree
      * @return a list of CatchStatement instances
      */
     @Override
     public List<CatchStatement> visitCatchClause(final CatchClauseContext ctx) {
-        return this.visitCatchType(ctx.catchType()).stream()
-                .map(e -> configureAST(
-                        new CatchStatement(
-                                new Parameter(e, this.visitVariableDeclaratorId(ctx.variableDeclaratorId()).getName()),
-                                this.visitBlock(ctx.block())),
-                        ctx))
+        List<ClassNode> catchTypes = this.visitCatchType(ctx.catchType());
+        return catchTypes.stream()
+                .map(e -> {
+                    Parameter parameter = new Parameter(e, this.visitVariableDeclaratorId(ctx.variableDeclaratorId()).getName());
+                    if (catchTypes.size() > 1) { // GROOVY-12906
+                        parameter.putNodeMetaData(CatchStatement.class, catchTypes.toArray(ClassNode.EMPTY_ARRAY));
+                    }
+                    return configureAST(new CatchStatement(parameter, this.visitBlock(ctx.block())), ctx);
+                })
                 .collect(Collectors.toList());
     }
 
