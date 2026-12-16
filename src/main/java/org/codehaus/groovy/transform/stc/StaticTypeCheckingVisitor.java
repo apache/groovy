@@ -5461,7 +5461,6 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 argument = arguments.get(0);
             } else {
                 differ = true;
-                if (argument instanceof WideningCategories.LowestUpperBoundClassNode) argument = argument.getUnresolvedSuperClass(); // a class, not an intersection
             }
             common[i] = new GenericsType(argument);
         }

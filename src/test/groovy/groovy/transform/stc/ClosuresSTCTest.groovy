@@ -1131,6 +1131,20 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 assert t() == [['Base'], 'Base', ['Base'], 'Base', 'Base']
             ''',
             '''
+                package test // Labelled sorts after groovy.lang.GroovyObject in the intersection
+
+                interface Labelled { String label() }
+                class First implements Labelled { String label() { 'first' } }
+                class Second implements Labelled { String label() { 'second' } }
+                def t() {
+                    def list = [new First()], map = [a: new First()], nested = [[new First()]]
+                    def c = { -> [list[0].label(), map.a.label(), nested[0][0].label()] }
+                    list = [new Second()]; map = [a: new Second()]; nested = [[new Second()]]
+                    c()
+                }
+                assert t() == ['second', 'second', 'second']
+            ''',
+            '''
                 def t() { def list = []; def c = { -> list << 1; list.size() }; list = [2]; c() }
                 assert t() == 2
             ''',
@@ -1283,7 +1297,7 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             '''
                 def t() { def list = ['a']; def c = { -> list[0].toUpperCase() }; list = [1]; c() }
                 t()
-            ''': 'Cannot find matching method java.lang.Object#toUpperCase()',
+            ''': ')#toUpperCase()',
             '''
                 class Base { }; class Sub1 extends Base { }; class Sub2 extends Base { }
                 def t(Object o) { Base s = new Sub1(); def c = { -> s }; s = new Sub2(); o.toUpperCase(); assert o instanceof String; c() }
