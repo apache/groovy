@@ -204,7 +204,15 @@ final class ConditionalInterruptTest {
             shouldFail(InterruptedException) {
                 p.report()
             }
-            assert p.toString() == 'Point[x=1, y=2]'
+            if (Point.superclass.name == 'java.lang.Record') {
+                // a native record's generated methods go without the check
+                assert p.toString() == 'Point[x=1, y=2]'
+            } else {
+                // an emulated record's keep it, as in any class
+                shouldFail(InterruptedException) {
+                    p.toString()
+                }
+            }
         '''
     }
 

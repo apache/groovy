@@ -108,7 +108,15 @@ final class TimedInterruptTest {
                 p.report()
             }
             assert err.message.contains('Execution timed out after 1 milliseconds')
-            assert p.toString() == 'Point[x=1, y=2]'
+            if (Point.superclass.name == 'java.lang.Record') {
+                // a native record's generated methods go without the check
+                assert p.toString() == 'Point[x=1, y=2]'
+            } else {
+                // an emulated record's keep it, as in any class
+                shouldFail(TimeoutException) {
+                    p.toString()
+                }
+            }
         '''
     }
 
