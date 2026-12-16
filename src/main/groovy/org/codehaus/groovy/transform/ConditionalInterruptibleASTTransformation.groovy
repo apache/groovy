@@ -34,8 +34,6 @@ import org.codehaus.groovy.ast.tools.ClosureUtils
 import org.codehaus.groovy.ast.tools.GeneralUtils
 import org.codehaus.groovy.control.CompilePhase
 
-import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.isGenerated
-
 /**
  * Allows "interrupt-safe" executions of scripts by adding a custom conditional
  * check on loops (for, while, do) and first statement of closures. By default, also adds an interrupt check
@@ -118,7 +116,7 @@ class ConditionalInterruptibleASTTransformation extends AbstractInterruptibleAST
             super.visitMethod(node)
         } else {
             if (checkOnMethodStart && !node.isSynthetic() && !node.isStatic() && !node.isAbstract()
-                    && !(node.declaringClass.isRecord() && isGenerated(node))) {
+                    && !isUncheckedRecordMethod(node)) {
                 def code = node.code
                 node.code = wrapBlock(code)
             }

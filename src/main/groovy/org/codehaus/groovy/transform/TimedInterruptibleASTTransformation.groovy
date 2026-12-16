@@ -46,7 +46,6 @@ import java.lang.reflect.Modifier
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.isGenerated
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args
 import static org.codehaus.groovy.ast.tools.GeneralUtils.block
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX
@@ -59,6 +58,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.plusX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.propX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.throwS
 import static org.codehaus.groovy.ast.tools.GeneralUtils.varX
+import static org.codehaus.groovy.transform.AbstractInterruptibleASTTransformation.isUncheckedRecordMethod
 
 /**
  * Allows "interrupt-safe" executions of scripts by adding timer expiration
@@ -308,7 +308,7 @@ class TimedInterruptibleASTTransformation extends AbstractASTTransformation {
         @Override
         void visitMethod(MethodNode node) {
             if (checkOnMethodStart && !node.isSynthetic() && !node.isStatic() && !node.isAbstract()
-                    && !(node.declaringClass.isRecord() && isGenerated(node))) {
+                    && !isUncheckedRecordMethod(node)) {
                 def code = node.code
                 node.code = wrapBlock(code)
             }
