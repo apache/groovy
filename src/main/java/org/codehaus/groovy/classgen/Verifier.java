@@ -278,9 +278,9 @@ public class Verifier implements GroovyClassVisitor, Opcodes {
         }
 
         checkForDuplicateInterfaces(node);
-        checkForDuplicateDefaultMethods(node);
 
         if (node.isInterface() || Traits.isTrait(node)) {
+            checkForDuplicateDefaultMethods(node);
             // interfaces have no constructors but this expects one,
             // so create a dummy but do not add it to the class node
             addInitialization(node, new ConstructorNode(0, null));
@@ -296,6 +296,7 @@ public class Verifier implements GroovyClassVisitor, Opcodes {
         }
 
         addDefaultParameterMethods(node);
+        checkForDuplicateDefaultMethods(node);
         addDefaultParameterConstructors(node);
 
         boolean skipGroovify = hasAnnotation(node, POJO_ANNOTATION) && hasAnnotation(node, COMPILESTATIC_ANNOTATION);
@@ -334,7 +335,7 @@ public class Verifier implements GroovyClassVisitor, Opcodes {
         Set<String> overridden = null;
         for (ClassNode iface : node.getAllInterfaces()) {
             for (MethodNode method : iface.getMethods()) {
-                if (method.isDefault()) {
+                if (method.isDefault() && !method.isSynthetic() && !method.isBridge()) {
                     overridden = checkUnrelatedDefault(node, method, defaultsBySignature, overridden);
                 }
             }

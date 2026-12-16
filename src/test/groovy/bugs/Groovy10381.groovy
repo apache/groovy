@@ -301,4 +301,61 @@ final class Groovy10381 {
             config.targetDirectory.deleteDir()
         }
     }
+
+    // GROOVY-12909
+    @Test
+    void testCovariantAbstractInterfaceOverridesDoNotConflictAsUnrelatedDefaults() {
+        assertScript '''
+            interface BaseResult {}
+            interface ResultA extends BaseResult {}
+            interface ResultB extends BaseResult {}
+            interface ResultAB extends ResultA, ResultB {}
+
+            interface BaseRepo {
+                BaseResult find(String a, String b)
+                BaseResult find(String a, String b, String c)
+            }
+            interface RepoA extends BaseRepo {
+                @Override ResultA find(String a, String b)
+                @Override ResultA find(String a, String b, String c)
+            }
+            interface RepoB extends BaseRepo {
+                @Override ResultB find(String a, String b)
+                @Override ResultB find(String a, String b, String c)
+            }
+            interface CombinedRepo extends RepoA, RepoB {}
+
+            class Impl implements RepoA, RepoB {
+                ResultAB find(String a, String b, String c = '1.0') {
+                    new ResultAB() {
+                        String toString() { "$a:$b:$c" }
+                    }
+                }
+            }
+
+            assert new Impl().find('g', 'm').toString() == 'g:m:1.0'
+            assert new Impl().find('g', 'm', '2.0').toString() == 'g:m:2.0'
+        '''
+    }
+
+    // GROOVY-12909
+    @Test
+    void testDefaultParameterMethodOverridesUnrelatedInterfaceDefaults() {
+        assertScript '''
+            interface A {
+                default String m(String a) { 'A:' + a }
+            }
+            interface B {
+                default String m(String a) { 'B:' + a }
+            }
+            class C implements A, B {
+                String m(String a, String b = 'default') {
+                    "C:$a:$b"
+                }
+            }
+
+            assert new C().m('x') == 'C:x:default'
+            assert new C().m('x', 'y') == 'C:x:y'
+        '''
+    }
 }
