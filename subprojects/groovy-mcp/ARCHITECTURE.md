@@ -170,7 +170,7 @@ out. Nothing else converts positions.
 | `groovy_format` | source; `tabSize` 1..16, `insertSpaces` | `format` |
 | `groovy_organize_imports` | source | `organizeImports` |
 | `groovy_rename` | `newName`, and source, `line`, `character`; or `symbol` | `rename`, after `locate` for a symbol |
-| `groovy_close` | `uri` | `closeBuffer` when open |
+| `groovy_close` | `uri` or `all` | `closeBuffer` when open; `dropBuffer` on each, then one compile, for `all` |
 
 `groovy_symbols` may omit the source. It then searches buffers that are
 already open. Passing only `query` is valid. The other source tools
@@ -211,6 +211,14 @@ duplicate its classes. Both changes are made without compiling
 (`updateBuffer`, `dropBuffer`), so the call still compiles once.
 `groovy_close` takes the URI of an open file that is gone from disk.
 Other buffers stay open until `groovy_close`.
+`EngineBridge` keeps the length of each open buffer, and refuses a call
+that would open more than `maxOpenBuffers` buffers or more than
+`maxOpenChars` characters in all. A new `text` for an open buffer
+counts as a replacement. Nothing is evicted: a buffer the client
+believes is open would go missing from the compile, and its classes
+would be reported as unresolved. A file that is already open is read
+again even when it has grown past the total, as it follows the disk.
+`groovy_close` with `all: true` frees every buffer.
 `Path.startsWith` is component-wise, so a sibling directory with the
 root's name as a prefix does not match.
 
@@ -323,7 +331,7 @@ or `too large` when that sentence itself does not fit the cap.
 |---|---|
 | `groovy://language/keywords` | `GroovyLanguageEngine.keywords()` |
 | `groovy://language/default-imports` | `GroovyLanguageEngine.defaultImports()` |
-| `groovy://server/limits` | `runsSource` flag, grape and ASTTest flags, classpath size, root, caps |
+| `groovy://server/limits` | `runsSource` flag, grape and ASTTest flags, classpath size, root, caps, open buffers and characters |
 
 Keyword and import lists are not copied into this module. The limits
 resource reports `runsSource: false` and the live compiler flags, and it
@@ -339,8 +347,10 @@ the source. `code` longer than `maxSourceChars` is `-32602`.
 ## Caps and classpath
 
 `McpServerConfig` defaults are 2 MiB per message, 512 Ki chars of
-source (UTF-16 length for `text`, file bytes for `path`), and 512 Ki
-chars of result JSON. A non-positive cap is rejected. The classpath
+source (UTF-16 length for `text`, file bytes for `path`), 512 Ki
+chars of result JSON, 64 open buffers and 4 Mi chars of open buffers.
+The compile keeps roughly 60 bytes of heap per source character, so
+the default total is about 250 MB. A non-positive cap is rejected. The classpath
 list is copied. A null root allows in-memory buffers only.
 `McpServerConfig` is a class with a builder, not a record, so a cap
 added later does not change a public constructor. The two-argument

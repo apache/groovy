@@ -104,6 +104,7 @@ It also has some consequences:
 * Two open buffers that declare the same class are reported as a duplicate class definition. Scripts count too: `a/build.groovy` and `b/build.groovy` both declare a class named `build`. Close one to check the other.
 * To check a changed version of an open file as `text`, close the file first.
 * Every compile covers all the open buffers, so close the ones that are no longer needed.
+* The number of open buffers, and their total size, are capped (see <<mcp-limits>>). A call that would pass a cap is refused, and the buffers already open stay as they are. Close one, or all of them with `groovy_close` and `all: true`, and call again.
 
 A file opened by `path` is read again before each query, so the answer is for the file as it is on disk.
 A file that has been deleted, or can no longer be read, is closed.
@@ -193,7 +194,7 @@ The definition of a member that an AST transformation generates is the annotatio
 |Edits when the compiler can prove the binding. An empty edit list means the binding is not proven. `newName` has to be an identifier. `symbol` has to name one open-buffer declaration. A class is renamed everywhere an open buffer writes its name, including its constructors and qualified names such as `Order.Line`. It is not renamed when an open Java source names it, or when an open buffer also uses the name for something else, such as a variable.
 
 |`groovy_close`
-|Drops an open buffer. Does not delete a file.
+|Drops the open buffer `uri` names, or every open buffer with `all: true`. Does not delete a file.
 |===
 
 Each tool result has `content` (a text item whose text is the same JSON), `isError`, and `structuredContent`.
@@ -299,7 +300,7 @@ At most 500 nodes are returned, parents before children in document order, and f
 
 * `groovy://language/keywords` — lexer keywords and primitive type names, from the compiler.
 * `groovy://language/default-imports` — default import prefixes, each with a trailing dot.
-* `groovy://server/limits` — the caps for this process, the classpath size (not the paths), and confirmation that the server does not run the source (`runsSource`) and that `@Grab` and `@ASTTest` are off.
+* `groovy://server/limits` — the caps for this process, how many buffers are open and how many characters they hold, the classpath size (not the paths), and confirmation that the server does not run the source (`runsSource`) and that `@Grab` and `@ASTTest` are off.
 `runsSource: false` does not mean no code runs: AST transformations and macro methods on the classpath can.
 
 `resources/templates/list` is empty.
@@ -319,7 +320,8 @@ For code that contains both, ask in plain language instead, and the model can ca
 [[mcp-limits]]
 == Limits
 
-Defaults are 2 MiB for one message, 512 Ki characters of source, and 512 Ki characters of tool result.
+Defaults are 2 MiB for one message, 512 Ki characters of source, 512 Ki characters of tool result, 64 open buffers, and 4 Mi characters in all open buffers together.
+A call that would open a buffer past either open-buffer cap is rejected. A file that is already open is still read again when it has grown.
 A source `text` longer than the source cap is rejected.
 A file larger than the source cap is rejected. The file is read once, and a file that grows past the cap while it is read is rejected too.
 A tool result over the result cap is replaced with an error. The cap counts the whole result, which carries the payload twice: as the text of `content` and as `structuredContent`.

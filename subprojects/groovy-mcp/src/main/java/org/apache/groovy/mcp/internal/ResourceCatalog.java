@@ -40,14 +40,18 @@ public final class ResourceCatalog {
 
     private final GroovyLanguageEngine engine;
     private final McpServerConfig config;
+    private final EngineBridge bridge;
 
     /**
      * @param engine session whose settings are reported
      * @param config launch limits
+     * @param bridge tool bridge whose open buffers are reported
      */
-    public ResourceCatalog(final GroovyLanguageEngine engine, final McpServerConfig config) {
+    public ResourceCatalog(final GroovyLanguageEngine engine, final McpServerConfig config,
+                           final EngineBridge bridge) {
         this.engine = engine;
         this.config = config;
+        this.bridge = bridge;
     }
 
     /**
@@ -59,7 +63,7 @@ public final class ResourceCatalog {
                 descriptor(IMPORTS, "default-imports", "Default imports",
                         "Default import package prefixes, each with a trailing dot.", 0.7d),
                 descriptor(LIMITS, "limits", "Server limits",
-                        "Server limits. runsSource, grapeEnabled and astTestEnabled stay false."
+                        "Server limits, and the buffers open now. runsSource, grapeEnabled and astTestEnabled stay false."
                                 + " AST transformations and macro methods on the classpath can run while compiling.", 0.5d)
         );
     }
@@ -106,6 +110,10 @@ public final class ResourceCatalog {
         map.put("maxMessageBytes", config.maxMessageBytes());
         map.put("maxSourceChars", config.maxSourceChars());
         map.put("maxResultChars", config.maxResultChars());
+        map.put("maxOpenBuffers", config.maxOpenBuffers());
+        map.put("maxOpenChars", config.maxOpenChars());
+        map.put("openBuffers", bridge.openBuffers());
+        map.put("openChars", bridge.openChars());
         map.put("snippetUri", EngineBridge.SNIPPET.toString());
         return map;
     }
