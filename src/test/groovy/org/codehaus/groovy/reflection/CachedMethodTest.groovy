@@ -73,7 +73,7 @@ final class CachedMethodTest {
                 try {
                     for (int i = 0; i < iterations && !stopped.get(); i++) {
                         while (readerReady.get() < i && !stopped.get()) {
-                            // spin to align concurrent initialization and read
+                            Thread.onSpinWait()
                         }
                         initStarted.set(i)
                         methods[i].getParameterTypes()
@@ -89,7 +89,7 @@ final class CachedMethodTest {
                     for (int i = 0; i < iterations && !stopped.get(); i++) {
                         readerReady.set(i)
                         while (initStarted.get() < i && !stopped.get()) {
-                            // spin to align concurrent initialization and read
+                            Thread.onSpinWait()
                         }
                         if (!methods[i].isVargsMethod() || !methods[i].isValidMethod(varargArgTypes)) {
                             observedFalse.incrementAndGet()
