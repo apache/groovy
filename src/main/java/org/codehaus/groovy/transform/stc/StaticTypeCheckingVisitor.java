@@ -1477,6 +1477,8 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
             } else if (op == KEYWORD_INSTANCEOF) {
                 rType = rightExpression.getType();
                 if (lType instanceof WideningCategories.LowestUpperBoundClassNode) lType = lType.getUnresolvedSuperClass();
+                ClassNode[] catchTypes = getMultiCatchTypes(leftExpression);
+                if (catchTypes != null) lType = new UnionTypeClassNode(catchTypes); // GROOVY-12906
                 if (patternSubject != null && leftExpression instanceof VariableExpression subjectVar
                         && subjectVar.getAccessedVariable() == patternSubject) {
                     // GEP-19: a pattern test against the switch subject is checked by checkPatternSwitchLabels
@@ -8254,9 +8256,36 @@ trying: for (ClassNode[] signature : signatures) {
             return;
         }
 
-        if (!expression.isCoerce() && !checkCast(target, source)) {
+        if (!expression.isCoerce() && !checkCast(target, source) && !checkMultiCatchCast(target, source)) {
             addStaticTypeError("Inconvertible types: cannot cast " + prettyPrintType(getType(source)) + " to " + prettyPrintType(target), expression);
         }
+    }
+
+    /**
+     * A multi-catch parameter may be cast to any type it may be cast to as one of the types of
+     * the multi-catch, as in javac.
+     */
+    private boolean checkMultiCatchCast(final ClassNode target, final Expression source) {
+        ClassNode[] catchTypes = getMultiCatchTypes(source);
+        if (catchTypes != null) { // GROOVY-12906
+            for (ClassNode catchType : catchTypes) {
+                if (checkCast(target, varX("_", catchType))) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns the types of the multi-catch whose parameter {@code expression} names, or
+     * {@code null} if it names no such parameter. The parser unpacks a multi-catch into one
+     * catch clause per type, so the parameter of each clause has the type of that clause alone;
+     * it records all the types for this.
+     */
+    private static ClassNode[] getMultiCatchTypes(final Expression expression) {
+        if (expression instanceof VariableExpression ve && ve.getAccessedVariable() instanceof Parameter p) {
+            return p.getNodeMetaData(CatchStatement.class);
+        }
+        return null;
     }
 
     /**
