@@ -208,6 +208,34 @@ final class ConditionalInterruptTest {
         '''
     }
 
+    // GROOVY-12904
+    @Test
+    void testCopyWithOfRecord() {
+        for (mode in ['AUTO', 'EMULATE']) {
+            assertScript shell, """
+                class Helper {
+                    static boolean interrupt
+                }
+
+                @ConditionalInterrupt(applyToAllClasses=false, value={ Helper.interrupt })
+                @RecordOptions(mode=RecordTypeMode.$mode, copyWith=true)
+                record Point(int x, int y) {
+                    String report() {
+                        "\$x, \$y"
+                    }
+                }
+
+                def p = new Point(1, 2)
+                Helper.interrupt = true
+                def q = p.copyWith(x: 3)
+                assert q.x() == 3 && q.y() == 2
+                shouldFail(InterruptedException) {
+                    q.report()
+                }
+            """
+        }
+    }
+
     @Test
     void testSharedContext() {
         assertScript shell, '''
