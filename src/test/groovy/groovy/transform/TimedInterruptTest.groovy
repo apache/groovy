@@ -112,6 +112,33 @@ final class TimedInterruptTest {
         '''
     }
 
+    // GROOVY-12904
+    @Test
+    void testCopyWithOfRecord() {
+        for (mode in ['AUTO', 'EMULATE']) {
+            assertScript shell, """
+                import java.util.concurrent.*
+                import static groovy.test.GroovyAssert.shouldFail
+
+                @TimedInterrupt(applyToAllClasses=false, value=1L, unit=TimeUnit.MILLISECONDS)
+                @RecordOptions(mode=RecordTypeMode.$mode, copyWith=true)
+                record Point(int x, int y) {
+                    String report() {
+                        "\$x, \$y"
+                    }
+                }
+
+                def p = new Point(1, 2)
+                sleep 50
+                def q = p.copyWith(x: 3)
+                assert q.x() == 3 && q.y() == 2
+                shouldFail(TimeoutException) {
+                    p.report()
+                }
+            """
+        }
+    }
+
     @Test
     void testStaticMethodIsNotVisited() {
         assertScript shell, '''

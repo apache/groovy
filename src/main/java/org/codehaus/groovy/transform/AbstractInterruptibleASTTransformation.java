@@ -45,6 +45,8 @@ import org.objectweb.asm.Opcodes;
 import java.util.Arrays;
 import java.util.List;
 
+import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.hasAnnotation;
+import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.isGenerated;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX;
@@ -303,5 +305,19 @@ public abstract class AbstractInterruptibleASTTransformation extends ClassCodeVi
     public final void visitWhileLoop(WhileStatement whileStatement) {
         visitLoop(whileStatement);
         super.visitWhileLoop(whileStatement);
+    }
+
+    /**
+     * Whether a method of a record goes without the check at its start. A native record's
+     * generated methods can be written as bytecode that ends the method, so nothing can go
+     * before it. A record's generated {@code copyWith}, like its constructors and accessors,
+     * only builds a value from the components, so it goes without the check in an emulated
+     * record too.
+     */
+    static boolean isUncheckedRecordMethod(final MethodNode method) {
+        if (!isGenerated(method)) return false;
+        ClassNode type = method.getDeclaringClass();
+        return type.isRecord() || (RecordTypeASTTransformation.COPY_WITH.equals(method.getName())
+                && hasAnnotation(type, RecordTypeASTTransformation.MY_TYPE));
     }
 }
