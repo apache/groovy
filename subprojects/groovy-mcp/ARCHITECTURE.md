@@ -342,6 +342,9 @@ the source. `code` longer than `maxSourceChars` is `-32602`.
 source (UTF-16 length for `text`, file bytes for `path`), and 512 Ki
 chars of result JSON. A non-positive cap is rejected. The classpath
 list is copied. A null root allows in-memory buffers only.
+`McpServerConfig` is a class with a builder, not a record, so a cap
+added later does not change a public constructor. The two-argument
+constructor takes the root and the classpath and keeps every default.
 
 The server version string is the jar's `Implementation-Version`, or
 `dev`. It is never the literal `null`.

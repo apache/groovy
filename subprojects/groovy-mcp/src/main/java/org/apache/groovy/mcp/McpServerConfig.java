@@ -25,15 +25,11 @@ import java.util.List;
  * Launch limits for one MCP server. The classpath is fixed here so a
  * model cannot load jars. A {@code null} root allows in-memory buffers
  * only. The server does not scan the root.
- *
- * @param root workspace jail, or {@code null}
- * @param classpath compile classpath entries; not scanned as sources
- * @param maxMessageBytes maximum UTF-8 bytes of one stdio message
- * @param maxSourceChars maximum UTF-16 length of {@code text}, and maximum file bytes of {@code path}
- * @param maxResultChars maximum JSON length of one tool result, which carries its payload twice, or of one resource body
+ * <p>
+ * Use {@link #builder()} to change a cap. A cap added later gets a
+ * default, so code that builds a config keeps compiling.
  */
-public record McpServerConfig(Path root, List<String> classpath, int maxMessageBytes, int maxSourceChars,
-                              int maxResultChars) {
+public final class McpServerConfig {
 
     /** Default stdio message cap, in bytes. */
     public static final int DEFAULT_MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
@@ -44,27 +40,21 @@ public record McpServerConfig(Path root, List<String> classpath, int maxMessageB
     /** Default JSON payload cap, in characters. */
     public static final int DEFAULT_MAX_RESULT_CHARS = 512 * 1024;
 
-    /**
-     * Validates limits and copies the classpath.
-     */
-    public McpServerConfig {
-        classpath = classpath == null ? List.of() : List.copyOf(classpath);
-        if (root != null) {
-            root = root.toAbsolutePath().normalize();
-        }
-        if (maxMessageBytes < 1 || maxSourceChars < 1 || maxResultChars < 1) {
+    private final Path root;
+    private final List<String> classpath;
+    private final int maxMessageBytes;
+    private final int maxSourceChars;
+    private final int maxResultChars;
+
+    private McpServerConfig(final Builder builder) {
+        this.classpath = builder.classpath == null ? List.of() : List.copyOf(builder.classpath);
+        this.root = builder.root == null ? null : builder.root.toAbsolutePath().normalize();
+        if (builder.maxMessageBytes < 1 || builder.maxSourceChars < 1 || builder.maxResultChars < 1) {
             throw new IllegalArgumentException("limits must be positive");
         }
-    }
-
-    /**
-     * In-memory buffers only, with the default caps.
-     *
-     * @return a config with no root and no classpath
-     */
-    public static McpServerConfig defaults() {
-        return new McpServerConfig(null, List.of(), DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_SOURCE_CHARS,
-                DEFAULT_MAX_RESULT_CHARS);
+        this.maxMessageBytes = builder.maxMessageBytes;
+        this.maxSourceChars = builder.maxSourceChars;
+        this.maxResultChars = builder.maxResultChars;
     }
 
     /**
@@ -74,6 +64,126 @@ public record McpServerConfig(Path root, List<String> classpath, int maxMessageB
      * @param classpath compile classpath, or {@code null} for none
      */
     public McpServerConfig(final Path root, final List<String> classpath) {
-        this(root, classpath, DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_SOURCE_CHARS, DEFAULT_MAX_RESULT_CHARS);
+        this(builder().root(root).classpath(classpath));
+    }
+
+    /**
+     * In-memory buffers only, with the default caps.
+     *
+     * @return a config with no root and no classpath
+     */
+    public static McpServerConfig defaults() {
+        return builder().build();
+    }
+
+    /**
+     * @return a builder with no root, no classpath and the default caps
+     */
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    /**
+     * @return workspace jail, absolute and normalized, or {@code null}
+     */
+    public Path root() {
+        return root;
+    }
+
+    /**
+     * @return compile classpath entries; not scanned as sources
+     */
+    public List<String> classpath() {
+        return classpath;
+    }
+
+    /**
+     * @return maximum UTF-8 bytes of one stdio message
+     */
+    public int maxMessageBytes() {
+        return maxMessageBytes;
+    }
+
+    /**
+     * @return maximum UTF-16 length of {@code text}, and maximum file bytes of {@code path}
+     */
+    public int maxSourceChars() {
+        return maxSourceChars;
+    }
+
+    /**
+     * @return maximum JSON length of one tool result, which carries its payload twice, or of one resource body
+     */
+    public int maxResultChars() {
+        return maxResultChars;
+    }
+
+    /**
+     * Collects the settings of a {@link McpServerConfig}. Caps are checked
+     * by {@link #build()}.
+     */
+    public static final class Builder {
+
+        private Path root;
+        private List<String> classpath;
+        private int maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
+        private int maxSourceChars = DEFAULT_MAX_SOURCE_CHARS;
+        private int maxResultChars = DEFAULT_MAX_RESULT_CHARS;
+
+        private Builder() {
+        }
+
+        /**
+         * @param root workspace jail, or {@code null} for in-memory buffers only
+         * @return this builder
+         */
+        public Builder root(final Path root) {
+            this.root = root;
+            return this;
+        }
+
+        /**
+         * @param classpath compile classpath entries, or {@code null} for none
+         * @return this builder
+         */
+        public Builder classpath(final List<String> classpath) {
+            this.classpath = classpath;
+            return this;
+        }
+
+        /**
+         * @param maxMessageBytes see {@link McpServerConfig#maxMessageBytes()}
+         * @return this builder
+         */
+        public Builder maxMessageBytes(final int maxMessageBytes) {
+            this.maxMessageBytes = maxMessageBytes;
+            return this;
+        }
+
+        /**
+         * @param maxSourceChars see {@link McpServerConfig#maxSourceChars()}
+         * @return this builder
+         */
+        public Builder maxSourceChars(final int maxSourceChars) {
+            this.maxSourceChars = maxSourceChars;
+            return this;
+        }
+
+        /**
+         * @param maxResultChars see {@link McpServerConfig#maxResultChars()}
+         * @return this builder
+         */
+        public Builder maxResultChars(final int maxResultChars) {
+            this.maxResultChars = maxResultChars;
+            return this;
+        }
+
+        /**
+         * @return the config; copies the classpath
+         * @throws IllegalArgumentException when a cap is not positive
+         */
+        public McpServerConfig build() {
+            return new McpServerConfig(this);
+        }
     }
 }

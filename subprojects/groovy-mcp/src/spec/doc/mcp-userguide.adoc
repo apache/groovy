@@ -329,6 +329,7 @@ A resource body over the result cap is a protocol error.
 == In-process use
 
 Hosts that already run inside the Groovy JVM can construct `McpServerConfig` and `GroovyMcpServer` and call `exchange` with one JSON line.
+`McpServerConfig.builder()` sets the root, the classpath and the caps. Each cap it is not given keeps its default.
 The returned line has no trailing newline. The caller writes that newline when it owns the socket or the pipe.
 `close` closes the engine. Calling `exchange` after `close` fails.
 One thread should own the session. The server takes the engine's compile thread.
