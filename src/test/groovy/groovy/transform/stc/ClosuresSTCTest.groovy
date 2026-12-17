@@ -1319,6 +1319,50 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12821
+    @Test
+    void testClosureSharedVariable23() {
+        assertScript '''
+            def t(List<String> initial, List<? extends CharSequence> next) {
+                def list = initial
+                def c = { -> list[0].length() }
+                list = next
+                c()
+            }
+            assert t(['a'], [new StringBuilder('abc')]) == 3
+        '''
+    }
+
+    // GROOVY-12821
+    @Test
+    void testClosureSharedVariable24() {
+        for (type in ['List', 'List<?>', 'List<? super String>']) {
+            shouldFailWithMessages """
+                def t(List<String> initial, $type next) {
+                    def list = initial
+                    def c = { -> list[0].toUpperCase() }
+                    list = next
+                    c()
+                }
+            """, 'Cannot find matching method java.lang.Object#toUpperCase()'
+        }
+    }
+
+    // GROOVY-12821
+    @Test
+    void testClosureSharedVariable25() {
+        assertScript '''
+            def t() {
+                CharSequence text = 'a'
+                int n = 1
+                def c = { -> text.length() + n }
+                (text, n) = [new StringBuilder('abc'), 2]
+                c()
+            }
+            assert t() == 5
+        '''
+    }
+
     // GROOVY-10052
     @Test
     void testNotClosureSharedVariable() {

@@ -2010,17 +2010,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 if (setterError) return false;
                 continue;
             }
-            ClassNode targetType = getType(tupleExpression);
+            ClassNode originType = getOriginalDeclarationType(tupleExpression);
+            ClassNode targetType = tupleExpression instanceof VariableExpression variable && variable.isClosureSharedVariable()
+                    ? originType : getType(tupleExpression);
             if (!isAssignableTo(valueType, targetType)) {
                 addStaticTypeError("Cannot assign value of type " + prettyPrintType(valueType) + " to variable of type " + prettyPrintType(targetType), rightExpression);
                 return false;
             }
             // GROOVY-12228: check for implicit conversion like "String a = 123" or "Long b = 1";
             // as for single assignment, the target then holds its declared type, not the value type
-            ClassNode originType = getOriginalDeclarationType(tupleExpression);
             if (!implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(valueType), wrapTypeIfNecessary(originType))) {
                 valueType = originType;
             }
+            recordSharedVariableAssignment(tupleExpression, valueType);
             storeType(tupleExpression, valueType);
         }
 
@@ -5284,7 +5286,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     ClassNode type = commonTypeOfAssignments(assigned);
                     if (type != null) types.put(variable, type);
                 });
-                if (types.equals(sharedVariableTypes) || checks == 3) {
+                if (checks == 3 || (types.size() == sharedVariableTypes.size() && types.entrySet().stream()
+                        .allMatch(e -> sameSharedType(e.getValue(), sharedVariableTypes.get(e.getKey()))))) {
                     reportCheckResults(collector, errorCollector);
                     return;
                 }
@@ -5435,6 +5438,34 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
     }
 
+    // IdentityHashMap compares values by identity too, but a check can rebuild the same
+    // parameterized type or intersection. ClassNode.equals alone loses both distinctions.
+    private static boolean sameSharedType(final ClassNode a, final ClassNode b) {
+        if (a == b) return true;
+        if (b == null) return false;
+        if (a instanceof WideningCategories.LowestUpperBoundClassNode) {
+            if (!(b instanceof WideningCategories.LowestUpperBoundClassNode)
+                    || !sameSharedType(a.getUnresolvedSuperClass(), b.getUnresolvedSuperClass())) return false;
+            ClassNode[] x = a.getInterfaces(), y = b.getInterfaces();
+            if (x.length != y.length) return false;
+            for (int i = 0; i < x.length; i += 1) {
+                if (!sameSharedType(x[i], y[i])) return false;
+            }
+            return true;
+        }
+        if (a.redirect() != b.redirect() || a.isGenericsPlaceHolder() || b.isGenericsPlaceHolder()
+                || a.getOuterClassType() != b.getOuterClassType()) return false;
+        GenericsType[] x = a.getGenericsTypes(), y = b.getGenericsTypes();
+        if (x == y) return true;
+        if (x == null || y == null || x.length != y.length) return false;
+        for (int i = 0; i < x.length; i += 1) {
+            if (x[i] == y[i]) continue;
+            if (x[i].isWildcard() || y[i].isWildcard() || x[i].isPlaceholder() || y[i].isPlaceholder()
+                    || !sameSharedType(x[i].getType(), y[i].getType())) return false;
+        }
+        return true;
+    }
+
     /**
      * Returns the common type of the types of the values assigned to a variable, or {@code null} if they
      * are one type. Types of one class whose type arguments differ give that class with, for each type
@@ -5445,16 +5476,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         if (types.stream().distinct().count() > 1) return lowestUpperBound(types);
         ClassNode first = types.get(0);
         GenericsType[] generics = first.getGenericsTypes();
-        if (generics == null || generics.length == 0) return null;
+        if (generics == null || generics.length == 0) {
+            return types.stream().anyMatch(t -> t.getGenericsTypes() != null && t.getGenericsTypes().length > 0)
+                    ? first.getPlainNodeReference() : null;
+        }
         GenericsType[] common = new GenericsType[generics.length];
         boolean differ = false;
         for (int i = 0; i < generics.length; i += 1) {
             List<ClassNode> arguments = new ArrayList<>(types.size());
             for (ClassNode type : types) {
                 GenericsType[] typeArguments = type.getGenericsTypes();
-                if (typeArguments == null || typeArguments.length != generics.length
-                        || typeArguments[i].isWildcard() || typeArguments[i].isPlaceholder()) return null;
-                arguments.add(typeArguments[i].getType());
+                if (typeArguments == null || typeArguments.length == 0) return first.getPlainNodeReference();
+                if (typeArguments.length != generics.length || typeArguments[i].isPlaceholder()) return null;
+                arguments.add(getCombinedBoundType(typeArguments[i]));
             }
             ClassNode argument = commonTypeOfAssignments(arguments);
             if (argument == null) {
