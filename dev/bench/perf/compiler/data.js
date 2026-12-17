@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797405270905,
+  "lastUpdate": 1797490864813,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -11527,6 +11527,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 388.33000000000004,
             "range": "±14.66",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Daniel Sun",
+            "username": "daniellansun",
+            "email": "sunlan@apache.org"
+          },
+          "committer": {
+            "name": "Daniel Sun",
+            "username": "daniellansun",
+            "email": "sunlan@apache.org"
+          },
+          "id": "5c825bfe28797521b884468ae91e2eca4fd79f95",
+          "message": "GROOVY-12907: Bump antlr to 4.13.2.23",
+          "timestamp": "2026-12-16T16:50:01Z",
+          "url": "https://github.com/apache/groovy/commit/5c825bfe28797521b884468ae91e2eca4fd79f95"
+        },
+        "date": 1797490856382,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 447.33666666666664,
+            "range": "±15.58",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 659.1600000000001,
+            "range": "±217.93",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 593.31,
+            "range": "±152.04",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 493.34666666666664,
+            "range": "±22.38",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 476.81666666666666,
+            "range": "±21.49",
             "unit": "ms",
             "extra": "6.0.0"
           }
