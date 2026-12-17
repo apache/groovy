@@ -306,8 +306,10 @@ final class ClosurePackCapabilityTest {
     @Test
     void plainWriteToAClosurePropertyWithoutSetterGoesToTheOwner() {
         // Closure has no setter for owner, thisObject, maximumNumberOfParameters or parameterTypes, so a
-        // plain write to one of them goes to the owner like any other name and the closure packs; a
-        // compound assignment reads the closure's property first and keeps the class
+        // plain write to one of them is a write of that name like any other: a dynamic closure packs, and
+        // a @CompileStatic one assigning the owner's field stays a class, since a closure class resolves
+        // it at run time where a delegate can take it; a compound assignment reads the closure's property
+        // first and keeps the class
         String strict = '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'
         ['owner', 'thisObject', 'maximumNumberOfParameters', 'parameterTypes'].each { String name ->
             ['', '@groovy.transform.CompileStatic'].each { String mode ->
@@ -316,6 +318,10 @@ final class ClosurePackCapabilityTest {
                         ANNOTATION def m() { Closure c = { int x -> $name = x }; c(5); [c.getClass().simpleName, this.@$name] }
                     }"""
                 String label = "${mode ?: 'dynamic'}: $name"
+                if (mode) {
+                    assertStaysAClass(src, 'new E().m()', [5], label)
+                    return
+                }
                 assertEquals(['_m_closure1', 5], eval(src.replace('ANNOTATION', ''), 'new E().m()', false), label)
                 assertEquals(['Fixed1', 5], eval(src.replace('ANNOTATION', '@groovy.transform.PackedClosures'), 'new E().m()', false), label)
                 assertEquals(['Fixed1', 5], eval(src.replace('ANNOTATION', strict), 'new E().m()', false), label)
@@ -330,8 +336,9 @@ final class ClosurePackCapabilityTest {
     // GROOVY-12840
     @Test
     void multipleAssignmentTakesEachTargetOnItsOwn() {
-        // (a, b) = list writes each name as a plain assignment does: one Closure has no setter for goes
-        // to the owner, a writable one (delegate) is the closure's and keeps the class
+        // (a, b) = list writes each name as a plain assignment does: one Closure has no setter for is a
+        // write of that name (packed when dynamic, a class under @CompileStatic as for any field of the
+        // owner), a writable one (delegate) is the closure's and keeps the class
         String strict = '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)'
         [['owner', 'other'], ['thisObject', 'maximumNumberOfParameters'], ['parameterTypes', 'other']].each { String a, String b ->
             ['', '@groovy.transform.CompileStatic'].each { String mode ->
@@ -340,6 +347,10 @@ final class ClosurePackCapabilityTest {
                         ANNOTATION def m() { Closure c = { -> ($a, $b) = [1, 2] }; c(); [c.getClass().simpleName, this.@$a, this.@$b] }
                     }"""
                 String label = "${mode ?: 'dynamic'}: ($a, $b)"
+                if (mode) {
+                    assertStaysAClass(src, 'new H().m()', [1, 2], label)
+                    return
+                }
                 assertEquals(['_m_closure1', 1, 2], eval(src.replace('ANNOTATION', ''), 'new H().m()', false), label)
                 assertEquals(['Fixed0', 1, 2], eval(src.replace('ANNOTATION', strict), 'new H().m()', false), label)
             }
@@ -361,6 +372,18 @@ final class ClosurePackCapabilityTest {
                     "@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.$packMode)")
             assertEquals([packed, *result], eval(annotated, tail, false), "$label: $packMode")
         }
+    }
+
+    // a @CompileStatic closure that assigns a field of the owner by its bare name stays a class with the
+    // flag and @PackedClosures, and STRICT mode reports why
+    private static void assertStaysAClass(String src, String tail, List<?> result, String label) {
+        String plain = src.replace('ANNOTATION', '')
+        assertEquals(['_m_closure1', *result], eval(plain, tail, false), "$label: class form")
+        assertEquals(['_m_closure1', *result], eval(plain, tail, true), "$label: flag")
+        assertEquals(['_m_closure1', *result], eval(src.replace('ANNOTATION', '@groovy.transform.PackedClosures'), tail, false), "$label: LENIENT")
+        String strict = src.replace('ANNOTATION', '@groovy.transform.PackedClosures(mode = groovy.transform.PackedClosures.PackMode.STRICT)')
+        def e = assertThrows(MultipleCompilationErrorsException) { classNames(strict, false) }
+        assertTrue(e.message.contains('assigns a field or property of the owner'), "$label: STRICT: $e.message")
     }
 
     // Closure has no setter for the first four, and one for the last three
@@ -464,7 +487,8 @@ final class ClosurePackCapabilityTest {
                 assertPacksLikeTheClassForm(shared, 'new T().m()', 'Fixed0',
                         [['method', 1], ['nested', 2], 'nested', 2], "$label shared")
 
-                // a local beside a name that is the owner's: each target is bound on its own
+                // a local beside a name that is the owner's: each target is bound on its own; under
+                // @CompileStatic the owner's field keeps the class, which resolves it at run time
                 String mixed = """$mode class T {
                         public Object $name = 'field', other = 'field'
                         ANNOTATION def m() {
@@ -474,7 +498,11 @@ final class ClosurePackCapabilityTest {
                             [c.getClass().simpleName, $name, this.@$name, this.@other]
                         }
                     }"""
-                assertPacksLikeTheClassForm(mixed, 'new T().m()', 'Fixed0', ['after', 'field', 1], "$label beside a field", mode != '')
+                if (mode) {
+                    assertStaysAClass(mixed, 'new T().m()', ['after', 'field', 1], "$label beside a field")
+                } else {
+                    assertPacksLikeTheClassForm(mixed, 'new T().m()', 'Fixed0', ['after', 'field', 1], "$label beside a field", false)
+                }
             }
 
             // a target without a value is set to null and a value without a target is dropped (dynamic

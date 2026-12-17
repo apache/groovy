@@ -19,7 +19,9 @@
 package org.codehaus.groovy.classgen.asm.sc;
 
 import org.codehaus.groovy.GroovyBugError;
+import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.ClassCodeVisitorSupport;
+import org.apache.groovy.util.BeanUtils;
 import org.apache.groovy.util.SystemUtil;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.control.CompilerConfiguration;
@@ -33,10 +35,14 @@ import org.codehaus.groovy.ast.DynamicVariable;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.PropertyNode;
 import org.codehaus.groovy.ast.expr.ArrayExpression;
+import org.codehaus.groovy.ast.expr.BinaryExpression;
 import org.codehaus.groovy.ast.expr.ClosureExpression;
 import org.codehaus.groovy.ast.expr.Expression;
 import org.codehaus.groovy.ast.expr.MethodCallExpression;
+import org.codehaus.groovy.ast.expr.PostfixExpression;
+import org.codehaus.groovy.ast.expr.PrefixExpression;
 import org.codehaus.groovy.ast.expr.PropertyExpression;
+import org.codehaus.groovy.ast.expr.TupleExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.Statement;
 import org.codehaus.groovy.ast.tools.GenericsUtils;
@@ -44,11 +50,14 @@ import org.codehaus.groovy.classgen.asm.ClosureWriter;
 import org.codehaus.groovy.classgen.asm.WriterController;
 import org.codehaus.groovy.control.SourceUnit;
 import org.codehaus.groovy.transform.sc.StaticCompilationMetadataKeys;
+import org.codehaus.groovy.syntax.Types;
 import org.codehaus.groovy.transform.stc.ExtensionMethodNode;
 import org.objectweb.asm.Opcodes;
 
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 import static org.apache.groovy.ast.tools.ClassNodeUtils.addGeneratedMethod;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
@@ -83,6 +92,7 @@ public class StaticTypesClosureWriter extends ClosureWriter {
         // IMPLICIT_RECEIVER expressions against Closure.getDelegate(), which a hoisted method cannot honour.
         return (annotated || SystemUtil.getBooleanSafe(CompilerConfiguration.CLOSURE_PACKING))
                 && isDelegateIndependent(expression)
+                && !resolvesOwnerMemberAtRunTime(expression)
                 && !callsClosureMethod(expression)
                 && !touchesMapOwnerProperties(expression);
     }
@@ -91,6 +101,10 @@ public class StaticTypesClosureWriter extends ClosureWriter {
     protected String triggerDeclineReason(final ClosureExpression expression) {
         if (!isDelegateIndependent(expression)) {
             return "it resolves a name against a delegate (e.g. via @DelegatesTo or with{})";
+        }
+        if (resolvesOwnerMemberAtRunTime(expression)) {
+            return "it assigns a field or property of the owner, or reads a field that has no getter, by its bare name, "
+                    + "which a closure class resolves at run time, where a delegate set on it can take it";
         }
         if (callsClosureMethod(expression)) {
             return "it calls a method on a closure object (a Closure method such as memoize(), an Object method "
@@ -298,6 +312,61 @@ public class StaticTypesClosureWriter extends ClosureWriter {
             }
         });
         return !delegateResolved[0];
+    }
+
+    /**
+     * True when the closure, or a closure nested in it, names a field or property of the owner by
+     * its bare name in a form that a closure class does not bind at compile time: a read of a field
+     * with no getter, or an assignment, compound assignment, increment or decrement. A closure class
+     * compiles these as property accesses on the closure itself, which follow its resolve strategy,
+     * so a delegate set on it later, with {@code DELEGATE_FIRST} for example, can take them. The type
+     * checker resolves them against the owner, and a hoisted body would bind them to the owner. A
+     * private field, which a closure class reaches directly, is no longer a bare name when this runs.
+     */
+    private static boolean resolvesOwnerMemberAtRunTime(final ClosureExpression expression) {
+        Statement code = expression.getCode();
+        if (code == null) return false;
+        Set<Expression> assigned = Collections.newSetFromMap(new IdentityHashMap<>());
+        boolean[] runTime = {false};
+        code.visit(new CodeVisitorSupport() {
+            @Override public void visitBinaryExpression(final BinaryExpression be) {
+                if (Types.isAssignment(be.getOperation().getType())) {
+                    Expression target = be.getLeftExpression();
+                    if (target instanceof TupleExpression) {
+                        assigned.addAll(((TupleExpression) target).getExpressions());
+                    } else {
+                        assigned.add(target);
+                    }
+                }
+                super.visitBinaryExpression(be);
+            }
+            @Override public void visitPostfixExpression(final PostfixExpression pe) {
+                assigned.add(pe.getExpression());
+                super.visitPostfixExpression(pe);
+            }
+            @Override public void visitPrefixExpression(final PrefixExpression pe) {
+                assigned.add(pe.getExpression());
+                super.visitPrefixExpression(pe);
+            }
+            @Override public void visitVariableExpression(final VariableExpression ve) {
+                Variable av = ve.getAccessedVariable();
+                if ((av instanceof FieldNode || av instanceof PropertyNode)
+                        && (assigned.contains(ve) || !hasGetter((AnnotatedNode) av, av.getName()))) {
+                    runTime[0] = true;
+                }
+            }
+        });
+        return runTime[0];
+    }
+
+    private static boolean hasGetter(final AnnotatedNode member, final String name) {
+        if (member instanceof PropertyNode) return true;
+        ClassNode declaringClass = member.getDeclaringClass();
+        if (declaringClass == null) return false;
+        if (declaringClass.getProperty(name) != null) return true; // a property's backing field
+        String suffix = BeanUtils.capitalize(name);
+        return declaringClass.getGetterMethod("get" + suffix) != null
+                || declaringClass.getGetterMethod("is" + suffix) != null;
     }
 
     /** {@inheritDoc} */
