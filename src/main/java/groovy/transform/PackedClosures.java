@@ -44,8 +44,9 @@ import java.lang.annotation.Target;
  *       or {@code parameterTypes} — or writes one that {@code Closure} has a setter for
  *       ({@code delegate}, {@code resolveStrategy}, {@code directive}, {@code metaClass}), or uses
  *       {@code super}: it needs a real {@code Closure}. A parameter or local variable of that name does
- *       not count, a field of the enclosing class does; a plain assignment to one of the other
- *       properties goes to the owner, as in a closure class;</li>
+ *       not count, a field of the enclosing class does. A plain assignment to one of the other
+ *       properties cannot set the closure's own value, so it is a write of that name like any other,
+ *       under the rules below;</li>
  *   <li>has default parameter values, or contains an anonymous inner class;</li>
  *   <li>is nested inside another closure, or visibly escapes its method (returned, stored to a
  *       field/property/index or a script binding variable, initialising a field, appended, or placed
@@ -61,7 +62,10 @@ import java.lang.annotation.Target;
  *       delegate chain or the MOP could intercept;</li>
  *   <li>under {@code @CompileStatic}, resolves a name against a delegate (e.g. via {@code @DelegatesTo}
  *       or {@code with}), is left to runtime resolution by a type-checking extension (mixed-mode
- *       dynamic islands), touches {@code this}-properties of a {@code Map}-implementing owner, or
+ *       dynamic islands), names a field or property of the owner by its bare name where a closure
+ *       class resolves it at run time, so that a delegate set later could take it (reading a field
+ *       that has no getter, or assigning a field or property, other than a private field),
+ *       touches {@code this}-properties of a {@code Map}-implementing owner, or
  *       makes an implicit call of a method of {@code Object} such as {@code toString()} or of an
  *       instance extension method of {@code Object} other than the print methods, whose receiver
  *       depends on what {@code rehydrate} leaves — packing is otherwise proven sound from the type
