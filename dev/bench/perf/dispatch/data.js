@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797405287419,
+  "lastUpdate": 1797490883717,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8564,6 +8564,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.hidden",
             "value": 876,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1623,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Daniel Sun",
+            "username": "daniellansun",
+            "email": "sunlan@apache.org"
+          },
+          "committer": {
+            "name": "Daniel Sun",
+            "username": "daniellansun",
+            "email": "sunlan@apache.org"
+          },
+          "id": "5c825bfe28797521b884468ae91e2eca4fd79f95",
+          "message": "GROOVY-12907: Bump antlr to 4.13.2.23",
+          "timestamp": "2026-12-16T16:50:01Z",
+          "url": "https://github.com/apache/groovy/commit/5c825bfe28797521b884468ae91e2eca4fd79f95"
+        },
+        "date": 1797490883056,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4143,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 440,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 873,
             "unit": "classes"
           },
           {
