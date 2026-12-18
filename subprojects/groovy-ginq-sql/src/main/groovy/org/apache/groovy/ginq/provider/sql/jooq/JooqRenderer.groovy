@@ -80,8 +80,6 @@ import org.jooq.conf.Settings
 import org.jooq.impl.DSL
 import org.jooq.impl.SQLDataType
 
-import java.math.BigDecimal
-import java.math.BigInteger
 import java.util.regex.Matcher
 
 /**

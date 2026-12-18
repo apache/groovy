@@ -46,9 +46,6 @@ import org.apache.groovy.ginq.provider.sql.ir.SqlTableSource
 import org.apache.groovy.ginq.provider.sql.ir.SqlUnary
 import org.codehaus.groovy.GroovyBugError
 
-import java.util.LinkedHashMap
-import java.util.LinkedHashSet
-
 /**
  * Puts a presence column on each mixed-mode source and, when the dialect has
  * no {@code FULL OUTER JOIN}, nests each full join as its own union. The

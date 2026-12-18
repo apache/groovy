@@ -21,9 +21,6 @@ package org.apache.groovy.ginq.provider.sql.ir
 import groovy.transform.CompileStatic
 import org.apache.groovy.lang.annotation.Incubating
 
-import java.math.BigDecimal
-import java.math.BigInteger
-
 /**
  * One end of a window frame. GINQ writes a signed bound or {@code null};
  * the translator maps that onto these kinds before rendering:
