@@ -50,7 +50,7 @@ class LoopsSTCTest extends StaticTypeCheckingTestCase {
                 x = foo(x)
             }
         ''',
-        'Cannot find matching method'
+        'The closure shared variable "x" has been assigned with various types and the method foo(java.lang.Object) does not accept'
     }
 
     // GROOVY-5258
@@ -115,7 +115,7 @@ class LoopsSTCTest extends StaticTypeCheckingTestCase {
                 x = y
             }
         ''',
-        'Cannot find matching method'
+        'The closure shared variable "x" has been assigned with various types and the method foo((java.io.Serializable & java.lang.Comparable)) does not accept'
     }
 
     // GROOVY-5587
