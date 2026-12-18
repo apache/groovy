@@ -18,8 +18,8 @@
  */
 package org.apache.groovy.ginq.fluent;
 
-import groovy.transform.Internal;
 import groovy.ginq.Grouping;
+import groovy.transform.Internal;
 import org.apache.groovy.ginq.provider.collection.runtime.GroupResult;
 
 /**

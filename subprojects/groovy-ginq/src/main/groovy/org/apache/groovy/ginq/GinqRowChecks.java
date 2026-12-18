@@ -18,14 +18,17 @@
  */
 package org.apache.groovy.ginq;
 
+import org.apache.groovy.ginq.provider.collection.runtime.Queryable;
+import org.apache.groovy.ginq.provider.collection.runtime.QueryableHelper;
+import org.apache.groovy.ginq.provider.collection.runtime.SourceRecord;
 import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassCodeExpressionTransformer;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.CodeVisitorSupport;
-import org.codehaus.groovy.ast.GenericsType;
 import org.codehaus.groovy.ast.FieldNode;
+import org.codehaus.groovy.ast.GenericsType;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.Parameter;
 import org.codehaus.groovy.ast.PropertyNode;
@@ -45,9 +48,6 @@ import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.ast.expr.TupleExpression;
 import org.codehaus.groovy.ast.expr.VariableExpression;
 import org.codehaus.groovy.ast.stmt.ReturnStatement;
-import org.apache.groovy.ginq.provider.collection.runtime.Queryable;
-import org.apache.groovy.ginq.provider.collection.runtime.QueryableHelper;
-import org.apache.groovy.ginq.provider.collection.runtime.SourceRecord;
 import org.codehaus.groovy.ast.tools.GenericsUtils;
 import org.codehaus.groovy.control.ErrorCollector;
 import org.codehaus.groovy.control.SourceUnit;

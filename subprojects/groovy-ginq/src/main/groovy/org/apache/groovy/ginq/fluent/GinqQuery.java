@@ -18,11 +18,11 @@
  */
 package org.apache.groovy.ginq.fluent;
 
-import groovy.lang.Tuple2;
-import groovy.transform.Internal;
 import groovy.ginq.Aggregator;
 import groovy.ginq.Grouping;
 import groovy.ginq.Query;
+import groovy.lang.Tuple2;
+import groovy.transform.Internal;
 import org.apache.groovy.ginq.provider.collection.runtime.GroupResult;
 import org.apache.groovy.ginq.provider.collection.runtime.Queryable;
 
@@ -33,12 +33,12 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
-import java.util.stream.Collectors;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 

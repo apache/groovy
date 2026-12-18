@@ -22,12 +22,11 @@ import groovy.lang.Closure;
 import groovy.lang.Tuple2;
 import groovy.transform.Internal;
 import org.apache.groovy.lang.annotation.GroovyABI;
+import org.codehaus.groovy.runtime.typehandling.GroovyCastException;
 
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.List;
-import org.codehaus.groovy.runtime.typehandling.GroovyCastException;
-
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
