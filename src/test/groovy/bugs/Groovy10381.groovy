@@ -372,6 +372,43 @@ final class Groovy10381 {
 
     // GROOVY-12909
     @Test
+    void testCovariantAbstractInterfaceOverridesInheritedByTrait() {
+        assertScript '''
+            interface BaseResult {}
+            interface ResultA extends BaseResult {}
+            interface ResultAB extends ResultA {}
+            class ResultImpl implements ResultAB {
+                String value
+                String toString() { value }
+            }
+
+            interface BaseRepo {
+                BaseResult find(String a)
+            }
+            interface RepoA extends BaseRepo {
+                @Override ResultA find(String a)
+            }
+            interface RepoB extends BaseRepo {
+                @Override ResultAB find(String a)
+            }
+            trait CombinedRepo implements RepoA, RepoB {
+                String describe() { 'combined' }
+            }
+
+            class Impl implements CombinedRepo {
+                ResultAB find(String a) { new ResultImpl(value: a) }
+            }
+
+            assert new Impl().describe() == 'combined'
+            BaseRepo base = new Impl()
+            assert base.find('x').toString() == 'x'
+            RepoA repoA = new Impl()
+            assert repoA.find('y').toString() == 'y'
+        '''
+    }
+
+    // GROOVY-12909
+    @Test
     void testDefaultParameterMethodOverridesUnrelatedInterfaceDefaults() {
         assertScript '''
             interface A {
