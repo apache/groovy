@@ -18,17 +18,23 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import java.nio.file.Path
+import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.compile.AstQuery
 import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
+import org.apache.groovy.lsp.internal.compile.CompiledDocument
 import org.apache.groovy.lsp.internal.compile.CompilerSettings
 import org.apache.groovy.lsp.internal.compile.GroovyCompiler
+import org.apache.groovy.lsp.internal.compile.WorkspaceScanner
+import org.apache.groovy.lsp.internal.position.PositionEncoding
+import org.apache.groovy.lsp.internal.position.Positions
+import org.apache.groovy.lsp.internal.protocol.ServerCapabilityFactory
 import org.apache.groovy.lsp.internal.util.Uris
+import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.codehaus.groovy.ast.AnnotationNode
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
-import org.codehaus.groovy.ast.FieldNode
 import org.codehaus.groovy.ast.CompileUnit
+import org.codehaus.groovy.ast.FieldNode
 import org.codehaus.groovy.ast.MethodNode
 import org.codehaus.groovy.ast.ModuleNode
 import org.codehaus.groovy.ast.Parameter
@@ -37,24 +43,15 @@ import org.codehaus.groovy.ast.expr.PropertyExpression
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
 import org.codehaus.groovy.ast.expr.TupleExpression
 import org.codehaus.groovy.control.SourceUnit
-import org.eclipse.lsp4j.FoldingRangeKind
-import static org.objectweb.asm.Opcodes.ACC_PUBLIC
-
-import org.apache.groovy.lsp.internal.LspFixture
-import org.apache.groovy.lsp.internal.compile.CompiledDocument
-import org.apache.groovy.lsp.internal.compile.WorkspaceScanner
-import org.apache.groovy.lsp.internal.position.PositionEncoding
-import org.apache.groovy.lsp.internal.position.Positions
-import org.apache.groovy.lsp.internal.protocol.ServerCapabilityFactory
-import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.eclipse.lsp4j.CodeActionContext
 import org.eclipse.lsp4j.CodeActionParams
 import org.eclipse.lsp4j.CodeLensParams
 import org.eclipse.lsp4j.Diagnostic
-import org.eclipse.lsp4j.DocumentOnTypeFormattingParams
-import org.eclipse.lsp4j.ExecuteCommandParams
 import org.eclipse.lsp4j.DiagnosticSeverity
 import org.eclipse.lsp4j.DocumentLinkParams
+import org.eclipse.lsp4j.DocumentOnTypeFormattingParams
+import org.eclipse.lsp4j.ExecuteCommandParams
+import org.eclipse.lsp4j.FoldingRangeKind
 import org.eclipse.lsp4j.FoldingRangeRequestParams
 import org.eclipse.lsp4j.FormattingOptions
 import org.eclipse.lsp4j.InlayHintParams
@@ -71,6 +68,9 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 
 import java.nio.file.Files
+import java.nio.file.Path
+
+import static org.objectweb.asm.Opcodes.ACC_PUBLIC
 
 final class SupportServicesTest {
     private static final PositionEncoding UTF16 = PositionEncoding.UTF16

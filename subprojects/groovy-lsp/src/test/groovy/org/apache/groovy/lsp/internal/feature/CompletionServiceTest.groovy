@@ -18,6 +18,7 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
+import groovy.lang.MetaMethod
 import org.apache.groovy.lsp.internal.compile.CompilerSettings
 import org.apache.groovy.lsp.internal.compile.GroovyCompiler
 import org.apache.groovy.lsp.internal.position.PositionEncoding
@@ -47,8 +48,6 @@ import org.codehaus.groovy.runtime.metaclass.ReflectionMetaMethod
 import org.eclipse.lsp4j.CompletionItem
 import org.eclipse.lsp4j.Position
 import org.junit.jupiter.api.Test
-
-import groovy.lang.MetaMethod
 
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier

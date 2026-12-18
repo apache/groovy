@@ -53,8 +53,6 @@ import org.eclipse.lsp4j.MarkupKind;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 
-import static org.objectweb.asm.Opcodes.ACC_VARARGS;
-
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -64,8 +62,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Pattern;
 import java.util.Set;
+import java.util.regex.Pattern;
+
+import static org.objectweb.asm.Opcodes.ACC_VARARGS;
 
 /**
  * Keyword, snippet, member, workspace-type and GDK completions.

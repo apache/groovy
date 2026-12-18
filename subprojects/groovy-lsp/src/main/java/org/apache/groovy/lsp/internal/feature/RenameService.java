@@ -19,9 +19,9 @@
 package org.apache.groovy.lsp.internal.feature;
 
 import org.apache.groovy.lsp.internal.compile.AstQuery;
-import org.apache.groovy.lsp.internal.compile.Identifiers;
 import org.apache.groovy.lsp.internal.compile.CompilationSnapshot;
 import org.apache.groovy.lsp.internal.compile.CompiledDocument;
+import org.apache.groovy.lsp.internal.compile.Identifiers;
 import org.apache.groovy.lsp.internal.position.PositionEncoding;
 import org.apache.groovy.lsp.internal.position.Positions;
 import org.apache.groovy.lsp.internal.util.GroovyKeywords;

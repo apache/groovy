@@ -20,39 +20,40 @@ package org.apache.groovy.lsp.internal.feature
 
 import groovy.lang.groovydoc.Groovydoc
 import groovy.lang.groovydoc.GroovydocHolder
-import java.lang.reflect.Modifier
-import java.nio.file.Path
+import org.apache.groovy.lsp.internal.LanguageServerContext
+import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.compile.AstQuery
 import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
 import org.apache.groovy.lsp.internal.compile.CompiledDocument
+import org.apache.groovy.lsp.internal.compile.CompilerSettings
 import org.apache.groovy.lsp.internal.compile.GroovyCompiler
+import org.apache.groovy.lsp.internal.compile.WorkspaceLayout
 import org.apache.groovy.lsp.internal.position.PositionEncoding
 import org.apache.groovy.lsp.internal.util.Uris
+import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.FieldNode
+import org.codehaus.groovy.ast.ImportNode
 import org.codehaus.groovy.ast.MethodNode
 import org.codehaus.groovy.ast.ModuleNode
 import org.codehaus.groovy.ast.Parameter
 import org.codehaus.groovy.ast.PropertyNode
+import org.codehaus.groovy.ast.expr.ClassExpression
+import org.codehaus.groovy.ast.expr.ConstantExpression
 import org.codehaus.groovy.ast.expr.MapExpression
 import org.codehaus.groovy.ast.expr.MethodCallExpression
+import org.codehaus.groovy.ast.expr.PropertyExpression
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
 import org.codehaus.groovy.ast.expr.TupleExpression
 import org.codehaus.groovy.ast.expr.VariableExpression
 import org.codehaus.groovy.ast.stmt.EmptyStatement
 import org.codehaus.groovy.control.SourceUnit
 import org.codehaus.groovy.vmplugin.JavaFeatureVersion
-import org.eclipse.lsp4j.CompletionItemKind
-import static org.objectweb.asm.Opcodes.ACC_PUBLIC
-
-import org.apache.groovy.lsp.internal.LspFixture
-import org.apache.groovy.lsp.internal.LanguageServerContext
-import org.apache.groovy.lsp.internal.compile.CompilerSettings
-import org.apache.groovy.lsp.internal.compile.WorkspaceLayout
-import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.eclipse.lsp4j.CodeActionContext
 import org.eclipse.lsp4j.CodeActionParams
 import org.eclipse.lsp4j.CompletionItem
+import org.eclipse.lsp4j.CompletionItemKind
 import org.eclipse.lsp4j.CompletionParams
 import org.eclipse.lsp4j.Diagnostic
 import org.eclipse.lsp4j.DiagnosticSeverity
@@ -65,11 +66,11 @@ import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
-import org.codehaus.groovy.ast.FieldNode
-import org.codehaus.groovy.ast.ImportNode
-import org.codehaus.groovy.ast.expr.ClassExpression
-import org.codehaus.groovy.ast.expr.ConstantExpression
-import org.codehaus.groovy.ast.expr.PropertyExpression
+
+import java.lang.reflect.Modifier
+import java.nio.file.Path
+
+import static org.objectweb.asm.Opcodes.ACC_PUBLIC
 
 final class LanguageQualityTest {
     private static final PositionEncoding UTF16 = PositionEncoding.UTF16

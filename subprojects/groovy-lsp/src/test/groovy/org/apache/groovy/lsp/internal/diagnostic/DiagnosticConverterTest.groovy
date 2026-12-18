@@ -18,25 +18,24 @@
  */
 package org.apache.groovy.lsp.internal.diagnostic
 
-import org.codehaus.groovy.control.messages.Diagnostic as GroovyDiagnostic
-import org.codehaus.groovy.control.messages.Message
-import org.eclipse.lsp4j.Diagnostic
-import org.eclipse.lsp4j.MarkupContent
-import org.eclipse.lsp4j.Position
-import org.eclipse.lsp4j.Range
-import org.eclipse.lsp4j.jsonrpc.messages.Either
-
 import org.apache.groovy.lsp.internal.compile.CompiledDocument
 import org.apache.groovy.lsp.internal.position.PositionEncoding
 import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.control.ErrorCollector
 import org.codehaus.groovy.control.Janitor
 import org.codehaus.groovy.control.SourceUnit
+import org.codehaus.groovy.control.messages.Diagnostic as GroovyDiagnostic
+import org.codehaus.groovy.control.messages.Message
 import org.codehaus.groovy.control.messages.SimpleMessage
 import org.codehaus.groovy.control.messages.SyntaxErrorMessage
 import org.codehaus.groovy.control.messages.WarningMessage
 import org.codehaus.groovy.syntax.SyntaxException
+import org.eclipse.lsp4j.Diagnostic
 import org.eclipse.lsp4j.DiagnosticSeverity
+import org.eclipse.lsp4j.MarkupContent
+import org.eclipse.lsp4j.Position
+import org.eclipse.lsp4j.Range
+import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.junit.jupiter.api.Test
 
 import java.io.PrintWriter

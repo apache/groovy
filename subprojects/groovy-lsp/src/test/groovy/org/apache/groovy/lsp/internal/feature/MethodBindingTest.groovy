@@ -18,44 +18,46 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import org.codehaus.groovy.ast.ModuleNode
-import java.nio.file.Path
-import org.codehaus.groovy.ast.expr.ClassExpression
-import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
-import org.codehaus.groovy.ast.expr.MapExpression
 import org.apache.groovy.lsp.internal.LspFixture
-import static org.objectweb.asm.Opcodes.ACC_PUBLIC
-import org.codehaus.groovy.ast.Parameter
-import org.objectweb.asm.Opcodes
-import org.codehaus.groovy.ast.expr.ArgumentListExpression
-import org.junit.jupiter.api.AfterEach
-import org.codehaus.groovy.ast.expr.TupleExpression
-import static org.objectweb.asm.Opcodes.ACC_STATIC
-import org.codehaus.groovy.control.SourceUnit
-import org.codehaus.groovy.ast.expr.PropertyExpression
-import static org.objectweb.asm.Opcodes.ACC_INTERFACE
-import org.junit.jupiter.api.Test
-import static org.objectweb.asm.Opcodes.ACC_ABSTRACT
-import static org.objectweb.asm.Opcodes.ACC_SYNTHETIC
-import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
-import org.codehaus.groovy.ast.expr.ConstantExpression
-import org.codehaus.groovy.ast.MethodNode
-import org.codehaus.groovy.ast.expr.VariableExpression
-import org.codehaus.groovy.ast.ConstructorNode
-import org.codehaus.groovy.ast.ClassHelper
-import org.codehaus.groovy.ast.expr.ConstructorCallExpression
+import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
 import org.apache.groovy.lsp.internal.compile.CompiledDocument
-import org.codehaus.groovy.ast.expr.MethodCallExpression
-import org.codehaus.groovy.ast.ClassNode
-import org.codehaus.groovy.ast.stmt.EmptyStatement
-import org.apache.groovy.lsp.internal.util.Uris
 import org.apache.groovy.lsp.internal.position.PositionEncoding
+import org.apache.groovy.lsp.internal.util.Uris
 import org.apache.groovy.lsp.internal.workspace.TextDocument
+import org.codehaus.groovy.ast.ClassHelper
+import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.ConstructorNode
 import org.codehaus.groovy.ast.FieldNode
+import org.codehaus.groovy.ast.MethodNode
+import org.codehaus.groovy.ast.ModuleNode
+import org.codehaus.groovy.ast.Parameter
+import org.codehaus.groovy.ast.expr.ArgumentListExpression
+import org.codehaus.groovy.ast.expr.ClassExpression
+import org.codehaus.groovy.ast.expr.ConstantExpression
+import org.codehaus.groovy.ast.expr.ConstructorCallExpression
+import org.codehaus.groovy.ast.expr.MapExpression
+import org.codehaus.groovy.ast.expr.MethodCallExpression
+import org.codehaus.groovy.ast.expr.PropertyExpression
+import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
+import org.codehaus.groovy.ast.expr.TupleExpression
+import org.codehaus.groovy.ast.expr.VariableExpression
+import org.codehaus.groovy.ast.stmt.EmptyStatement
+import org.codehaus.groovy.control.SourceUnit
 import org.eclipse.lsp4j.DocumentHighlightParams
 import org.eclipse.lsp4j.DocumentSymbolParams
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.TextDocumentIdentifier
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import org.objectweb.asm.Opcodes
+
+import java.nio.file.Path
+
+import static org.objectweb.asm.Opcodes.ACC_ABSTRACT
+import static org.objectweb.asm.Opcodes.ACC_INTERFACE
+import static org.objectweb.asm.Opcodes.ACC_PUBLIC
+import static org.objectweb.asm.Opcodes.ACC_STATIC
+import static org.objectweb.asm.Opcodes.ACC_SYNTHETIC
 
 final class MethodBindingTest {
 

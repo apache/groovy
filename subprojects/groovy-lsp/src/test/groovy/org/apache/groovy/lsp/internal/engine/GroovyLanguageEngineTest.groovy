@@ -30,8 +30,8 @@ import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.PublishDiagnosticsParams
 import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.ShowMessageRequestParams
-import org.eclipse.lsp4j.TextEdit
 import org.eclipse.lsp4j.SignatureInformation
+import org.eclipse.lsp4j.TextEdit
 import org.eclipse.lsp4j.WorkspaceSymbol
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.eclipse.lsp4j.services.LanguageClient

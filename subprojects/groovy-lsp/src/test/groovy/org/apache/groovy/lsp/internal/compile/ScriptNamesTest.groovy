@@ -18,11 +18,11 @@
  */
 package org.apache.groovy.lsp.internal.compile
 
-import org.codehaus.groovy.ast.CompileUnit
-import org.codehaus.groovy.ast.ModuleNode
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.CompileUnit
 import org.codehaus.groovy.ast.MethodNode
+import org.codehaus.groovy.ast.ModuleNode
 import org.codehaus.groovy.ast.Parameter
 import org.codehaus.groovy.ast.expr.BinaryExpression
 import org.codehaus.groovy.ast.expr.ClosureExpression

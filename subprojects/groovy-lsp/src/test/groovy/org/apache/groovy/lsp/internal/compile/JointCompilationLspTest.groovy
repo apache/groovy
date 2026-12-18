@@ -19,24 +19,23 @@
 package org.apache.groovy.lsp.internal.compile
 
 import org.apache.groovy.lsp.internal.LspFixture
+import org.apache.groovy.lsp.internal.diagnostic.DiagnosticConverter
+import org.apache.groovy.lsp.internal.feature.CodeActionService
+import org.apache.groovy.lsp.internal.feature.HoverService
 import org.apache.groovy.lsp.internal.position.PositionEncoding
 import org.apache.groovy.lsp.internal.position.Positions
+import org.apache.groovy.lsp.internal.util.Uris
+import org.apache.groovy.lsp.internal.workspace.TextDocument
+import org.codehaus.groovy.control.CompilationUnit
+import org.codehaus.groovy.control.CompilerConfiguration
 import org.eclipse.lsp4j.Position
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
-import java.nio.file.Path
-
 import javax.tools.ToolProvider
-import org.apache.groovy.lsp.internal.diagnostic.DiagnosticConverter
-import org.apache.groovy.lsp.internal.feature.CodeActionService
-import org.apache.groovy.lsp.internal.feature.HoverService
-import org.apache.groovy.lsp.internal.util.Uris
-import org.apache.groovy.lsp.internal.workspace.TextDocument
-import org.codehaus.groovy.control.CompilationUnit
-import org.codehaus.groovy.control.CompilerConfiguration
 import java.nio.file.Files
+import java.nio.file.Path
 
 final class JointCompilationLspTest {
 

@@ -18,16 +18,17 @@
  */
 package org.apache.groovy.lsp.internal.compile
 
-import org.codehaus.groovy.ast.ModuleNode
-import java.nio.file.Path
-import org.apache.groovy.lsp.internal.workspace.TextDocument
-import org.codehaus.groovy.ast.ImportNode
-import org.codehaus.groovy.control.SourceUnit
 import org.apache.groovy.lsp.internal.position.PositionEncoding
-import org.codehaus.groovy.ast.PackageNode
-import org.junit.jupiter.api.Test
+import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.codehaus.groovy.ast.ClassHelper
+import org.codehaus.groovy.ast.ImportNode
+import org.codehaus.groovy.ast.ModuleNode
+import org.codehaus.groovy.ast.PackageNode
+import org.codehaus.groovy.control.SourceUnit
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+
+import java.nio.file.Path
 
 final class ImportSupportTest {
 
