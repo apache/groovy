@@ -84,6 +84,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
@@ -281,6 +282,7 @@ public class Verifier implements GroovyClassVisitor, Opcodes {
 
         if (node.isInterface() || Traits.isTrait(node)) {
             checkForDuplicateDefaultMethods(node);
+            checkForUnrelatedInheritedReturnTypes(node);
             // interfaces have no constructors but this expects one,
             // so create a dummy but do not add it to the class node
             addInitialization(node, new ConstructorNode(0, null));
@@ -297,6 +299,7 @@ public class Verifier implements GroovyClassVisitor, Opcodes {
 
         addDefaultParameterMethods(node);
         checkForDuplicateDefaultMethods(node);
+        checkForUnrelatedInheritedReturnTypes(node);
         addDefaultParameterConstructors(node);
 
         boolean skipGroovify = hasAnnotation(node, POJO_ANNOTATION) && hasAnnotation(node, COMPILESTATIC_ANNOTATION);
@@ -397,6 +400,92 @@ public class Verifier implements GroovyClassVisitor, Opcodes {
             }
         }
         return declared == null ? Collections.emptySet() : declared;
+    }
+
+    /**
+     * Rejects an interface, trait or abstract class that inherits methods of the same
+     * signature when no one return type can stand in for all the others
+     * (JLS 8.4.8.3 / 9.4.1.3). A method the type declares, or a superclass
+     * implements, is checked against the inherited ones by the covariant
+     * override checks instead. A return type that is still a type parameter
+     * after the type's generics are applied is not checked.
+     */
+    private static void checkForUnrelatedInheritedReturnTypes(final ClassNode node) {
+        if (!(node.isInterface() || node.isAbstract())) { // a trait is an interface here
+            return;
+        }
+        ClassNode superClass = node.getSuperClass();
+        int supertypes = node.getInterfaces().length + (superClass == null || isObjectType(superClass) ? 0 : 1);
+        if (supertypes < 2) { // a single supertype was checked when it was compiled
+            return;
+        }
+        Set<String> implemented = new HashSet<>();
+        Map<String, List<MethodNode>> inherited = new LinkedHashMap<>();
+        Set<ClassNode> interfaces = new LinkedHashSet<>();
+        for (ClassNode cn = node; cn != null && !isObjectType(cn); cn = cn.getSuperClass()) {
+            for (MethodNode method : cn.getMethods()) {
+                if (!isInheritable(method)) continue;
+                String signature = MethodNodeUtils.methodDescriptorWithoutReturnType(method);
+                if (cn == node || !method.isAbstract()) {
+                    implemented.add(signature);
+                } else {
+                    inherited.computeIfAbsent(signature, k -> new ArrayList<>(2)).add(method);
+                }
+            }
+            interfaces.addAll(cn.getAllInterfaces());
+        }
+        interfaces.remove(node);
+        for (ClassNode iface : interfaces) {
+            for (MethodNode method : iface.getMethods()) {
+                if (!isInheritable(method)) continue;
+                inherited.computeIfAbsent(MethodNodeUtils.methodDescriptorWithoutReturnType(method), k -> new ArrayList<>(2)).add(method);
+            }
+        }
+        for (Map.Entry<String, List<MethodNode>> entry : inherited.entrySet()) {
+            if (entry.getValue().size() > 1 && !implemented.contains(entry.getKey())) {
+                checkInheritedReturnTypes(node, entry.getValue());
+            }
+        }
+    }
+
+    private static boolean isInheritable(final MethodNode method) {
+        return !(method.isStatic() || method.isPrivate() || method.isSynthetic());
+    }
+
+    private static void checkInheritedReturnTypes(final ClassNode node, final List<MethodNode> methods) {
+        int n = methods.size();
+        ClassNode[] returnTypes = new ClassNode[n];
+        for (int i = 0; i < n; i += 1) {
+            MethodNode method = methods.get(i);
+            ClassNode declaringType = parameterizeType(node, method.getDeclaringClass());
+            ClassNode returnType = correctToGenericsSpec(createGenericsSpec(declaringType), method.getReturnType());
+            ClassNode baseType = returnType;
+            while (baseType.isArray()) baseType = baseType.getComponentType();
+            if (baseType.isGenericsPlaceHolder()) return;
+            returnTypes[i] = returnType;
+        }
+        outer:
+        for (int i = 0; i < n; i += 1) { // one return type must be substitutable for the rest
+            for (int j = 0; j < n; j += 1) {
+                if (!isAssignable(returnTypes[i], returnTypes[j])) continue outer;
+            }
+            return;
+        }
+        for (int i = 0; i < n; i += 1) { // so some pair is unrelated
+            for (int j = i + 1; j < n; j += 1) {
+                if (!isAssignable(returnTypes[i], returnTypes[j]) && !isAssignable(returnTypes[j], returnTypes[i])) {
+                    MethodNode method = methods.get(i);
+                    throw new RuntimeParserException(
+                            (Traits.isTrait(node) ? "trait" : node.isInterface() ? "interface" : "class") + " " + node.getName()
+                                    + " inherits " + method.getName()
+                                    + Arrays.stream(method.getParameters()).map(Parameter::getType).map(ClassNodeUtils::formatTypeName).collect(joining(", ", "(", ")"))
+                                    + " with unrelated return types " + ClassNodeUtils.formatTypeName(returnTypes[i])
+                                    + " from " + method.getDeclaringClass().getName()
+                                    + " and " + ClassNodeUtils.formatTypeName(returnTypes[j])
+                                    + " from " + methods.get(j).getDeclaringClass().getName(), node);
+                }
+            }
+        }
     }
 
     private static final String[] INVALID_COMPONENTS = {"clone", "finalize", "getClass", "hashCode", "notify", "notifyAll", "toString", "wait"};
