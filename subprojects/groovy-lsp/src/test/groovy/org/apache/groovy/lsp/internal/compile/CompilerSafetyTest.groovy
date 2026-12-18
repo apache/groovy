@@ -21,7 +21,6 @@ package org.apache.groovy.lsp.internal.compile
 import com.sun.source.tree.CompilationUnitTree
 import com.sun.source.util.JavacTask
 import com.sun.source.util.Trees
-import groovy.lang.GroovyClassLoader
 import org.apache.groovy.lsp.internal.LanguageServerContext
 import org.apache.groovy.lsp.internal.diagnostic.DiagnosticConverter
 import org.apache.groovy.lsp.internal.position.PositionEncoding

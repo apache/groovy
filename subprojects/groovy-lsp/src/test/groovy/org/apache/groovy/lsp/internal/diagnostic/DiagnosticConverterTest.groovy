@@ -38,9 +38,6 @@ import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.junit.jupiter.api.Test
 
-import java.io.PrintWriter
-import java.io.Writer
-
 final class DiagnosticConverterTest {
 
     @Test

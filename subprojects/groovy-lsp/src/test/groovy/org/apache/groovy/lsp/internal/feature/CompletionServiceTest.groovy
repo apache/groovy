@@ -18,7 +18,6 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import groovy.lang.MetaMethod
 import org.apache.groovy.lsp.internal.compile.CompilerSettings
 import org.apache.groovy.lsp.internal.compile.GroovyCompiler
 import org.apache.groovy.lsp.internal.position.PositionEncoding
