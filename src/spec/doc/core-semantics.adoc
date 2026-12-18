@@ -3176,5 +3176,113 @@ and `@CompileStatic` depends on the program and on the JVM, so the only reliable
 Classic call-site compilation is optional and needs the `groovy-callsite` module; see
 link:invokedynamic-support.html[InvokeDynamic support].
 
+[[compilation-modes]]
+==== Moving between dynamic, type checked and statically compiled code
+
+The same source can be compiled in three ways: dynamically, with `@TypeChecked` or with `@CompileStatic`.
+Each step adds checks and none removes one, so code can be moved towards the dynamic end without being rewritten:
+
+* code that `@CompileStatic` accepts is also accepted by `@TypeChecked`. The one exception is a
+<<_lambdas_and_method_references_for_a_type_parameter,method reference passed for a type parameter>>, which only
+statically compiled code binds to the functional interface;
+* code that `@TypeChecked` accepts is also accepted by the dynamic compiler, and behaves the same there, since
+type checking does not change how the code runs.
+
+The reverse does not hold. Dynamic code may rely on members that only exist when the code runs, and type checked code
+may rely on a <<type-checking-extensions,type checking extension>> to vouch for them.
+
+Accepting the code is not the same as giving it the same meaning. Statically compiled code decides at compile
+time, from the types the type checker inferred, what dynamic and type checked code decide when the code runs, from
+the objects that are actually there. Where the two can disagree, removing `@CompileStatic`, or replacing it with
+`@TypeChecked`, can change the result:
+
+[cols="2,3,3" options="header"]
+|===
+|What is decided
+|Dynamic and `@TypeChecked`
+|`@CompileStatic`
+
+|Which overloaded method is called. This includes the methods behind operators, such as `plus` and `getAt`, `isCase`
+in a `switch` or with `in`, and overloaded setters behind a property assignment.
+|The method that best matches the classes of the argument values.
+|The method that best matches the inferred types of the arguments.
+
+|A method declared by the class of the object but not by the type the variable was declared with
+|It is called. A method of the class is preferred to an extension method of the same name and parameters.
+|It is not seen: the call uses what the inferred type offers, which can be an extension method.
+
+|Runtime metaprogramming: a changed metaclass, a link:core-metaprogramming.html#categories[category],
+`invokeMethod`, `methodMissing`, `propertyMissing` and an overridden `getProperty` or `setProperty`
+|Take part in every call and property access.
+|Bypassed. A call or property access goes straight to the member chosen at compile time.
+
+|What a name in a closure refers to
+|Decided by the link:core-closures.html#closure-resolution-rules[resolution rules], from the closure's owner, its
+delegate and its resolve strategy at the time it runs.
+|Decided from the enclosing class and the type and strategy that
+link:core-domain-specific-languages.html#section-delegatesto[`@DelegatesTo`] declares.
+
+|A method call on `null`
+|Handled by Groovy's null object, so that for instance `toString()` returns `'null'` and `equals(null)` returns
+`true`. Other calls throw a `NullPointerException`.
+|Always throws a `NullPointerException`.
+
+|How deep a recursion can go
+|Each call uses additional stack frames for the dispatch.
+|Each call uses one stack frame, as in Java.
+|===
+
+A method that is selected when the code runs can differ from the one the type checker expected:
+
+[source,groovy]
+----
+include::../test/typing/CompilationModesTest.groovy[tags=method_selection,indent=0]
+----
+<1> `o` is declared as an `Object`, and <<section-flow-typing,flow typing>> knows nothing more about it
+<2> statically compiled code returns `'an object'`; dynamic and type checked code return `'a string'`
+
+The method selected when the code runs can also return a different type from the one that was expected. The value is
+then converted as on any assignment or return, and the code fails where no conversion exists.
+
+A call that is unambiguous for the type checker may not be when the code runs, because the object has more types than
+the variable that holds it:
+
+[source,groovy]
+----
+include::../test/typing/CompilationModesTest.groovy[tags=ambiguous_at_runtime,indent=0]
+----
+<1> for the type checker `n` is a `Named`, so only `add(Named)` applies
+<2> statically compiled code returns `'named'`; dynamic and type checked code fail with "Ambiguous method overloading",
+since a `Person` matches both methods equally well
+
+An extension method stands in for a method that the declared type does not have:
+
+[source,groovy]
+----
+include::../test/typing/CompilationModesTest.groovy[tags=extension_method,indent=0]
+----
+<1> `List` has no `first()` method, so statically compiled code calls the extension method and returns `'ace'`;
+dynamic and type checked code call the method of `Deck` and return `'the top card'`
+
+In a closure, a name that the delegate can supply at run time is not necessarily one that its declared type has:
+
+[source,groovy]
+----
+include::../test/typing/CompilationModesTest.groovy[tags=name_in_closure,indent=0]
+----
+<1> `with` asks the delegate first, but `Object` has no `title()` method. Statically compiled code therefore calls
+`title()` of `Report` and returns `'report'`; dynamic and type checked code ask the `Section` and return `'section'`
+
+Finally, a call on `null`:
+
+[source,groovy]
+----
+include::../test/typing/CompilationModesTest.groovy[tags=null_receiver,indent=0]
+----
+<1> statically compiled code throws a `NullPointerException`; dynamic and type checked code return `'null'`
+
+Code that gives the same result in all three modes avoids these cases: it gives arguments the type of the overload
+it means to call, and does not rely on runtime metaprogramming for the classes it uses.
+
 include::_type-checking-extensions.adoc[leveloffset=+1]
 
