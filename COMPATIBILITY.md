@@ -1630,6 +1630,59 @@ closure does not accept. A `null` that a signature accepts, as in
 
 **Who is affected.** Code that caught `NullPointerException` from such a call.
 
+### Groovy 6.0.2 — packing decides by what a closure property name refers to (GROOVY-12840)
+
+Closure packing (incubating) declined any closure that used one of the names
+`owner`, `delegate`, `thisObject`, `directive`, `resolveStrategy` or
+`metaClass`. It now declines only where the name is a property of the closure
+itself:
+
+- A parameter or local variable of that name no longer declines packing.
+- `maximumNumberOfParameters` and `parameterTypes` are treated like the other
+  closure properties. Under `@CompileStatic`, a closure that reads a field of
+  that name was packed and read the field. It now stays a class and reads the
+  closure's value, as a closure class does.
+- `Closure` has no setter for `owner`, `thisObject`,
+  `maximumNumberOfParameters` or `parameterTypes`, so a plain assignment to
+  one of them, alone or as a target of a multiple assignment, is a write of
+  that name like any other. In dynamic code with `@PackedClosures`, a closure
+  that writes a field of that name is now packed. Setting a delegate or a
+  delegate-consulting `resolveStrategy` on it then throws
+  `UnsupportedOperationException`, as for a closure that writes a field of any
+  other name. Under `@CompileStatic` such a closure stays a class (see
+  GROOVY-12889 below).
+- In dynamic code with `@PackedClosures`, a closure that calls a method whose
+  name is computed at run time, as in `"$name"()`, is no longer packed: the
+  method could be one of the closure's own. With `mode = STRICT` this is now a
+  compile error.
+
+**Who is affected.** Code using `@PackedClosures(mode = STRICT)` with a call
+by computed name. Code with dynamic `@PackedClosures` that writes a field named
+`owner`, `thisObject`, `maximumNumberOfParameters` or `parameterTypes` and then
+sets a delegate on the closure. To keep such a closure a class, use
+`@PackedClosures(mode = DISABLED)` on the method.
+
+### Groovy 6.0.2 — `@CompileStatic` closures that a delegate could take an owner field from are not packed (GROOVY-12889)
+
+Under `@CompileStatic`, a closure class resolves some bare names of the owner's
+fields and properties at run time, through its resolve strategy, so a delegate
+set later (without `@DelegatesTo`) takes them. These are an assignment of a
+field or property (`=`, a compound assignment, `++`/`--` or a multiple
+assignment), and a read of a field that has no getter. A packed closure (with
+`@PackedClosures` or the `groovy.target.closure.pack` flag, both incubating)
+bound them to the owner, and with no error or warning. With
+`Dsl.configure { name = 'changed' }`, where `configure` sets a
+`DELEGATE_FIRST` delegate, the owner's `name` changed instead of the
+delegate's. Such closures are no longer packed, so they behave as a closure
+class does. Property reads through the getter, private fields, `this.x`,
+locals and method calls still pack.
+
+**Who is affected.** Fewer `@CompileStatic` closures are packed, for example
+`list.each { total += it }` where `total` is a property; each is compiled to a
+class as without packing. With `@PackedClosures(mode = STRICT)` such a closure
+is now a compile error. To keep it packed, write `this.total += it`, which is
+bound to the owner in a closure class too.
+
 ### Groovy 7 — Groovy Console smart highlighter and the language host
 
 `SmartDocumentFilter.getLatestTokenList()` now returns delimiter spans
