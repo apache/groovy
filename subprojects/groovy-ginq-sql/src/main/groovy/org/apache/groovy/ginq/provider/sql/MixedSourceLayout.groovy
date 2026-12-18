@@ -20,9 +20,6 @@ package org.apache.groovy.ginq.provider.sql
 
 import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
-
-import java.util.LinkedHashMap
-import java.util.LinkedHashSet
 import org.apache.groovy.ginq.provider.sql.ir.SqlBinary
 import org.apache.groovy.ginq.provider.sql.ir.SqlCaseWhen
 import org.apache.groovy.ginq.provider.sql.ir.SqlCast
@@ -48,6 +45,9 @@ import org.apache.groovy.ginq.provider.sql.ir.SqlTableRef
 import org.apache.groovy.ginq.provider.sql.ir.SqlTableSource
 import org.apache.groovy.ginq.provider.sql.ir.SqlUnary
 import org.codehaus.groovy.GroovyBugError
+
+import java.util.LinkedHashMap
+import java.util.LinkedHashSet
 
 /**
  * Puts a presence column on each mixed-mode source and, when the dialect has

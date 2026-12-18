@@ -20,14 +20,13 @@ package org.apache.groovy.ginq.provider.sql
 
 import groovy.sql.Sql
 import org.junit.jupiter.api.AfterEach
-
-import java.sql.SQLException
-
-import static groovy.test.GroovyAssert.shouldFail
-
-import java.util.Locale
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+
+import java.sql.SQLException
+import java.util.Locale
+
+import static groovy.test.GroovyAssert.shouldFail
 
 /**
  * Mixed-mode outer joins must expose an unmatched alias as null, the same

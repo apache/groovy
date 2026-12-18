@@ -24,6 +24,7 @@ import org.apache.groovy.ginq.provider.sql.ir.SqlCaseWhen
 import org.apache.groovy.ginq.provider.sql.ir.SqlCast
 import org.apache.groovy.ginq.provider.sql.ir.SqlColumn
 import org.apache.groovy.ginq.provider.sql.ir.SqlCountStar
+import org.apache.groovy.ginq.provider.sql.ir.SqlExpr
 import org.apache.groovy.ginq.provider.sql.ir.SqlFunction
 import org.apache.groovy.ginq.provider.sql.ir.SqlIn
 import org.apache.groovy.ginq.provider.sql.ir.SqlIsNull
@@ -40,7 +41,6 @@ import org.apache.groovy.ginq.provider.sql.ir.SqlSetQuery
 import org.apache.groovy.ginq.provider.sql.ir.SqlStar
 import org.apache.groovy.ginq.provider.sql.ir.SqlTableRef
 import org.apache.groovy.ginq.provider.sql.ir.SqlUnary
-import org.apache.groovy.ginq.provider.sql.ir.SqlExpr
 import org.apache.groovy.ginq.provider.sql.render.AnsiDialect
 import org.apache.groovy.ginq.provider.sql.render.Dialect
 import org.apache.groovy.ginq.provider.sql.render.Dialects
