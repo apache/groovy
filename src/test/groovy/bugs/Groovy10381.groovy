@@ -323,8 +323,6 @@ final class Groovy10381 {
                 @Override ResultB find(String a, String b)
                 @Override ResultB find(String a, String b, String c)
             }
-            interface CombinedRepo extends RepoA, RepoB {}
-
             class Impl implements RepoA, RepoB {
                 ResultAB find(String a, String b, String c = '1.0') {
                     new ResultAB() {
@@ -335,6 +333,40 @@ final class Groovy10381 {
 
             assert new Impl().find('g', 'm').toString() == 'g:m:1.0'
             assert new Impl().find('g', 'm', '2.0').toString() == 'g:m:2.0'
+        '''
+    }
+
+    // GROOVY-12909
+    @Test
+    void testCovariantAbstractInterfaceOverridesInheritedBySubInterface() {
+        assertScript '''
+            interface BaseResult {}
+            interface ResultA extends BaseResult {}
+            interface ResultAB extends ResultA {}
+
+            interface BaseRepo {
+                BaseResult find(String a)
+            }
+            interface RepoA extends BaseRepo {
+                @Override ResultA find(String a)
+            }
+            interface RepoB extends BaseRepo {
+                @Override ResultAB find(String a)
+            }
+            interface CombinedRepo extends RepoA, RepoB {}
+
+            class Impl implements CombinedRepo {
+                ResultAB find(String a) {
+                    new ResultAB() {
+                        String toString() { a }
+                    }
+                }
+            }
+
+            BaseRepo base = new Impl()
+            assert base.find('x').toString() == 'x'
+            RepoA repoA = new Impl()
+            assert repoA.find('y').toString() == 'y'
         '''
     }
 
