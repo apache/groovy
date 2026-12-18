@@ -211,7 +211,9 @@ public class FactorySupport {
      * <p>
      * The returned factory disables external entity resolution unconditionally
      * and toggles {@link XMLInputFactory#SUPPORT_DTD} according to the
-     * {@code allowDocTypeDeclaration} flag.
+     * {@code allowDocTypeDeclaration} flag. Element nesting is bounded by
+     * {@link #DEFAULT_MAX_ELEMENT_DEPTH} unless the {@code jdk.xml.maxElementDepth}
+     * system property is set, as for the DOM and SAX parsers.
      *
      * @param allowDocTypeDeclaration whether {@code DOCTYPE} declarations are
      *                                allowed in parsed documents (defaults
@@ -225,6 +227,10 @@ public class FactorySupport {
         setPropertyQuietly(factory, XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
         setPropertyQuietly(factory, XMLConstants.ACCESS_EXTERNAL_DTD, "");
         setPropertyQuietly(factory, XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        String limit = maxElementDepthLimit();
+        if (limit != null) {
+            setPropertyQuietly(factory, MAX_ELEMENT_DEPTH_LIMIT, limit);
+        }
         return factory;
     }
 

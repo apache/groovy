@@ -1694,6 +1694,18 @@ class as without packing. With `@PackedClosures(mode = STRICT)` such a closure
 is now a compile error. To keep it packed, write `this.total += it`, which is
 bound to the owner in a closure class too.
 
+### Groovy 6.0.2 — StAX readers from `FactorySupport` bound element depth (GROOVY-12910)
+
+`FactorySupport.createXMLInputFactory` now sets `jdk.xml.maxElementDepth` to
+`FactorySupport.DEFAULT_MAX_ELEMENT_DEPTH` (`1000`), as the DOM and SAX
+factories do. `XmlUtil.events` and `XmlUtil.streamElements` read through that
+factory, so a document nested more than 1000 elements deep now fails with an
+`XMLStreamException`, wrapped in a `GroovyRuntimeException`.
+
+**Who is affected.** Code that streams documents nested more than 1000 elements
+deep. Set the `jdk.xml.maxElementDepth` system property to a larger bound, or
+to `0` for no bound.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)
