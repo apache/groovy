@@ -1351,7 +1351,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         // fallbacks) names the receiver's class as sender, so it cannot vouch for the caller;
         // this.m() reaches a nest-mate's private method through Selector and ClosureMetaClass
         if (method == null && (isCallToSuper || sender != theClass)) {
-            method = getNestmatePrivateMethod(sender, methodName, arguments);
+            method = getNestmatePrivateMethod(sender, methodName, arguments, isCallToSuper);
         }
 
         if (object instanceof Closure closure) {
@@ -1824,12 +1824,16 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      * @return the field, or {@code null} if there is none
      */
     public MetaProperty getNestmatePrivateField(final Class<?> sender, final String name, final boolean isStatic) {
+        return getNestmatePrivateField(sender, name, isStatic, false);
+    }
+
+    private MetaProperty getNestmatePrivateField(final Class<?> sender, final String name, final boolean isStatic, final boolean viaSuper) {
         if (sender == null || name == null || !hasNestmateSuperclass()) return null;
         for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
             for (CachedField field : ReflectionCache.getCachedClass(c).getFields()) {
                 if (field.isPrivate() && field.getName().equals(name) && (!isStatic || field.isStatic())) {
                     // check the caller only for a candidate: a miss is the common case
-                    if (isNestmateAccessor(sender, c)) return field;
+                    if (isNestmateAccessor(sender, c, viaSuper)) return field;
                     break;
                 }
             }
@@ -1852,7 +1856,11 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      * @since 7.0.0
      */
     public MetaProperty getNestmatePrivateProperty(final Class<?> sender, final String name, final boolean isStatic) {
-        MetaProperty field = getNestmatePrivateField(sender, name, isStatic);
+        return getNestmatePrivateProperty(sender, name, isStatic, false);
+    }
+
+    private MetaProperty getNestmatePrivateProperty(final Class<?> sender, final String name, final boolean isStatic, final boolean viaSuper) {
+        MetaProperty field = getNestmatePrivateField(sender, name, isStatic, viaSuper);
         if (field != null || sender == null || name == null || name.isEmpty() || !hasNestmateSuperclass()) return field;
         String suffix = BeanUtils.capitalize(name);
         for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
@@ -1869,7 +1877,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                 }
             }
             // check the caller only for a candidate: a miss is the common case
-            if ((getter != null || setter != null) && isNestmateAccessor(sender, c)) {
+            if ((getter != null || setter != null) && isNestmateAccessor(sender, c, viaSuper)) {
                 Class<?> type = getter != null ? getter.getReturnType() : setter.getParameterTypes()[0].getTheClass();
                 return new MetaBeanProperty(name, type, getter, setter);
             }
@@ -1910,12 +1918,13 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         return result;
     }
 
-    private boolean isNestmateAccessor(final Class<?> sender, final Class<?> declaringClass) {
+    private boolean isNestmateAccessor(final Class<?> sender, final Class<?> declaringClass, final boolean viaSuper) {
         Class<?> caller = GeneratedClosure.class.isAssignableFrom(sender) ? getNonClosureOuter(sender) : sender;
         if (caller == null || caller == declaringClass || !declaringClass.isAssignableFrom(caller)
                 || !caller.isAssignableFrom(theClass) || !caller.isNestmateOf(declaringClass)) {
             return false;
         }
+        if (viaSuper) return true; // super names the member of the superclass, never one of an enclosing instance
         for (Class<?> c = caller; c != declaringClass; ) {
             c = ENCLOSING_INSTANCE_CLASS.get(c);
             if (c == void.class) return true; // no enclosing instance to resolve to
@@ -1969,6 +1978,10 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      * @return the method, or {@code null} if there is none
      */
     public MetaMethod getNestmatePrivateMethod(final Class<?> sender, final String name, final Object[] arguments) {
+        return getNestmatePrivateMethod(sender, name, arguments, false);
+    }
+
+    private MetaMethod getNestmatePrivateMethod(final Class<?> sender, final String name, final Object[] arguments, final boolean viaSuper) {
         if (sender == null || name == null || !hasNestmateSuperclass()) return null;
         for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
             FastArray candidates = null;
@@ -1979,7 +1992,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                 }
             }
             // check the caller only for candidates: a miss is the common case
-            if (candidates != null && isNestmateAccessor(sender, c)) {
+            if (candidates != null && isNestmateAccessor(sender, c, viaSuper)) {
                 Object chosen = chooseMethod(name, candidates, MetaClassHelper.convertToTypeArray(arguments));
                 if (chosen != null) return (MetaMethod) chosen;
             }
@@ -3688,7 +3701,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
     private MetaProperty getMetaProperty(final Class<?> clazz, final String name, final boolean useSuper, final boolean useStatic, final boolean callerKnown) {
         MetaProperty mp = lookupMetaProperty(clazz, name, useSuper, useStatic);
         if (mp == null && (callerKnown || useSuper || clazz != theClass)) {
-            mp = getNestmatePrivateProperty(clazz, name, useStatic);
+            mp = getNestmatePrivateProperty(clazz, name, useStatic, useSuper);
         }
         return mp;
     }

@@ -3821,7 +3821,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 return !(enclosingClass.isDerivedFrom(declaringClass) && inSameNest(declaringClass, enclosingClass));
             }
         }
-        return superField && lhsOfAssignment;
+        // the enclosing instance stands in, except through super, which names the field of this instance
+        return superField && !(enclosingClass.isDerivedFrom(declaringClass) && inSameNest(declaringClass, enclosingClass));
     }
 
     /**

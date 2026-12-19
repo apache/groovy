@@ -2391,8 +2391,9 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         }
     '''
 
-    // GROOVY-12610: an inner class reaches the field through its enclosing instance,
-    // and the declaring class reaches it on any subclass instance
+    // GROOVY-12610: an inner class reaches the field through its enclosing instance, except
+    // through super, which names the field of this instance; the declaring class reaches it
+    // on any subclass instance
     @Test
     void testPrivateFieldOfSuperclassViaInnerSubclassOrDeclaringClass() {
         assertScript '''
@@ -2420,7 +2421,7 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
                     [sub.m1(), sub.m2(), sub.m3(), sub.m4(), sub.m5(), sub.m6(), z]
                 }
             }
-            assert new Base('outer').test() == ['outer', 'outer', 'outer', 'outer', 'outer', 'y', 'y']
+            assert new Base('outer').test() == ['outer', 'outer', 'sub', 'outer', 'outer', 'y', 'y']
             assert Base.test(new Base.Nested()) == ['nested', 'nested']
         '''
     }
@@ -2465,22 +2466,25 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
-    // GROOVY-12621: the runtime does not fall back to the enclosing instance for a write through super
+    // GROOVY-12621, GROOVY-12610: a write through super is to the field of this instance
     @Test
     void testPrivateFieldOfSuperclassWrittenThroughSuperInInnerSubclass() {
-        shouldFailWithMessages '''
+        assertScript '''
             class Base {
                 private String z = 'x'
                 class Sub extends Base {
-                    void m1() { super.z = 'y' }
-                    void m2() { super.z += 'y' }
-                    void m3() { super.z++ }
-                    void m4() { def c = { -> super.z = 'y' }; c() }
+                    def m1() { super.z = 'y'; super.z }
+                    def m2() { super.z += 'y'; super.z }
+                    def m3() { super.z = 'n'; super.z++; super.z }
+                    def m4() { def c = { -> super.z = 'c' }; c(); super.z }
+                }
+                List test() {
+                    def sub = new Sub()
+                    [sub.m1(), sub.m2(), sub.m3(), sub.m4()]
                 }
             }
-        ''',
-        'No such property: z for class: Base', 'No such property: z for class: Base',
-        'No such property: z for class: Base', 'No such property: z for class: Base'
+            assert new Base().test() == ['y', 'yy', 'o', 'c']
+        '''
     }
 
     // GROOVY-12621: the runtime falls back to the enclosing instance only for a receiver of the calling class
@@ -2514,7 +2518,8 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
     }
 
     // GROOVY-12621: a receiver of the calling class, or of an enclosing class through
-    // implicit "this", reaches the field through its enclosing instance
+    // implicit "this", reaches the field through its enclosing instance; super.z is the
+    // field of this instance
     @Test
     void testPrivateFieldOfSuperclassViaReceiverOfCallingClass() {
         assertScript '''
@@ -2550,7 +2555,7 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
                 }
             }
             def that = new Base('far').newSub('that')
-            assert new Base('outer').test(that) == ['far', 'outer', 'outer', 'outer', 'outer', 'outer', 'far', 'outer']
+            assert new Base('outer').test(that) == ['far', 'outer', 'sub', 'outer', 'outer', 'outer', 'far', 'outer']
         '''
     }
 
