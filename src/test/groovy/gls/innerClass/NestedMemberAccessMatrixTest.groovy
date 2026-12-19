@@ -60,8 +60,6 @@ final class NestedMemberAccessMatrixTest {
     private static final String MFE = '<MissingFieldException>'
 
     // no change covers these yet
-    private static final String OPEN_NO_ENCLOSING_INSTANCE =
-        'an enum constant body or an anonymous class in a static method is not reached as a nested subclass is'
     private static final String OPEN_SUPER_IN_INNER_SUBCLASS =
         'super. in an inner subclass uses the enclosing instance, or fails, when dispatched dynamically'
     private static final String OPEN_DECLARED_TYPE =
@@ -273,6 +271,7 @@ final class NestedMemberAccessMatrixTest {
             private static String sz = 'esz'
             private String pm() { 'epm' }
             private static String spm() { 'espm' }
+            private String getPg() { 'epg' }
             def t() { null }
         }
         ''', calls: [A: 'E.A.t()'])
@@ -286,8 +285,11 @@ final class NestedMemberAccessMatrixTest {
             def t() { null }
             Base inst() { new Base('own') { def t() { #inst# } } }
             static Base stat() { new Base('own') { def t() { #stat# } } }
+            Base instClosure() { def c = { -> new Base('own') { def t() { #instClosure# } } }; c() }
+            static Base statClosure() { def c = { -> { -> new Base('own') { def t() { #statClosure# } } }() }; c() }
         }
-        ''', calls: [inst: "new Base('outer').inst().t()", stat: 'Base.stat().t()'])
+        ''', calls: [inst: "new Base('outer').inst().t()", stat: 'Base.stat().t()',
+                     instClosure: "new Base('outer').instClosure().t()", statClosure: 'Base.statClosure().t()'])
 
     //--------------------------------------------------------------------------
 
@@ -591,21 +593,24 @@ final class NestedMemberAccessMatrixTest {
 
     // an enum constant body: a subclass of the enum with no enclosing instance
     private static void enumConstantBody() {
-        row(ENUM_BODY, 'A', 'z', all('ez'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ENUM_BODY, 'A', 'this.z', all('ez'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ENUM_BODY, 'A', 'super.z', all('ez'), OPEN_NO_ENCLOSING_INSTANCE)
+        row(ENUM_BODY, 'A', 'z', all('ez'))
+        row(ENUM_BODY, 'A', 'this.z', all('ez'))
+        row(ENUM_BODY, 'A', 'super.z', all('ez'))
         row(ENUM_BODY, 'A', 'this.@z', all('ez'))
         row(ENUM_BODY, 'A', 'pm()', all('epm'))
         row(ENUM_BODY, 'A', 'this.pm()', all('epm'))
-        row(ENUM_BODY, 'A', 'super.pm()', all('epm'), OPEN_NO_ENCLOSING_INSTANCE)
+        row(ENUM_BODY, 'A', 'super.pm()', all('epm'))
         row(ENUM_BODY, 'A', 'sz', all('esz'))
         row(ENUM_BODY, 'A', 'spm()', all('espm'))
-        row(ENUM_BODY, 'A', '{ -> z }()', all('ez'), OPEN_NO_ENCLOSING_INSTANCE)
+        row(ENUM_BODY, 'A', '{ -> z }()', all('ez'))
         row(ENUM_BODY, 'A', '{ -> pm() }()', all('epm'))
-        row(ENUM_BODY, 'A', '{ -> super.pm() }()', all('epm'), OPEN_NO_ENCLOSING_INSTANCE)
+        row(ENUM_BODY, 'A', '{ -> super.pm() }()', all('epm'))
         row(ENUM_BODY, 'A', 'B.z', all('ez'))
         row(ENUM_BODY, 'A', 'B.pm()', all('epm'))
-        row(ENUM_BODY, 'A', "super.z = 'w'; super.z", all('w'), OPEN_NO_ENCLOSING_INSTANCE)
+        row(ENUM_BODY, 'A', "super.z = 'w'; super.z", all('w'))
+        row(ENUM_BODY, 'A', 'pg', all('epg'))
+        row(ENUM_BODY, 'A', 'this.pg', all('epg'))
+        row(ENUM_BODY, 'A', 'super.pg', all('epg'))
     }
 
     // an anonymous subclass made in an instance method: as an inner subclass
@@ -624,15 +629,24 @@ final class NestedMemberAccessMatrixTest {
 
     // an anonymous subclass made in a static method: no enclosing instance
     private static void anonymousSubclassInStaticMethod() {
-        row(ANONYMOUS, 'stat', 'z', all('own'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ANONYMOUS, 'stat', 'this.z', all('own'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ANONYMOUS, 'stat', 'super.z', all('own'), OPEN_NO_ENCLOSING_INSTANCE)
+        row(ANONYMOUS, 'stat', 'z', all('own'))
+        row(ANONYMOUS, 'stat', 'this.z', all('own'))
+        row(ANONYMOUS, 'stat', 'super.z', all('own'))
         row(ANONYMOUS, 'stat', 'this.@z', all('own'))
-        row(ANONYMOUS, 'stat', 'pm()', all('pm:own'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ANONYMOUS, 'stat', 'this.pm()', all('pm:own'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ANONYMOUS, 'stat', 'super.pm()', all('pm:own'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ANONYMOUS, 'stat', '{ -> z }()', all('own'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ANONYMOUS, 'stat', '{ -> pm() }()', all('pm:own'), OPEN_NO_ENCLOSING_INSTANCE)
-        row(ANONYMOUS, 'stat', '{ -> super.pm() }()', all('pm:own'), OPEN_NO_ENCLOSING_INSTANCE)
+        row(ANONYMOUS, 'stat', 'pm()', all('pm:own'))
+        row(ANONYMOUS, 'stat', 'this.pm()', all('pm:own'))
+        row(ANONYMOUS, 'stat', 'super.pm()', all('pm:own'))
+        row(ANONYMOUS, 'stat', '{ -> z }()', all('own'))
+        row(ANONYMOUS, 'stat', '{ -> pm() }()', all('pm:own'))
+        row(ANONYMOUS, 'stat', '{ -> super.pm() }()', all('pm:own'))
+        // made in a closure: as the method that the closure is written in
+        row(ANONYMOUS, 'statClosure', 'z', all('own'))
+        row(ANONYMOUS, 'statClosure', 'super.z', all('own'))
+        row(ANONYMOUS, 'statClosure', 'pm()', all('pm:own'))
+        row(ANONYMOUS, 'statClosure', '{ -> z }()', all('own'))
+        row(ANONYMOUS, 'instClosure', 'z', all('outer'))
+        row(ANONYMOUS, 'instClosure', 'this.z', all('outer'))
+        row(ANONYMOUS, 'instClosure', 'pm()', all('pm:outer'))
+        row(ANONYMOUS, 'instClosure', 'this.@z', all('own'))
     }
 }

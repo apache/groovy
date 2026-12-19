@@ -81,6 +81,7 @@ import java.beans.MethodDescriptor;
 import java.beans.PropertyDescriptor;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.URL;
@@ -1915,11 +1916,45 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                 || !caller.isAssignableFrom(theClass) || !caller.isNestmateOf(declaringClass)) {
             return false;
         }
-        for (Class<?> c = caller; c != declaringClass; c = c.getEnclosingClass()) {
-            if (c.getEnclosingClass() == null || (c.getModifiers() & Opcodes.ACC_STATIC) != 0) return true;
+        for (Class<?> c = caller; c != declaringClass; ) {
+            c = ENCLOSING_INSTANCE_CLASS.get(c);
+            if (c == void.class) return true; // no enclosing instance to resolve to
         }
         return false;
     }
+
+    /**
+     * The class whose instance encloses the instances of a class, or {@code void}
+     * for a class that has no enclosing instance: a top-level or static nested
+     * class, an enum constant body, or an anonymous class made in a static
+     * context. Such a class has no {@code this$0} field. An anonymous class made
+     * in a closure has the closure as its {@code this$0}, and then goes by the
+     * method that the outermost closure was written in.
+     */
+    private static final ClassValue<Class<?>> ENCLOSING_INSTANCE_CLASS = new ClassValue<>() {
+        @Override
+        protected Class<?> computeValue(final Class<?> type) {
+            Class<?> enclosing = type.getEnclosingClass();
+            if (enclosing == null || (type.getModifiers() & Opcodes.ACC_STATIC) != 0) return void.class;
+            Class<?> c = type;
+            if (!Closure.class.isAssignableFrom(c)) {
+                Class<?> outerThis = null;
+                for (Field field : c.getDeclaredFields()) {
+                    if (field.getName().equals("this$0")) outerThis = field.getType();
+                }
+                if (outerThis == null) return void.class;
+                if (!Closure.class.isAssignableFrom(outerThis)) return enclosing;
+                c = enclosing; // the closure the class was made in
+            }
+            while (c.getEnclosingClass() != null && Closure.class.isAssignableFrom(c.getEnclosingClass())) {
+                c = c.getEnclosingClass(); // the outermost closure
+            }
+            Method method = c.getEnclosingMethod();
+            boolean staticContext = (method != null) ? (method.getModifiers() & Opcodes.ACC_STATIC) != 0
+                    : c.getEnclosingConstructor() == null && c.getName().contains("__clinit__");
+            return staticContext || c.getEnclosingClass() == null ? void.class : c.getEnclosingClass();
+        }
+    };
 
     /**
      * Finds a private method of a superclass of {@code theClass} that the
