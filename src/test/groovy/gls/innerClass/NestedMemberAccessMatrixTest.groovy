@@ -43,7 +43,9 @@ import org.junit.jupiter.params.provider.MethodSource
  * <li>A class with an enclosing instance looks up a method that it lacks on that instance, for an
  *     unqualified call, for {@code this.} and for any other receiver of that class, operators
  *     included. A method of the receiver itself comes first. For a property this holds for an
- *     unqualified name only when type checked; dynamic Groovy also applies it to a receiver.</li>
+ *     unqualified name, {@code this.} and a qualified {@code this}; dynamic Groovy also applies it
+ *     to another receiver, except for a private field or accessor of a superclass in the nest,
+ *     which is that object's own in each mode.</li>
  * <li>{@code super.} names the member of the superclass on this instance, never one of an
  *     enclosing instance.</li>
  * <li>A static member is reached through the declaring class, a subclass or an instance.</li>
@@ -68,8 +70,6 @@ final class NestedMemberAccessMatrixTest {
         'dynamic dispatch cannot see the declared type of the receiver'
     private static final String OPEN_FIELD_NOT_INHERITED =
         'static compilation reads a private field through a subclass receiver outside the hierarchy'
-    private static final String OPEN_FIELD_OF_OTHER_INSTANCE =
-        'static compilation reads the field of another instance where dynamic dispatch uses its enclosing instance'
 
     @ParameterizedTest(name = '{0}')
     @MethodSource('rows')
@@ -577,9 +577,13 @@ final class NestedMemberAccessMatrixTest {
         row(INNER_SUBCLASS, 'Sub', '{ -> super.z }()', all('own'))
         row(INNER_SUBCLASS, 'Sub', "super.z = 'w'; [Base.this.@z, this.@z]", all('[outer, w]'))
         row(INNER_SUBCLASS, 'Sub', "super.z += 'w'; [Base.this.@z, this.@z]", all('[outer, ownw]'))
-        row(INNER_SUBCLASS, 'Sub', '((Base) this).z', all('own'), OPEN_DECLARED_TYPE)
-        row(INNER_SUBCLASS, 'Sub', 'that.z', all('outer2'), OPEN_FIELD_OF_OTHER_INSTANCE)
-        row(INNER_SUBCLASS, 'Sub', '((Base) that).z', all('own'), OPEN_DECLARED_TYPE)
+        row(INNER_SUBCLASS, 'Sub', '((Base) this).z', all('own'))
+        row(INNER_SUBCLASS, 'Sub', 'that.z', all('own'))
+        row(INNER_SUBCLASS, 'Sub', '{ -> that.z }()', all('own'))
+        row(INNER_SUBCLASS, 'Sub', "that.z = 'w'; [that.@z, that.z]", all('[w, w]'))
+        row(INNER_SUBCLASS, 'Sub', 'Sub.this.z', all('outer'))
+        row(INNER_SUBCLASS, 'Sub', '{ -> Sub.this.z }()', all('outer'))
+        row(INNER_SUBCLASS, 'Sub', '((Base) that).z', all('own'))
         row(INNER_SUBCLASS, 'Sub', 'this.@z', all('own'))
         row(INNER_SUBCLASS, 'Sub', 'Base.this.z', all('outer'))
         row(INNER_SUBCLASS, 'Sub', 'pm()', all('pm:outer'))

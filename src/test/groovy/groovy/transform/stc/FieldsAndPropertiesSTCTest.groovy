@@ -2309,16 +2309,16 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         }
     '''
 
-    // GROOVY-12511: through a receiver other than "this", a private accessor of the enclosing
-    // class is the property of that receiver's enclosing instance, as in dynamic Groovy
+    // GROOVY-12511, GROOVY-12610: through a receiver other than "this", a private accessor of the
+    // enclosing superclass is that receiver's own, not the property of its enclosing instance
     @Test
     void testPrivateAccessorOfEnclosingInstanceOfOtherReceiverInInnerSubclass() {
         assertScript PRIVATE_ACCESSOR_OF_ENCLOSING_INSTANCE_OF_OTHER_RECEIVER + '''
             def a = new Box('A'), b = new Box('B')
             def sa = a.make(), sb = b.make()
-            assert sa.read(sb) == 'p:B'
+            assert sa.read(sb) == 'p:self'
             sa.write(sb)
-            assert b.id == 'q1' && sb.id == 'self'
+            assert b.id == 'B' && sb.id == 'q1'
         '''
     }
 
@@ -2517,9 +2517,9 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         'No such property: z for class: Base$Nested', 'No such property: z for class: Base$Sub'
     }
 
-    // GROOVY-12621: a receiver of the calling class, or of an enclosing class through
-    // implicit "this", reaches the field through its enclosing instance; super.z is the
-    // field of this instance
+    // GROOVY-12621, GROOVY-12610: an enclosing class through implicit "this" reaches the field
+    // through its enclosing instance; the field of another receiver of the calling class, and
+    // super.z, are that object's own
     @Test
     void testPrivateFieldOfSuperclassViaReceiverOfCallingClass() {
         assertScript '''
@@ -2555,7 +2555,7 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
                 }
             }
             def that = new Base('far').newSub('that')
-            assert new Base('outer').test(that) == ['far', 'outer', 'sub', 'outer', 'outer', 'outer', 'far', 'outer']
+            assert new Base('outer').test(that) == ['that', 'subsub', 'sub', 'outer', 'outer', 'outer', 'far', 'outer']
         '''
     }
 

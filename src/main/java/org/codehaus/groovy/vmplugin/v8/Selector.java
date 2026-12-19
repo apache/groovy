@@ -91,6 +91,7 @@ import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MET
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_CLASS_INVOKE_STATIC_METHOD;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_METHOD_INVOKER;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_PROPERTY_GETTER;
+import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_PROPERTY_SETTER;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MOP_GET;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MOP_INVOKE_CONSTRUCTOR;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MOP_INVOKE_METHOD;
@@ -441,7 +442,13 @@ public abstract class Selector {
 
             // the selection base is this call site's own class, unless a category replaced it
             boolean callerKnown = (selectionBase == sender || selectionBase == getThisType(sender));
-            var mp = mci.getEffectiveGetMetaProperty(selectionBase, receiver, name, false, callerKnown);
+            // GROOVY-12610: a property of an object other than "this" is that object's own, also where an
+            // inner subclass would find the name on its enclosing instance for itself
+            MetaProperty mp = (!thisCall && !callSite.isImplicitOrQualifiedThis() && callerKnown)
+                    ? mci.getNestmatePrivatePropertyOfOtherObject(selectionBase, name) : null;
+            if (mp == null) {
+                mp = mci.getEffectiveGetMetaProperty(selectionBase, receiver, name, false, callerKnown);
+            }
             if (mp instanceof MethodMetaProperty) {
                 method = ((MethodMetaProperty) mp).getMetaMethod();
                 insertName = true; // pass "name" field as argument
@@ -565,6 +572,14 @@ public abstract class Selector {
             Object receiver = getCorrectedReceiver();
             if (receiver instanceof Class || receiver instanceof Map) return;
             if (GroovyCategorySupport.hasCategoryInCurrentThread()) return; // categories can contribute setters
+
+            if (!thisCall && !callSite.isImplicitOrQualifiedThis()) { // GROOVY-12610: as for a read, a property of another object is that object's own
+                MetaProperty ofOther = mci.getNestmatePrivatePropertyOfOtherObject(getThisType(sender), name);
+                if (ofOther != null) {
+                    handle = META_PROPERTY_SETTER.bindTo(ofOther);
+                    return;
+                }
+            }
 
             // a setProperty(String,Object) of the class's own, whether declared,
             // inherited or a default method of another interface, intercepts

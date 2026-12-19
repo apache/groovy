@@ -1868,6 +1868,30 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
 
     /**
      * Finds a private field of a superclass of {@code theClass}, or failing that
+     * its private accessors, for a property access on a receiver other than
+     * {@code this} by a nest-mate of the declaring class, where the class of the
+     * receiver has no such property itself. An inner subclass looks a name that
+     * it lacks up on its enclosing instance, but only for itself: a property of
+     * another object is that object's own. See
+     * {@link #getNestmatePrivateProperty(Class, String, boolean)}.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the property name
+     * @return the field, or a property of the accessors, or {@code null} if there is none
+     * @since 7.0.0
+     */
+    public MetaProperty getNestmatePrivatePropertyOfOtherObject(final Class<?> sender, final String name) {
+        if (sender == null || name == null || !hasNestmateSuperclass()
+                || lookupMetaProperty(sender, name, false, false) != null) {
+            return null;
+        }
+        return getNestmatePrivateProperty(sender, name, false, true);
+    }
+
+    /**
+     * Finds a private field of a superclass of {@code theClass}, or failing that
      * its private getter and setter for the given property name, that the sender
      * may use as a nest-mate of the declaring class. See
      * {@link #getNestmatePrivateField(Class, String, boolean)}.

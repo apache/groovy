@@ -70,6 +70,7 @@ import static org.codehaus.groovy.vmplugin.v8.IndyInterface.CallType.METHOD;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.CallType.SET;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.GROOVY_OBJECT;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.IMPLICIT_THIS;
+import static org.codehaus.groovy.vmplugin.v8.IndyInterface.QUALIFIED_THIS;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.SAFE_NAVIGATION;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.SPREAD_CALL;
 import static org.codehaus.groovy.vmplugin.v8.IndyInterface.THIS_CALL;
@@ -323,6 +324,14 @@ public class InvokeDynamicWriter extends InvocationWriter {
         makeIndyCall(invokeMethod, receiver, false, safe, message, arguments);
     }
 
+    /**
+     * Determines if the expression is {@code X.this} for the class X whose instance {@code this} is here.
+     */
+    private boolean isQualifiedThisOfThisType(final Expression receiver) {
+        return receiver instanceof PropertyExpression pe && pe.getObjectExpression() instanceof ClassExpression ce
+                && "this".equals(pe.getPropertyAsString()) && ce.getType().equals(controller.getThisType());
+    }
+
     /** Emits an {@code invokedynamic} property-get call site with the given flags. */
     protected void writeGetProperty(final Expression receiver, final String propertyName, final boolean safe, final boolean implicitThis, final boolean groovyObject) {
         var descriptor = prepareIndyCall(receiver, implicitThis) + ")Ljava/lang/Object;";
@@ -331,6 +340,7 @@ public class InvokeDynamicWriter extends InvocationWriter {
         if (groovyObject) flags |= GROOVY_OBJECT;
         if (implicitThis) flags |= IMPLICIT_THIS;
         else if (isThisExpression(receiver)) flags |= THIS_CALL; // GROOVY-6335
+        else if (isQualifiedThisOfThisType(receiver)) flags |= QUALIFIED_THIS;
         finishIndyCall(BSM, GET.getCallSiteName(), descriptor, 1, propertyName, flags);
     }
 
@@ -364,6 +374,7 @@ public class InvokeDynamicWriter extends InvocationWriter {
         if (groovyObject) flags |= GROOVY_OBJECT;
         if (implicitThis) flags |= IMPLICIT_THIS;
         else if (isThisExpression(receiver)) flags |= THIS_CALL;
+        else if (isQualifiedThisOfThisType(receiver)) flags |= QUALIFIED_THIS;
         controller.getMethodVisitor().visitInvokeDynamicInsn(SET.getCallSiteName(), descriptor, BSM, propertyName, flags);
 
         operandStack.remove(2); // the indy instruction consumed receiver and value
