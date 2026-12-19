@@ -48,7 +48,7 @@ import org.junit.jupiter.params.provider.MethodSource
  *     enclosing instance.</li>
  * <li>A static member is reached through the declaring class, a subclass or an instance.</li>
  * <li>A private method of an interface is called from the interface itself only: from its default
- *     and static methods and the closures in them.</li>
+ *     and static methods and the closures in them. So is a static method without a qualifier.</li>
  * </ol>
  * A row with a marker gives a result that Groovy does not produce yet. Such a row passes while
  * some mode differs from it and fails once all three modes agree with it, so that the marker
@@ -64,8 +64,6 @@ final class NestedMemberAccessMatrixTest {
     // no change covers these yet
     private static final String OPEN_METHOD_OF_SUBCLASS =
         'static compilation calls the method of the enclosing instance, and dynamic dispatch the method of a subclass of the receiver that declares it'
-    private static final String OPEN_STATIC_METHOD_OF_INTERFACE_IN_CLOSURE =
-        'the type checker rejects an unqualified call of a static method of the interface in a closure of a default method'
     private static final String OPEN_DECLARED_TYPE =
         'dynamic dispatch cannot see the declared type of the receiver'
     private static final String OPEN_FIELD_NOT_INHERITED =
@@ -308,6 +306,7 @@ final class NestedMemberAccessMatrixTest {
             private String p() { 'p' }
             private String q(String s) { 'q' + s }
             private static String sp() { 'sp' }
+            static String ps() { 'ps' }
             default t() { #default# }
             static st() { #static# }
         }
@@ -763,7 +762,19 @@ final class NestedMemberAccessMatrixTest {
         row(INTERFACE, 'default', '[1].collect { p() }[0]', all('p'))
         row(INTERFACE, 'default', 'sp()', all('sp'))
         row(INTERFACE, 'default', 'Greeter.sp()', all('sp'))
-        row(INTERFACE, 'default', '{ -> sp() }()', all('sp'), OPEN_STATIC_METHOD_OF_INTERFACE_IN_CLOSURE)
+        row(INTERFACE, 'default', '{ -> sp() }()', all('sp'))
+        row(INTERFACE, 'default', 'ps()', all('ps'))
+        row(INTERFACE, 'default', '{ -> ps() }()', all('ps'))
+        row(INTERFACE, 'default', 'java.util.function.Supplier<String> s = () -> sp(); s.get()', all('sp'))
+        row(INTERFACE, 'default', '{ -> { -> sp() }() }()', all('sp'))
+        row(INTERFACE, 'static', '{ -> ps() }()', all('ps'))
+        row(INTERFACE, 'subinterface', 'ps()', modes(CE, CE, MME))
+        row(INTERFACE, 'subinterface', '{ -> ps() }()', modes(CE, CE, MME))
+        row(INTERFACE, 'implementer', 'ps()', modes(CE, CE, MME))
+        row(INTERFACE, 'implementer', '{ -> ps() }()', modes(CE, CE, MME))
+        row(INTERFACE, 'implementer', 'this.ps()', modes(CE, CE, MME))
+        row(INTERFACE, 'other', 'c.ps()', modes(CE, CE, MME))
+        row(INTERFACE, 'other', 'Greeter.ps()', all('ps'))
         row(INTERFACE, 'static', 'sp()', all('sp'))
         row(INTERFACE, 'static', 'Greeter.sp()', all('sp'))
         row(INTERFACE, 'static', '{ -> sp() }()', all('sp'))

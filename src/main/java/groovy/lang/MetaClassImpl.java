@@ -2022,18 +2022,20 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
     }
 
     /**
-     * Finds a private method of the interface whose code makes the call, a
-     * default method or a closure in one, on an object of a class that
+     * Finds a private or static method of the interface whose code makes the
+     * call, a default method or a closure in one, on an object of a class that
      * implements it. A private method of an interface is called only from the
-     * interface itself (JLS 9.4), and the metaclass of the implementing class
-     * does not list it.
+     * interface itself, and a static one is not inherited by the classes that
+     * implement it (JLS 9.4, 8.4.8), so the metaclass of the implementing
+     * class lists neither.
      */
     private MetaMethod getPrivateMethodOfCallingInterface(final Class<?> sender, final String name, final Object[] arguments) {
         Class<?> caller = GeneratedClosure.class.isAssignableFrom(sender) ? getNonClosureOuter(sender) : sender;
         if (caller == null || !caller.isInterface() || !caller.isAssignableFrom(theClass)) return null;
         FastArray candidates = null;
         for (CachedMethod method : ReflectionCache.getCachedClass(caller).getMethods()) {
-            if (method.isPrivate() && method.getName().equals(name) && method.getDeclaringClass().getTheClass() == caller) {
+            if ((method.isPrivate() || method.isStatic()) && method.getName().equals(name)
+                    && method.getDeclaringClass().getTheClass() == caller) {
                 if (candidates == null) candidates = new FastArray(2);
                 candidates.add(method);
             }
