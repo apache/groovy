@@ -3087,9 +3087,6 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         for (code in [
             'class Outer { private String f; static class Sub extends Outer { }; static class Other { static t(Sub sub) { sub.@f } } }',
             'class Outer { private String f; static class Sub extends Outer { }; static class Other { static t(Sub sub) { sub.@f = "w" } } }',
-            'class Outer { private String f; class Sub extends Outer { def t(Sub sub) { sub.@f } } }',
-            // GROOVY-12514: Sub.this is a receiver of type Sub, not "this"
-            'class Outer { private String f; class Sub extends Outer { def t() { Sub.this.@f } } }',
         ]) {
             shouldFailWithMessages code, 'Cannot access field: f of class: Outer'
         }
@@ -3118,6 +3115,25 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
             def sub = new Outer.Sub()
             assert [sub.t1(sub), sub.t2(sub), sub.t3(sub), sub.t4(), sub.t5(), sub.t6(sub), sub.t7(sub), sub.t8(new Outer.Sub2()), sub.t9()] == ['x'] * 9
             assert [sub.t10(), sub.t11(sub), sub.t12(sub)] == ['v', 'w', 'w!']
+        '''
+
+        // an attribute is never one of an enclosing instance, so an inner subclass reaches the field too;
+        // GROOVY-12514: Sub.this is a receiver of type Sub, not "this"
+        assertScript '''
+            class Outer {
+                private String f
+                Outer(String f) { this.f = f }
+                class Sub extends Outer {
+                    Sub(String f) { super(f) }
+                    def t1(Sub sub) { sub.@f }
+                    def t2() { Sub.this.@f }
+                }
+                List test() {
+                    def sub = new Sub('sub'), other = new Sub('other')
+                    [sub.t1(other), sub.t2()]
+                }
+            }
+            assert new Outer('outer').test() == ['other', 'sub']
         '''
     }
 

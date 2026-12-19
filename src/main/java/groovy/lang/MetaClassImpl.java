@@ -1827,18 +1827,37 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         return getNestmatePrivateField(sender, name, isStatic, false);
     }
 
-    private MetaProperty getNestmatePrivateField(final Class<?> sender, final String name, final boolean isStatic, final boolean viaSuper) {
+    private MetaProperty getNestmatePrivateField(final Class<?> sender, final String name, final boolean isStatic, final boolean ownMember) {
         if (sender == null || name == null || !hasNestmateSuperclass()) return null;
         for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
             for (CachedField field : ReflectionCache.getCachedClass(c).getFields()) {
                 if (field.isPrivate() && field.getName().equals(name) && (!isStatic || field.isStatic())) {
                     // check the caller only for a candidate: a miss is the common case
-                    if (isNestmateAccessor(sender, c, viaSuper)) return field;
+                    if (isNestmateAccessor(sender, c, ownMember)) return field;
                     break;
                 }
             }
         }
         return null;
+    }
+
+    /**
+     * Finds a private field of a superclass of {@code theClass} for an attribute
+     * access, {@code x.@name}, by a nest-mate of the declaring class. See
+     * {@link #getNestmatePrivateField(Class, String, boolean)}. An attribute
+     * access names a field of the object itself and never one of an enclosing
+     * instance, so an inner subclass reaches the field as well.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the field name
+     * @param isStatic whether only a static field will do
+     * @return the field, or {@code null} if there is none
+     * @since 7.0.0
+     */
+    public MetaProperty getNestmatePrivateAttribute(final Class<?> sender, final String name, final boolean isStatic) {
+        return getNestmatePrivateField(sender, name, isStatic, true);
     }
 
     /**
@@ -3761,10 +3780,13 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         }
 
         MetaProperty mp = getMetaProperty(sender, attribute, useSuper, isStatic, fromInsideClass);
+        if (mp instanceof MetaBeanProperty mbp) {
+            mp = mbp.getField();
+        }
+        if (mp == null && (fromInsideClass || useSuper || sender != theClass)) {
+            mp = getNestmatePrivateAttribute(sender, attribute, isStatic);
+        }
         if (mp != null) {
-            if (mp instanceof MetaBeanProperty mbp) {
-                mp = mbp.getField();
-            }
             try {
                 // delegate the get operation to the metaproperty
                 if (mp != null && isReflectivelyAccessible(mp)) { // GROOVY-12314: unreachable field reports missing
@@ -3804,11 +3826,14 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         }
 
         MetaProperty mp = getMetaProperty(sender, attribute, useSuper, isStatic, fromInsideClass);
+        if (mp instanceof MetaBeanProperty mbp) {
+            mp = mbp.getField();
+        }
+        if (mp == null && (fromInsideClass || useSuper || sender != theClass)) {
+            mp = getNestmatePrivateAttribute(sender, attribute, isStatic);
+        }
         if (mp != null) {
-            if (mp instanceof MetaBeanProperty mbp) {
-                mp = mbp.getField();
-            }
-            if (mp != null && isReflectivelyAccessible(mp)) { // GROOVY-12314: unreachable field reports missing
+            if (isReflectivelyAccessible(mp)) { // GROOVY-12314: unreachable field reports missing
                 mp.setProperty(object, newValue);
                 return;
             }
