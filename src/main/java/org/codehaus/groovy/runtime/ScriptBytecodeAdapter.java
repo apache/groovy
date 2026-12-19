@@ -25,6 +25,9 @@ import groovy.lang.GroovyObject;
 import groovy.lang.GroovyRuntimeException;
 import groovy.lang.IntRange;
 import groovy.lang.MetaClass;
+import groovy.lang.MetaClassImpl;
+import groovy.lang.MetaProperty;
+import groovy.lang.MissingFieldException;
 import groovy.lang.MissingMethodException;
 import groovy.lang.MissingPropertyException;
 import groovy.lang.NumberRange;
@@ -718,6 +721,8 @@ public class ScriptBytecodeAdapter {
         try {
             return InvokerHelper.getAttribute(receiver, messageName);
         } catch (GroovyRuntimeException gre) {
+            MetaProperty field = nestmatePrivateField(gre, senderClass, receiver, messageName);
+            if (field != null) return field.getProperty(receiver);
             throw unwrap(gre);
         }
     }
@@ -780,6 +785,11 @@ public class ScriptBytecodeAdapter {
         try {
             InvokerHelper.setAttribute(receiver, messageName, messageArgument);
         } catch (GroovyRuntimeException gre) {
+            MetaProperty field = nestmatePrivateField(gre, senderClass, receiver, messageName);
+            if (field != null) {
+                field.setProperty(receiver, messageArgument);
+                return;
+            }
             throw unwrap(gre);
         }
     }
@@ -838,7 +848,11 @@ public class ScriptBytecodeAdapter {
      */
     public static Object getGroovyObjectField(Class senderClass, GroovyObject receiver, String messageName) throws Throwable {
         try {
-            return receiver.getMetaClass().getAttribute(senderClass, receiver, messageName, false);
+            MetaClass metaClass = receiver.getMetaClass();
+            if (metaClass instanceof MetaClassImpl mci) {
+                return mci.getAttribute(senderClass, receiver, messageName, false, true);
+            }
+            return metaClass.getAttribute(senderClass, receiver, messageName, false);
         } catch (GroovyRuntimeException gre) {
             throw unwrap(gre);
         }
@@ -907,7 +921,7 @@ public class ScriptBytecodeAdapter {
      */
     public static void setGroovyObjectField(Object messageArgument, Class senderClass, GroovyObject receiver, String messageName) throws Throwable {
         try {
-            receiver.getMetaClass().setAttribute(senderClass, receiver, messageName, messageArgument, false, false);
+            receiver.getMetaClass().setAttribute(senderClass, receiver, messageName, messageArgument, false, true);
         } catch (GroovyRuntimeException gre) {
             throw unwrap(gre);
         }
@@ -1114,7 +1128,7 @@ public class ScriptBytecodeAdapter {
                 return groovyObject.getProperty(messageName);
             } else {
                 MetaClass metaClass = InvokerHelper.getMetaClass(receiver);
-                return metaClass.getProperty(senderClass, receiver, messageName, false, false);
+                return metaClass.getProperty(senderClass, receiver, messageName, false, true);
             }
         } catch (GroovyRuntimeException gre) {
             throw unwrap(gre);
@@ -1205,7 +1219,7 @@ public class ScriptBytecodeAdapter {
                 groovyObject.setProperty(messageName, messageArgument);
             } else {
                 MetaClass metaClass = InvokerHelper.getMetaClass(receiver);
-                metaClass.setProperty(senderClass, receiver, messageName, messageArgument, false, false);
+                metaClass.setProperty(senderClass, receiver, messageName, messageArgument, false, true);
             }
         } catch (GroovyRuntimeException gre) {
             if (gre instanceof MissingPropertyException
@@ -1215,7 +1229,7 @@ public class ScriptBytecodeAdapter {
                     senderClass = senderClass.getEnclosingClass();
                 } while (GeneratedClosure.class.isAssignableFrom(senderClass));
                 if (senderClass != receiver.getClass() && senderClass.isInstance(receiver)) { // GROOVY-3142: retry with super sender class?
-                    groovyObject.getMetaClass().setProperty(senderClass, receiver, messageName, messageArgument, false, false);
+                    groovyObject.getMetaClass().setProperty(senderClass, receiver, messageName, messageArgument, false, true);
                     return;
                 }
             }
@@ -1295,7 +1309,7 @@ public class ScriptBytecodeAdapter {
         } catch (GroovyRuntimeException gre) {
             throw unwrap(gre);
         }
-        return receiver.getMetaClass().getProperty(senderClass, receiver, messageName, false, false);
+        return receiver.getMetaClass().getProperty(senderClass, receiver, messageName, false, true);
     }
 
     /**
@@ -1379,7 +1393,7 @@ public class ScriptBytecodeAdapter {
         } catch (GroovyRuntimeException gre) {
             throw unwrap(gre);
         }
-        receiver.getMetaClass().setProperty(senderClass, receiver, messageName, messageArgument, false, false);
+        receiver.getMetaClass().setProperty(senderClass, receiver, messageName, messageArgument, false, true);
     }
 
     /**
@@ -2283,4 +2297,16 @@ public class ScriptBytecodeAdapter {
                 captured, paramTypes, implicit, vararg);
     }
 
+
+    /**
+     * Finds the private field of a superclass that the calling class reaches as a nest-mate,
+     * for an attribute access that failed because it names no calling class.
+     */
+    private static MetaProperty nestmatePrivateField(final GroovyRuntimeException failure, final Class<?> senderClass, final Object receiver, final String name) {
+        if (failure instanceof MissingFieldException && senderClass != null && receiver instanceof GroovyObject groovyObject
+                && groovyObject.getMetaClass() instanceof MetaClassImpl mci) {
+            return mci.getNestmatePrivateField(senderClass, name, false);
+        }
+        return null;
+    }
 }
