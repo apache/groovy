@@ -46,6 +46,7 @@ public class CacheableCallSite extends MutableCallSite {
     private final AtomicLong fallbackCount = new AtomicLong();
     private final AtomicLong fallbackRound = new AtomicLong();
     private final boolean aotLinked;
+    private boolean implicitOrQualifiedThis;
     private MethodHandle defaultTarget;
     private MethodHandle fallbackTarget;
     private final Map<String, SoftReference<MethodHandleWrapper>> lruCache =
@@ -76,6 +77,18 @@ public class CacheableCallSite extends MutableCallSite {
         // captured once, at link time (this constructor only runs while linking a site), so
         // per-invocation code reads a plain field instead of probing system properties
         this.aotLinked = AotDispatch.isAotLinkRequested();
+    }
+
+    /**
+     * Whether the receiver of this site is an implicit {@code this}, as for an unqualified
+     * name, or a qualified {@code this} of the calling class: set once while the site is linked.
+     */
+    public boolean isImplicitOrQualifiedThis() {
+        return implicitOrQualifiedThis;
+    }
+
+    void setImplicitOrQualifiedThis(final boolean implicitOrQualifiedThis) {
+        this.implicitOrQualifiedThis = implicitOrQualifiedThis;
     }
 
     /**

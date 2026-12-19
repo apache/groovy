@@ -2850,24 +2850,28 @@ final class InnerClassTest {
         '''
     }
 
-    // GROOVY-12627
+    // GROOVY-12627, GROOVY-12610: a variable that holds "this" is a receiver like any other, so the
+    // private field of the superclass is the object's own, in a closure as in the method itself
     @ParameterizedTest
-    @ValueSource(strings=['CompileDynamic','TypeChecked'])
+    @ValueSource(strings=['CompileDynamic','TypeChecked','CompileStatic'])
     void testNestedPropertyHandling9(String mode) {
         assertScript """
             import groovy.transform.*
 
             class Base {
-                private String z = 'outer'
+                private String z
+                Base(String z) { this.z = z }
+                String own() { this.@z }
                 @$mode
                 class Sub extends Base {
-                    def write() { def s = this; { -> s.z = 'w' }(); Base.this.z }
-                    def read() { Base.this.z = 'enclosing'; def s = this; { -> s.z }() }
+                    Sub() { super('own') }
+                    def read() { def s = this; [s.z, { -> s.z }()] }
+                    def write() { def s = this; { -> s.z = 'w' }(); [own(), Base.this.own()] }
                 }
-                def sub() { new Sub() }
+                Sub sub() { new Sub() }
             }
-            assert new Base().sub().read() == 'enclosing'
-            assert new Base().sub().write() == 'w'
+            assert new Base('enclosing').sub().read() == ['own', 'own']
+            assert new Base('enclosing').sub().write() == ['w', 'enclosing']
         """
     }
 

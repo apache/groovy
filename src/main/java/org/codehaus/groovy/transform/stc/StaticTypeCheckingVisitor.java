@@ -3239,7 +3239,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             for (MethodNode method : findMethodsWithGenerated(wrapTypeIfNecessary(receiverType), setterName)) {
                 if (method.getParameters().length == 1 && (!staticOnly || method.isStatic()) && (!publicOnly || method.isPublic())
                         // GROOVY-11319:
-                        && isAccessibleAccessor(method, receiverType, declaredType, false)) {
+                        && isAccessibleAccessor(method, receiverType, declaredType, false, objectExpression)) {
                     setters.add(method);
                 }
             }
@@ -3304,7 +3304,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
                 MethodNode getter = getGetterMethod(current, isserName, checkUp);
                 getter = allowStaticAccessToMember(getter, staticOnly);
-                if (getter != null && !isAccessibleAccessor(getter, receiverType, declaredType, staticOnly)) {
+                if (getter != null && !isAccessibleAccessor(getter, receiverType, declaredType, staticOnly, objectExpression)) {
                     getter = null; // a private isX that is not a member of the receiver leaves getX, as for dynamic Groovy
                 }
                 if (getter == null) {
@@ -3323,7 +3323,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
                 if (getter != null && ((publicOnly && (!getter.isPublic() || propertyName.equals("class") || propertyName.equals("empty")))
                         // GROOVY-11319:
-                        || !isAccessibleAccessor(getter, receiverType, declaredType, staticOnly))) {
+                        || !isAccessibleAccessor(getter, receiverType, declaredType, staticOnly, objectExpression))) {
                     getter = null;
                 }
 
@@ -3489,20 +3489,6 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
                 staticOnly = staticOnly || hasNoEnclosingInstance(outer);
             }
-        } else if (!isStaticDispatchScope() && !(pexp instanceof AttributeExpression) && !isSuperExpression(objectExpression)
-                && !(objectExpression instanceof ClassExpression) && getType(objectExpression).equals(typeCheckingContext.getEnclosingClassNode())) {
-            // GROOVY-12511: dynamic Groovy looks a property that an instance of the calling class lacks up on its enclosing
-            // instance (GROOVY-12621); static compilation has no access to the receiver's enclosing instance for it here
-            ClassNode receiverType = getType(objectExpression);
-            for (ClassNode type = receiverType; !hasNoEnclosingInstance(type) && (type = type.getOuterClass()) != null; ) {
-                // as for an explicit "this.name" above: only where the receiver's class extends the enclosing class
-                if (!receiverType.isDerivedFrom(type)) continue;
-                PropertyExpression pe = propX(propX(classX(type), "this"), pexp.getProperty());
-                if (existsProperty(pe, readMode, visitor)) {
-                    pexp.copyNodeMetaData(pe);
-                    return true;
-                }
-            }
         }
 
         return foundGetterOrSetter;
@@ -3524,17 +3510,38 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      *
      * @param classGetter whether the accessor is a getter read through a class, as in {@code Sub.name}
      */
-    private boolean isAccessibleAccessor(final MethodNode accessor, final ClassNode receiverType, final ClassNode declaredType, final boolean classGetter) {
+    private boolean isAccessibleAccessor(final MethodNode accessor, final ClassNode receiverType, final ClassNode declaredType, final boolean classGetter, final Expression objectExpression) {
         ClassNode enclosingClass = typeCheckingContext.getEnclosingClassNode();
         ClassNode declaringClass = accessor.getDeclaringClass();
         if (!declaringClass.equals(receiverType) && !declaringClass.equals(declaredType)
                 && isInheritedPrivateMember(accessor.getModifiers(), declaringClass)
                 && !isStaticAccessorOfOuterClass(accessor, receiverType, enclosingClass, classGetter)
-                && !(!accessor.isStatic() && isReachableThroughNestedSubclass(declaringClass, receiverType, false))) { // GROOVY-12610
+                && !(!accessor.isStatic() && (isReachableThroughNestedSubclass(declaringClass, receiverType, false) // GROOVY-12610
+                        || isOwnMemberOfOtherObject(declaringClass, receiverType, objectExpression)))) {
             return false;
         }
         return hasAccessToMember(enclosingClass, declaringClass, accessor.getModifiers())
             || (accessor.isPrivate() && inSameNest(declaringClass, enclosingClass));
+    }
+
+    /**
+     * Determines if a private instance member of {@code declaringClass} is used
+     * on an object other than {@code this}, of the calling class or a subclass
+     * of it, by a subclass in the nest of the declaring class. A member of
+     * another object is that object's own, also in an inner subclass, which
+     * finds the name on its enclosing instance only for itself.
+     */
+    private boolean isOwnMemberOfOtherObject(final ClassNode declaringClass, final ClassNode receiverType, final Expression objectExpression) {
+        if (objectExpression == null || isThisExpression(objectExpression) || isSuperExpression(objectExpression)
+                || objectExpression instanceof ClassExpression
+                || objectExpression.getNodeMetaData("implicit outer this") != null
+                || (objectExpression instanceof PropertyExpression pe && pe.getObjectExpression() instanceof ClassExpression
+                    && "this".equals(pe.getPropertyAsString()))) {
+            return false;
+        }
+        ClassNode enclosingClass = typeCheckingContext.getEnclosingClassNode();
+        return !enclosingClass.equals(declaringClass) && enclosingClass.isDerivedFrom(declaringClass)
+                && inSameNest(declaringClass, enclosingClass) && receiverType.isDerivedFrom(enclosingClass);
     }
 
     /**
