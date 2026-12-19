@@ -62,6 +62,8 @@ final class NestedMemberAccessMatrixTest {
     // no change covers these yet
     private static final String OPEN_METHOD_OF_SUBCLASS =
         'static compilation calls the method of the enclosing instance, and dynamic dispatch the method of a subclass of the receiver that declares it'
+    private static final String OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT =
+        'attribute access fails on an object of a subclass where it works on an object of the declaring class'
     private static final String OPEN_DECLARED_TYPE =
         'dynamic dispatch cannot see the declared type of the receiver'
     private static final String OPEN_FIELD_NOT_INHERITED =
@@ -371,6 +373,13 @@ final class NestedMemberAccessMatrixTest {
         row(OVERLOADS, NEST, 'Sub', "((Base) that).m('x')", modes('base-string', 'sub-object', 'sub-object'))
         row(with: "String pm() { 'own' }", NEST, 'Sub', '((Base) that).pm()', modes('bpm', 'own', 'own'))
         row(with: "private String z = 'own'", NEST, 'Sub', '((Base) that).z', modes('bz', 'own', 'own'))
+        // attribute access
+        row(NEST, 'Sub', '((Base) that).@z', all('bz'))
+        row(NEST, 'Sub', "that.@z = 'w'; that.peek()", all('w'))
+        row(NEST, 'Sub', "super.@z = 'w'; peek()", all('w'))
+        row(NEST, 'Sub', '{ -> that.@z }()', all('bz'))
+        row(NEST, 'Sub', 'Base.@sz', all('bsz'))
+        row(NEST, 'Sub', 'this.@sz', all('bsz'))
     }
 
     // a subclass of that subclass
@@ -386,6 +395,10 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'SubSub', 'pm()', all('bpm'))
         row(NEST, 'SubSub', 'sz', all('bsz'))
         row(NEST, 'SubSub', 'spm()', all('bspm'))
+        // attribute access
+        row(NEST, 'SubSub', 'super.@z', all('bz'))
+        row(NEST, 'SubSub', 'that.@z', all('bz'))
+        row(NEST, 'SubSub', '((Base) this).@z', all('bz'))
     }
 
     // a class of the nest that is not a subclass of the declaring class
@@ -419,6 +432,12 @@ final class NestedMemberAccessMatrixTest {
         row(OVERLOADS, NEST, 'Other', "sub.m('x')", all('sub-object'))
         // by design: the subclass declares the method too, and only statically compiled code goes by the cast
         row(OVERLOADS, NEST, 'Other', "((Base) sub).m('x')", modes('base-string', 'sub-object', 'sub-object'))
+        // attribute access
+        row(NEST, 'Other', "sub.@z = 'w'; sub.peek()", modes(CE, CE, MFE))
+        row(NEST, 'Other', '{ -> sub.@z }()', modes(CE, CE, MFE))
+        row(NEST, 'Other', 'Base b = sub; b.@z', all('bz'), OPEN_DECLARED_TYPE)
+        row(NEST, 'Other', "def b = new Base(); b.@z = 'w'; b.peek()", all('w'))
+        row(NEST, 'Other', 'Base.@sz', all('bsz'))
     }
 
     // the declaring class, with an instance of a subclass as the receiver
@@ -447,6 +466,10 @@ final class NestedMemberAccessMatrixTest {
         row(OVERLOADS, NEST, 'Base', "b.m('x')", all('base-string'))
         row(OVERLOADS, NEST, 'Base', "Sub s = new Sub(); s.m('x')", all('base-string'))
         row(OVERLOADS, NEST, 'Base', "m('x')", all('base-string'))
+        // attribute access
+        row(NEST, 'Base', 'this.@z', all('bz'))
+        row(NEST, 'Base', '((Sub) b).@z', all('bz'))
+        row(NEST, 'Base', "b.@z = 'w'; b.peek()", all('w'))
     }
 
     // a class outside the nest
@@ -477,6 +500,14 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Outside', "org.codehaus.groovy.runtime.InvokerHelper.invokeMethod(sub, 'pm', null)", all(MME))
         row(NEST, 'Outside', "sub.metaClass.setProperty(sub, 'z', 'w'); sub.peek()", all(MPE))
         row(NEST, 'Outside', 'sub.with { z }', modes(CE, CE, MPE))
+        // attribute access
+        row(NEST, 'Outside', 'new Base().@z', all('bz'))
+        row(NEST, 'Outside', 'new Base.Peer().@pz', all('pz'))
+        row(NEST, 'Outside', '{ -> new Base().@z }()', all('bz'))
+        row(NEST, 'Outside', "def b = new Base(); b.@z = 'w'; b.peek()", all('w'))
+        row(NEST, 'Outside', 'Base.@sz', all('bsz'))
+        row(NEST, 'Outside', '((Base) sub).@z', all('bz'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
+        row(NEST, 'Outside', "sub.@z = 'w'; sub.peek()", modes(CE, CE, MFE))
     }
 
     // a subclass outside the nest
@@ -492,6 +523,11 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Stranger', '((Base) this).pm()', modes(CE, CE, MME))
         row(NEST, 'Stranger', 'sz', modes(CE, CE, MPE))
         row(NEST, 'Stranger', 'spm()', modes(CE, CE, 'bspm'))
+        // attribute access
+        row(NEST, 'Stranger', 'super.@z', modes(CE, CE, MFE))
+        row(NEST, 'Stranger', 'that.@z', modes(CE, CE, MFE))
+        row(NEST, 'Stranger', '((Base) this).@z', all('bz'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
+        row(NEST, 'Stranger', 'new Base().@z', all('bz'))
     }
 
     // an inner subclass of its outer class: it has an enclosing instance of the declaring class
@@ -520,6 +556,12 @@ final class NestedMemberAccessMatrixTest {
         row(INNER_SUBCLASS, 'Sub', '{ -> this.pm() }()', all('pm:outer'))
         row(INNER_SUBCLASS, 'Sub', "z = 'w'; [Base.this.@z, this.@z]", all('[w, own]'))
         row(INNER_SUBCLASS, 'Sub', "this.z = 'w'; [Base.this.@z, this.@z]", all('[w, own]'))
+        // attribute access
+        row(INNER_SUBCLASS, 'Sub', 'super.@z', all('own'))
+        row(INNER_SUBCLASS, 'Sub', 'that.@z', all('own'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
+        row(INNER_SUBCLASS, 'Sub', '((Base) that).@z', all('own'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
+        row(INNER_SUBCLASS, 'Sub', 'Base.this.@z', all('outer'))
+        row(INNER_SUBCLASS, 'Sub', '{ -> this.@z }()', all('own'))
     }
 
     // an inner class, for members that only its outer class declares
@@ -592,6 +634,11 @@ final class NestedMemberAccessMatrixTest {
         // with a receiver of the class itself, the modes agree
         row(INNER, 'In', 'other.viaThis()', all('getAtB2'))
         row(INNER, 'In', 'other.unqualified()', all('getAtB2'))
+        // attribute access
+        row(INNER, 'In', 'Box.this.@id', all('A'))
+        row(INNER, 'In', 'Box.this.@pf', all('pf'))
+        row(INNER, 'In', 'this.@pf', modes(CE, CE, MFE))
+        row(INNER, 'In', 'other.@pf', modes(CE, CE, MFE))
     }
 
     // a static nested class, for members that only its outer class declares
@@ -608,6 +655,10 @@ final class NestedMemberAccessMatrixTest {
         row(STATIC_NESTED, 'Nested', 'Nested.sid', modes(CE, CE, 'sid'))
         row(STATIC_NESTED, 'Nested', 'foo()', modes(CE, CE, MME))
         row(STATIC_NESTED, 'Nested', 'other.foo()', modes(CE, CE, MME))
+        // attribute access
+        row(STATIC_NESTED, 'Nested', 'Box.@sid', all('sid'))
+        row(STATIC_NESTED, 'Nested', 'this.@sid', modes(CE, CE, MFE))
+        row(STATIC_NESTED, 'Nested', 'other.@sid', modes(CE, CE, MFE))
     }
 
     // an enum constant body: a subclass of the enum with no enclosing instance
@@ -630,6 +681,10 @@ final class NestedMemberAccessMatrixTest {
         row(ENUM_BODY, 'A', 'pg', all('epg'))
         row(ENUM_BODY, 'A', 'this.pg', all('epg'))
         row(ENUM_BODY, 'A', 'super.pg', all('epg'))
+        // attribute access
+        row(ENUM_BODY, 'A', 'super.@z', all('ez'))
+        row(ENUM_BODY, 'A', 'B.@z', all('ez'))
+        row(ENUM_BODY, 'A', '{ -> this.@z }()', all('ez'))
     }
 
     // an anonymous subclass made in an instance method: as an inner subclass
@@ -644,6 +699,8 @@ final class NestedMemberAccessMatrixTest {
         row(ANONYMOUS, 'inst', '{ -> z }()', all('outer'))
         row(ANONYMOUS, 'inst', '{ -> pm() }()', all('pm:outer'))
         row(ANONYMOUS, 'inst', '{ -> super.pm() }()', all('pm:own'))
+        // attribute access
+        row(ANONYMOUS, 'inst', 'super.@z', all('own'))
     }
 
     // an anonymous subclass made in a static method: no enclosing instance
@@ -667,5 +724,7 @@ final class NestedMemberAccessMatrixTest {
         row(ANONYMOUS, 'instClosure', 'this.z', all('outer'))
         row(ANONYMOUS, 'instClosure', 'pm()', all('pm:outer'))
         row(ANONYMOUS, 'instClosure', 'this.@z', all('own'))
+        // attribute access
+        row(ANONYMOUS, 'stat', 'super.@z', all('own'))
     }
 }
