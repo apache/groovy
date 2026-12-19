@@ -2001,7 +2001,9 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
     }
 
     private MetaMethod getNestmatePrivateMethod(final Class<?> sender, final String name, final Object[] arguments, final boolean viaSuper) {
-        if (sender == null || name == null || !hasNestmateSuperclass()) return null;
+        if (sender == null || name == null) return null;
+        MetaMethod ofInterface = getPrivateMethodOfCallingInterface(sender, name, arguments);
+        if (ofInterface != null || !hasNestmateSuperclass()) return ofInterface;
         for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
             FastArray candidates = null;
             for (CachedMethod method : ReflectionCache.getCachedClass(c).getMethods()) {
@@ -2017,6 +2019,26 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
             }
         }
         return null;
+    }
+
+    /**
+     * Finds a private method of the interface whose code makes the call, a
+     * default method or a closure in one, on an object of a class that
+     * implements it. A private method of an interface is called only from the
+     * interface itself (JLS 9.4), and the metaclass of the implementing class
+     * does not list it.
+     */
+    private MetaMethod getPrivateMethodOfCallingInterface(final Class<?> sender, final String name, final Object[] arguments) {
+        Class<?> caller = GeneratedClosure.class.isAssignableFrom(sender) ? getNonClosureOuter(sender) : sender;
+        if (caller == null || !caller.isInterface() || !caller.isAssignableFrom(theClass)) return null;
+        FastArray candidates = null;
+        for (CachedMethod method : ReflectionCache.getCachedClass(caller).getMethods()) {
+            if (method.isPrivate() && method.getName().equals(name) && method.getDeclaringClass().getTheClass() == caller) {
+                if (candidates == null) candidates = new FastArray(2);
+                candidates.add(method);
+            }
+        }
+        return candidates == null ? null : (MetaMethod) chooseMethod(name, candidates, MetaClassHelper.convertToTypeArray(arguments));
     }
 
     private static boolean sameClasses(final Class[] params, final Class[] arguments) {

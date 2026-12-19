@@ -47,6 +47,8 @@ import org.junit.jupiter.params.provider.MethodSource
  * <li>{@code super.} names the member of the superclass on this instance, never one of an
  *     enclosing instance.</li>
  * <li>A static member is reached through the declaring class, a subclass or an instance.</li>
+ * <li>A private method of an interface is called from the interface itself only: from its default
+ *     and static methods and the closures in them.</li>
  * </ol>
  * A row with a marker gives a result that Groovy does not produce yet. Such a row passes while
  * some mode differs from it and fails once all three modes agree with it, so that the marker
@@ -62,6 +64,8 @@ final class NestedMemberAccessMatrixTest {
     // no change covers these yet
     private static final String OPEN_METHOD_OF_SUBCLASS =
         'static compilation calls the method of the enclosing instance, and dynamic dispatch the method of a subclass of the receiver that declares it'
+    private static final String OPEN_STATIC_METHOD_OF_INTERFACE_IN_CLOSURE =
+        'the type checker rejects an unqualified call of a static method of the interface in a closure of a default method'
     private static final String OPEN_DECLARED_TYPE =
         'dynamic dispatch cannot see the declared type of the receiver'
     private static final String OPEN_FIELD_NOT_INHERITED =
@@ -142,6 +146,7 @@ final class NestedMemberAccessMatrixTest {
             enumConstantBody()
             anonymousSubclassInInstanceMethod()
             anonymousSubclassInStaticMethod()
+            privateMethodOfInterface()
         }
         ROWS
     }
@@ -296,6 +301,27 @@ final class NestedMemberAccessMatrixTest {
         }
         ''', calls: [inst: "new Base('outer').inst().t()", stat: 'Base.stat().t()',
                      instClosure: "new Base('outer').instClosure().t()", statClosure: 'Base.statClosure().t()'])
+
+    // Greeter declares the private methods; Polite extends it, C implements Polite
+    private static final Fixture INTERFACE = new Fixture(name: 'interface', text: '''
+        interface Greeter {
+            private String p() { 'p' }
+            private String q(String s) { 'q' + s }
+            private static String sp() { 'sp' }
+            default t() { #default# }
+            static st() { #static# }
+        }
+        interface Polite extends Greeter {
+            default u() { #subinterface# }
+        }
+        class C implements Polite {
+            def v() { #implementer# }
+        }
+        class Other {
+            def w(C c) { #other# }
+        }
+        ''', calls: ['default': 'new C().t()', 'static': 'Greeter.st()', subinterface: 'new C().u()',
+                     implementer: 'new C().v()', other: 'new Other().w(new C())'])
 
     //--------------------------------------------------------------------------
 
@@ -724,5 +750,35 @@ final class NestedMemberAccessMatrixTest {
         row(ANONYMOUS, 'instClosure', 'this.@z', all('own'))
         // attribute access
         row(ANONYMOUS, 'stat', 'super.@z', all('own'))
+    }
+
+    // a private method of an interface: used from the interface itself only
+    private static void privateMethodOfInterface() {
+        row(INTERFACE, 'default', 'p()', all('p'))
+        row(INTERFACE, 'default', 'this.p()', all('p'))
+        row(INTERFACE, 'default', "q('x')", all('qx'))
+        row(INTERFACE, 'default', '{ -> p() }()', all('p'))
+        row(INTERFACE, 'default', '{ -> this.p() }()', all('p'))
+        row(INTERFACE, 'default', 'java.util.function.Supplier<String> s = () -> p(); s.get()', all('p'))
+        row(INTERFACE, 'default', '[1].collect { p() }[0]', all('p'))
+        row(INTERFACE, 'default', 'sp()', all('sp'))
+        row(INTERFACE, 'default', 'Greeter.sp()', all('sp'))
+        row(INTERFACE, 'default', '{ -> sp() }()', all('sp'), OPEN_STATIC_METHOD_OF_INTERFACE_IN_CLOSURE)
+        row(INTERFACE, 'static', 'sp()', all('sp'))
+        row(INTERFACE, 'static', 'Greeter.sp()', all('sp'))
+        row(INTERFACE, 'static', '{ -> sp() }()', all('sp'))
+        // not from an interface that extends it, a class that implements it or any other class;
+        // dynamic Groovy does not enforce that for a static method called on the interface
+        row(INTERFACE, 'subinterface', 'p()', modes(CE, CE, MME))
+        row(INTERFACE, 'subinterface', 'this.p()', modes(CE, CE, MME))
+        row(INTERFACE, 'subinterface', 'sp()', modes(CE, CE, MME))
+        row(INTERFACE, 'subinterface', 'Greeter.sp()', modes(CE, CE, 'sp'))
+        row(INTERFACE, 'implementer', 'p()', modes(CE, CE, MME))
+        row(INTERFACE, 'implementer', 'this.p()', modes(CE, CE, MME))
+        row(INTERFACE, 'implementer', 'sp()', modes(CE, CE, MME))
+        row(INTERFACE, 'implementer', 'Greeter.sp()', modes(CE, CE, 'sp'))
+        row(INTERFACE, 'other', 'c.p()', modes(CE, CE, MME))
+        row(INTERFACE, 'other', '((Greeter) c).p()', modes(CE, CE, MME))
+        row(INTERFACE, 'other', 'Greeter.sp()', modes(CE, CE, 'sp'))
     }
 }
