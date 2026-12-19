@@ -4927,25 +4927,23 @@ def cfg = new ConfigSlurper().parse("""
 
     }
 
-    // GROOVY-12523: STC: x.@name is accepted for a private field of a superclass when the type of x is a subclass
+    // GROOVY-12523: x.@name for a private field of a superclass, where the type of x is a subclass
+    // nested in that superclass, compiled when type checked and failed at run time
     @Test
     void testGroovy12523() {
-        ['TypeChecked', 'CompileStatic'].each { mode ->
-            def src = """
-                @groovy.transform.${mode}
+        ['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'].each { mode ->
+            assertScript """
+                ${mode}
                 class Outer12523 {
                     private String f = 'outer'
                     static class Sub extends Outer12523 {
                         String read(Sub sub) { sub.@f }
                     }
                 }
+                def sub = new Outer12523.Sub()
+                assert sub.read(sub) == 'outer'
             """
-            def err = shouldFail(MultipleCompilationErrorsException) {
-                new GroovyClassLoader().parseClass(src)
-            }
-            assert err.message =~ /(?is)(cannot access field|cannot access.*field|field .*inaccessible|private field)/
         }
-
     }
 
     // GROOVY-12539: FileReaderSource does not strip a UTF-8 BOM: checks 0xFF instead of 0xBF

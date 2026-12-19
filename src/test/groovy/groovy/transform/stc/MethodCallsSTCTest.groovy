@@ -447,7 +447,6 @@ class MethodCallsSTCTest extends StaticTypeCheckingTestCase {
     @Test
     void testCallToPrivateMethodOfSuperclassThroughSubclass() {
         def sub = 'Cannot find matching method Outer$Sub#im()'
-        def nested = 'Cannot find matching method Outer$Box$Nested#im()'
         [
             outer: [
                 'static test() { new Sub().im() }'                                       : sub,
@@ -470,10 +469,6 @@ class MethodCallsSTCTest extends StaticTypeCheckingTestCase {
                 'static test() { new Sub().with { im() } }'                              : 'Cannot find matching method java.lang.Class#im() or static method Outer$Other#im()',
             ],
             sub: [ // Sub is a sibling of Box
-                'def test() { im() }'                                                    : sub,
-                'def test() { this.im() }'                                               : sub,
-                'def test() { def c = { -> im() }; c() }'                                : sub,
-                'def test() { Supplier<String> s = () -> im(); s.get() }'                : sub,
                 'static class In { def test() { new Sub().im() } }'                      : sub,
                 'class In { def test() { im() } }'                                       : 'Cannot find matching method Outer$Sub$In#im()',
             ],
@@ -481,10 +476,6 @@ class MethodCallsSTCTest extends StaticTypeCheckingTestCase {
                 'static class In { def test() { new Sub().im() } }'                      : sub,
                 'class In { def test() { new Sub().im() } }'                             : sub,
                 'def test() { new Object() { def get() { new Sub().im() } }.get() }'     : sub,
-                'static class Nested extends Box { def test() { im() } }'                : nested,
-                'static class Nested extends Box { def test() { this.im() } }'           : nested,
-                'static class Nested extends Box { def test() { new Nested().im() } }'   : nested,
-                'static class Nested extends Box { def test() { def c = { -> im() }; c() } }' : nested,
             ],
         ].each { where, cases ->
             cases.each { code, message ->
@@ -508,15 +499,41 @@ class MethodCallsSTCTest extends StaticTypeCheckingTestCase {
             }
         }
 
-        shouldFailWithMessages '''
+        // GROOVY-12610: dynamic dispatch reaches the method from a subclass in the nest
+        // of its class, on a receiver of that subclass
+        assertScript '''
+            import java.util.function.Supplier
+
+            class Outer {
+                static class Box {
+                    private String im(String s = '') { 'im' }
+                    static class Nested extends Box {
+                        def t1() { im() }
+                        def t2() { this.im() }
+                        def t3() { new Nested().im() }
+                        def t4() { def c = { -> im() }; c() }
+                    }
+                }
+                static class Sub extends Box {
+                    def t1() { im() }
+                    def t2() { this.im() }
+                    def t3() { def c = { -> im() }; c() }
+                    def t4() { Supplier<String> s = () -> im(); s.get() }
+                }
+            }
+            def nested = new Outer.Box.Nested(), sub = new Outer.Sub()
+            assert [nested.t1(), nested.t2(), nested.t3(), nested.t4()] == ['im'] * 4
+            assert [sub.t1(), sub.t2(), sub.t3(), sub.t4()] == ['im'] * 4
+        '''
+        assertScript '''
             class Shape {
                 private String helper() { 'helper' }
                 static class Circle extends Shape {
                     String area() { helper() }
                 }
             }
-        ''',
-        'Cannot find matching method Shape$Circle#helper()'
+            assert new Shape.Circle().area() == 'helper'
+        '''
     }
 
     // GROOVY-12510: as in dynamic Groovy, the declaring class may call it through
