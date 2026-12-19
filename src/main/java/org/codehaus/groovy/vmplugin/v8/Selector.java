@@ -833,7 +833,16 @@ public abstract class Selector {
          */
         @Override
         public MethodHandle unreflect(Method cachedMethod) throws IllegalAccessException {
-            return this.callSite.getLookup().unreflectSpecial(cachedMethod, this.sender); // throws if sender cannot invoke method
+            try {
+                return this.callSite.getLookup().unreflectSpecial(cachedMethod, this.sender); // throws if sender cannot invoke method
+            } catch (IllegalAccessException e) {
+                // a private method of an interface is called from that interface only: for any
+                // other caller it is a missing method, as for a call without the qualifier
+                if (Modifier.isPrivate(cachedMethod.getModifiers())) {
+                    throw new MissingMethodException(name, getCorrectedReceiver().getClass(), removeRealReceiver(args));
+                }
+                throw e;
+            }
         }
     }
 
