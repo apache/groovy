@@ -68,8 +68,6 @@ final class NestedMemberAccessMatrixTest {
         'static compilation calls the method of the enclosing instance, and dynamic dispatch the method of a subclass of the receiver that declares it'
     private static final String OPEN_DECLARED_TYPE =
         'dynamic dispatch cannot see the declared type of the receiver'
-    private static final String OPEN_FIELD_NOT_INHERITED =
-        'static compilation reads a private field through a subclass receiver outside the hierarchy'
 
     @ParameterizedTest(name = '{0}')
     @MethodSource('rows')
@@ -431,14 +429,14 @@ final class NestedMemberAccessMatrixTest {
 
     // a class of the nest that is not a subclass of the declaring class
     private static void nestMateOutsideTheHierarchy() {
-        row(NEST, 'Other', 'sub.z', modes(CE, CE, MPE), OPEN_FIELD_NOT_INHERITED)
+        row(NEST, 'Other', 'sub.z', modes(CE, CE, MPE))
         row(NEST, 'Other', '((Base) sub).z', all('bz'), OPEN_DECLARED_TYPE)
         row(NEST, 'Other', 'sub.@z', modes(CE, CE, MFE))
         row(NEST, 'Other', '((Base) sub).@z', all('bz'), OPEN_DECLARED_TYPE)
         row(NEST, 'Other', 'sub.pm()', modes(CE, CE, MME))
         row(NEST, 'Other', '((Base) sub).pm()', all('bpm'), OPEN_DECLARED_TYPE)
         row(NEST, 'Other', 'sub.pg', modes(CE, CE, MPE))
-        row(NEST, 'Other', "sub.z = 'w'; sub.peek()", modes(CE, CE, MPE), OPEN_FIELD_NOT_INHERITED)
+        row(NEST, 'Other', "sub.z = 'w'; sub.peek()", modes(CE, CE, MPE))
         row(NEST, 'Other', 'new Base().z', all('bz'))
         row(NEST, 'Other', 'new Base().pm()', all('bpm'))
         row(NEST, 'Other', 'new Base().@z', all('bz'))
@@ -447,7 +445,7 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Other', 'Base.spm()', all('bspm'))
         row(NEST, 'Other', 'Sub.sz', all('bsz'))
         row(NEST, 'Other', 'Sub.spm()', all('bspm'))
-        row(NEST, 'Other', '{ -> sub.z }()', modes(CE, CE, MPE), OPEN_FIELD_NOT_INHERITED)
+        row(NEST, 'Other', '{ -> sub.z }()', modes(CE, CE, MPE))
         row(NEST, 'Other', 'Base b = sub; b.z', all('bz'), OPEN_DECLARED_TYPE)
         row(NEST, 'Other', 'Base b = sub; b.pm()', all('bpm'), OPEN_DECLARED_TYPE)
         row(NEST, 'Other', 'new Peer().pz', all('pz'))
