@@ -2924,6 +2924,109 @@ now stops grabs from downloading. A server with an encrypted password is
 skipped, with a warning, so a repository that needs it still fails to
 authenticate.
 
+### Groovy 7 — a private member of a superclass is not used through a subclass object from another class (GROOVY-12510, GROOVY-12523, GROOVY-12610)
+
+A private member is not inherited. Under `@CompileStatic`, a class nested in
+the same top-level class as `Base` could still use a private field, method or
+accessor of `Base` through an object of a subclass `Sub`, as in `sub.z`,
+`sub.z = v`, `sub.secret()`, `sub.name` for a private getter and `sub.@z`.
+Dynamic and `@TypeChecked` code fail on these at run time, and javac rejects
+them. They are now compile errors under `@CompileStatic` as well: "No such
+property", "Cannot find matching method" or "Cannot access field". Code of
+`Base` itself, and of a subclass of `Base` in the same top-level class for an
+object of that subclass, is not affected.
+
+**Who is affected.** Statically compiled code, in the top-level class of
+`Base` or a class nested in it but not in `Base` or `Sub`, that uses a private
+member of `Base` through a receiver typed as `Sub`. Give the receiver the type
+`Base`, with a cast or a variable declared as `Base`.
+
+### Groovy 7 — static compilation selects a subclass's method before a more specific private method of its superclass (GROOVY-12510)
+
+With a public `Sub.m(Object)` and a private `Base.m(String)`, `new
+Sub().m('x')` in a class of the same top-level class called `Base.m(String)`
+under `@CompileStatic` and `Sub.m(Object)` in dynamic and `@TypeChecked` code.
+A private method that the receiver only inherits is now left out before the
+overload is chosen, so all three call `Sub.m(Object)`, as javac does.
+
+**Who is affected.** Statically compiled code that relied on the private
+overload of the superclass being chosen through a subclass receiver. Call it
+through a receiver typed as the superclass.
+
+### Groovy 7 — in an inner class, static compilation calls a method that the class lacks on the enclosing instance (GROOVY-12511, GROOVY-12637)
+
+In an inner class that extends its outer class, `secret()`, `this.secret()`
+and `other.secret()` for a private method of the outer class ran on the inner
+object under `@CompileStatic` and on the enclosing instance in dynamic and
+`@TypeChecked` code. All three now use the enclosing instance of the receiver,
+as javac does for the unqualified call. A method that the inner class has
+comes first: `toString()` in an inner class was the outer class's override
+under `@CompileStatic` and is now the inner object's own.
+
+**Who is affected.** Statically compiled inner classes that extend their outer
+class and call one of its private methods, and statically compiled inner
+classes that call a method of `Object` which the outer class overrides. Use
+`super.secret()` for the inner object's own private method, and
+`Outer.this.toString()` for the outer object's.
+
+### Groovy 7 — in an inner subclass, `super.name` and a property of another object are the object's own (GROOVY-12610, GROOVY-12621, GROOVY-12627)
+
+In an inner class that extends its outer class, dynamic and `@TypeChecked`
+code read a private field of the superclass from the enclosing instance for
+`super.name`, for another receiver such as `other.name`, and for a variable
+that holds `this`; a write through another receiver went to the enclosing
+instance as well. `@CompileStatic` used the object named. All three now use
+the object named: `super.name` is the field of this object, and
+`other.name`, `other.name = v` and a private accessor read as `other.name`
+are those of `other`. An unqualified `name`, `this.name` and a qualified
+`Sub.this.name` still use the enclosing instance.
+
+**Who is affected.** Dynamic and type-checked inner classes that extend their
+outer class and reach a private field or accessor of that class through
+`super`, through another instance, or through a variable assigned from
+`this`, and expected the enclosing instance's value. Use `Outer.this.name`
+for the enclosing instance.
+
+### Groovy 7 — a private member of a superclass in the same top-level class comes before `propertyMissing` and `methodMissing` (GROOVY-12610)
+
+Dynamic and `@TypeChecked` code now reach a private field, accessor or method
+of a superclass from a subclass nested in the same top-level class, as
+`@CompileStatic` code does. Where such a subclass declares `propertyMissing`
+or `methodMissing`, a name that matches a private member of the superclass
+used to go to that method and now reaches the member.
+
+**Who is affected.** Dynamic code in a nested subclass that declares
+`propertyMissing` or `methodMissing` and relied on it for a name that is also
+a private member of its superclass in the same top-level class.
+
+### Groovy 7 — a qualified super call to a private interface method fails with `MissingMethodException` (GROOVY-12912)
+
+`Greeter.super.secret()` for a private method of the interface `Greeter`,
+dispatched dynamically from an interface that extends `Greeter` or a class
+that implements it, failed with a `GroovyBugError`. It now fails with
+`MissingMethodException`, as the call without the qualifier does. The call is
+a compile error under `@TypeChecked` and `@CompileStatic`.
+
+**Who is affected.** Code that caught the `GroovyBugError`.
+
+### Groovy 7 — method pointers are made through `ScriptBytecodeAdapter.getMethodPointerFrom` (GROOVY-12610)
+
+A method pointer or method reference that is dispatched dynamically now
+compiles to a call of `ScriptBytecodeAdapter.getMethodPointerFrom(Class,
+Object, String)`, which records the class that makes the closure, in place of
+`getMethodPointer(Object, String)`. Property call sites may carry the new
+flag `IndyInterface.QUALIFIED_THIS`. The `fromInsideClass` argument of
+`MetaClass.getProperty`, `setProperty` and `setAttribute`, which
+`MetaClassImpl` did not read, now tells it that the sender is the class that
+makes the access.
+
+**Who is affected.** Classes compiled with this release need this release's
+runtime. Tools that match the bytecode of a method pointer against
+`getMethodPointer`. A custom `MetaClass` that calls `MetaClassImpl` with
+`fromInsideClass` set to `true` and a sender of its own choosing: the call
+then reaches a private member of a superclass that the sender may use as a
+nest-mate.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)
