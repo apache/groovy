@@ -3815,15 +3815,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         if (!superField && !receiver.isDerivedFrom(enclosingClass) && objectExpression.getNodeMetaData("implicit outer this") == null) {
             return true;
         }
-        boolean enclosingInstance = true;
         for (ClassNode cn = enclosingClass; !cn.equals(declaringClass); cn = cn.getOuterClass()) {
-            if (cn.getOuterClass() == null || Modifier.isStatic(cn.getModifiers())) {
+            if (cn.getOuterClass() == null || hasNoEnclosingInstance(cn)) {
                 // no enclosing instance of the declaring class: a subclass in its nest reaches the field itself
                 return !(enclosingClass.isDerivedFrom(declaringClass) && inSameNest(declaringClass, enclosingClass));
             }
-            if (hasNoEnclosingInstance(cn)) enclosingInstance = false; // an enum constant body, or an anonymous class in a static context
         }
-        return !enclosingInstance || (superField && lhsOfAssignment);
+        return superField && lhsOfAssignment;
     }
 
     /**
@@ -3844,7 +3842,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             return false;
         }
         for (ClassNode cn = enclosingClass; cn != null && !cn.equals(declaringClass); cn = cn.getOuterClass()) {
-            if (cn.getOuterClass() == null || Modifier.isStatic(cn.getModifiers())) return true;
+            if (cn.getOuterClass() == null || hasNoEnclosingInstance(cn)) return true;
         }
         return false;
     }

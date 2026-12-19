@@ -2425,25 +2425,31 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
-    // GROOVY-12621: an enum constant body has no enclosing instance to fall back to
+    // GROOVY-12621, GROOVY-12610: an enum constant body has no enclosing instance to fall back
+    // to; dynamic dispatch reaches the private field of the enum from the body itself
     @Test
     void testPrivateFieldOfEnumViaConstantBody() {
-        shouldFailWithMessages '''
+        assertScript '''
             enum E {
                 A {
                     def m1() { z }
                     def m2() { this.z }
                     def m3() { super.z }
-                    void m4() { z = 'y' }
-                    def m5() { def c = { -> z }; c() }
-                    def m6() { java.util.function.Supplier<String> s = () -> this.z; s.get() }
+                    def m4() { def c = { -> z }; c() }
+                    def m5() { java.util.function.Supplier<String> s = () -> this.z; s.get() }
+                    def m6() { z = 'y'; z }
                 }
                 private String z = 'x'
+                def m1() { }
+                def m2() { }
+                def m3() { }
+                def m4() { }
+                def m5() { }
+                def m6() { }
             }
-        ''',
-        'No such property: z for class: E$1', 'No such property: z for class: E$1',
-        'No such property: z for class: E', 'No such property: z for class: E$1',
-        'No such property: z for class: E$1', 'No such property: z for class: E$1'
+            assert [E.A.m1(), E.A.m2(), E.A.m3(), E.A.m4(), E.A.m5()] == ['x'] * 5
+            assert E.A.m6() == 'y'
+        '''
 
         assertScript '''
             enum E {
@@ -2812,10 +2818,8 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
     // class is the field of this instance there (GROOVY-12533).
     @Test
     void testPrivateFieldOfSuperclassFromNestedSubclassWithoutEnclosingInstance() {
-        shouldFailWithMessages 'enum E { A { def d() { p } }; private String getP() { "p" } }',
-            'No such property: p for class: E$1'
-
         // GROOVY-12610: dynamic dispatch reaches the private getter from a subclass nested in its class
+        // and from an enum constant body
         assertScript '''
             class Shape {
                 private String getP() { 'p' }
@@ -2823,7 +2827,13 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
                     def d() { p }
                 }
             }
+            enum E {
+                A { def d() { p } }
+                private String getP() { 'e' }
+                def d() { null }
+            }
             assert new Shape.Circle().d() == 'p'
+            assert E.A.d() == 'e'
         '''
 
         assertScript '''

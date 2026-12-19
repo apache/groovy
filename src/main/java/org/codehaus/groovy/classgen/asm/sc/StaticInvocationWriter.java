@@ -90,6 +90,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.apache.groovy.ast.tools.ClassNodeUtils.formatTypeName;
+import static org.apache.groovy.ast.tools.ClassNodeUtils.hasNoEnclosingInstance;
 import static org.apache.groovy.ast.tools.ClassNodeUtils.isSubtype;
 import static org.apache.groovy.ast.tools.ClassNodeUtils.samePackageName;
 import static org.apache.groovy.ast.tools.ExpressionUtils.isNullConstant;
@@ -619,7 +620,8 @@ public class StaticInvocationWriter extends InvocationWriter {
      */
     private static boolean isPrivateMethodOfEnclosingInstance(final MethodNode target, final ClassNode thisType) {
         return target.isPrivate() && !target.isStatic() && !target.getDeclaringClass().equals(thisType)
-                && thisType.getDeclaredField("this$0") != null;
+                // an anonymous class made in a closure of a static context has the closure as this$0, and no enclosing instance
+                && thisType.getDeclaredField("this$0") != null && !hasNoEnclosingInstance(thisType);
     }
 
     /**
