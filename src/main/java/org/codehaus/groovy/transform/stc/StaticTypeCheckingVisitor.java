@@ -7540,6 +7540,11 @@ out:                if (mn.size() != 1) {
         if (target instanceof ExtensionMethodNode) return;
         ClassNode declaringClass = target.getDeclaringClass();
         if (declaringClass.isInterface() && target.isStatic()) {
+            // an unqualified call in the interface itself, also in a closure there, as in a method of the interface
+            if (call instanceof MethodCallExpression mce && mce.isImplicitThis()
+                    && declaringClass.equals(typeCheckingContext.getEnclosingClassNode())) {
+                return;
+            }
             Expression objectExpression = getObjectExpression(call);
             if (objectExpression != null && !(Traits.isTrait(declaringClass) && isTraitReceiver(objectExpression))) { ClassNode type = getType(objectExpression);
                 if (!isClassClassNodeWrappingConcreteType(type) || !type.getGenericsTypes()[0].getType().equals(declaringClass)) {
