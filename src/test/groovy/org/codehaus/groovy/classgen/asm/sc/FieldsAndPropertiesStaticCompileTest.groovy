@@ -534,7 +534,7 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
         '''
     }
 
-    // GROOVY-12610: static compilation accesses the field directly from a nest-mate
+    // GROOVY-12610: static compilation accesses the field directly from a subclass nested in its class
     @Override @Test
     void testPrivateFieldOfSuperclassViaStaticNestedSubclass() {
         assertScript '''
@@ -549,15 +549,24 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
                     def m6() { super.z = 'z'; super.z }
                     def m7(Sub that) { that.z += '!'; that.z }
                 }
-                static class Other {
-                    def m(Sub sub) { sub.z }
-                }
             }
             def sub = new Base.Sub()
             assert [sub.m1(), sub.m2(), sub.m3(), sub.m4()] == ['x', 'x', 'x', 'x']
             assert [sub.m5(), sub.m6(), sub.m7(sub)] == ['y', 'z', 'z!']
-            assert new Base.Other().m(sub) == 'z!'
         '''
+
+        // a private field is not inherited: another class of the nest does not read it through a subclass
+        shouldFailWithMessages '''
+            class Base {
+                private String z = 'x'
+                static class Sub extends Base {
+                }
+                static class Other {
+                    def m(Sub sub) { sub.z }
+                }
+            }
+        ''',
+        'No such property: z for class: Base$Sub'
     }
 
     // GROOVY-12610: static compilation reads super.z from this instance, not the enclosing instance
@@ -613,37 +622,6 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
             }
             assert E.A.m() == ['x', 'x', 'x']
             assert E.A.w() == 'y!'
-        '''
-    }
-
-    // GROOVY-12621: static compilation accesses the field directly on any receiver
-    @Override @Test
-    void testPrivateFieldOfSuperclassViaReceiverOfOtherClass() {
-        assertScript '''
-            class Base {
-                private String z = 'x'
-                static class Nested extends Base {
-                }
-                class Sub extends Base {
-                    def m1(Nested that) { that.z }
-                    def m2(Sub2 that) { that.z }
-                    def m3() { new Object() { def get() { Sub.this.z } }.get() }
-                    def m4(Sub that) { new Object() { def get() { that.z } }.get() }
-                }
-                class Sub2 extends Base {
-                }
-                class Inner {
-                    def m1(Nested that) { that.z }
-                    def m2(Sub that) { that.z }
-                    def m3(Nested that) { def c = { -> that.z }; c() }
-                    def m4(Sub that) { that.z = 'y'; that.z }
-                }
-                List test() {
-                    def sub = new Sub(), nested = new Nested(), inner = new Inner()
-                    [sub.m1(nested), sub.m2(new Sub2()), sub.m3(), sub.m4(sub), inner.m1(nested), inner.m2(sub), inner.m3(nested), inner.m4(sub)]
-                }
-            }
-            assert new Base().test() == ['x', 'x', 'x', 'x', 'x', 'x', 'x', 'y']
         '''
     }
 
@@ -1214,15 +1192,6 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
     void testInterfaceConstantOrGetterBeyondPrivateFieldOfSuperclass() {
         assertScript PRIVATE_FIELD_BEFORE_CONSTANT_OR_GETTER + '''
             assert Base.Sub.read(new Base.Sub()) == [2, 4]
-        '''
-    }
-
-    // GROOVY-12610: static compilation reads the private field of Base
-    @Override @Test
-    void testPrivateFieldOfSuperclassHidingFieldViaStaticNestedSubclass() {
-        assertScript hiddenFieldOfSuperclass('s.f', 's.f') + '''
-            assert Base.Sub.read(new Base.Sub()) == 2
-            assert Base.Other.read(new Base.Sub()) == 2
         '''
     }
 

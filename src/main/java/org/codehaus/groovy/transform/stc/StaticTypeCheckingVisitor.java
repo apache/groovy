@@ -3269,7 +3269,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 if (field != null && !field.isStatic() && !(pexp instanceof AttributeExpression) && !current.equals(receiverType)
                         && isInheritedPrivateMember(field.getModifiers(), field.getDeclaringClass())
                         // GROOVY-12600, GROOVY-12610, GROOVY-12626: static compilation uses the field directly from any class of its nest
-                        && !isStaticDispatchScope() && isDynamicallyUnreachableThroughSubclass(field, receiverType, pexp, !readMode)
+                        && !isStaticDispatchScope() && isDynamicallyUnreachableThroughSubclass(field, receiverType, pexp, !readMode, false)
                         // GROOVY-12533: in a class nested in the declaring class, this.name is the field of the enclosing instance, or of this instance without one
                         && !(isThisExpression(objectExpression) && isNestedIn(typeCheckingContext.getEnclosingClassNode(), field.getDeclaringClass()))) {
                     field = null; // JLS 8.2: find the outer class's field, if any, as Outer.this.name
@@ -3796,9 +3796,15 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 && !inSameNest(field.getDeclaringClass(), typeCheckingContext.getEnclosingClassNode())) {
             exactReceiver = false; // GROOVY-12290
         }
+        // GROOVY-12610: a private field is not inherited, so it is not a member of a subclass receiver where dynamic
+        // dispatch does not find it either. Statically compiled code still reads the field of a variable's declared
+        // type, of a delegate and through its own chain of enclosing instances: for it only a receiver that is
+        // written out and is not of the calling class is rejected
+        boolean staticDispatch = isStaticDispatchScope();
         if ((superField || !receiver.equals(field.getDeclaringClass())) && !(expression instanceof AttributeExpression)
-                && !isStaticDispatchScope() && isDynamicallyUnreachableThroughSubclass(field, receiver, expression, lhsOfAssignment)) {
-            return false; // GROOVY-12610
+                && !(staticDispatch && (declaredTypeField || delegationData != null))
+                && isDynamicallyUnreachableThroughSubclass(field, receiver, expression, lhsOfAssignment, staticDispatch)) {
+            return false;
         }
         return exactReceiver
                 || hasAccessToMember(typeCheckingContext.getEnclosingClassNode(), field.getDeclaringClass(), field.getModifiers());
@@ -3817,7 +3823,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * {@code super}. Static compilation accesses the field directly from any
      * class of its nest.
      */
-    private boolean isDynamicallyUnreachableThroughSubclass(final FieldNode field, final ClassNode receiver, final PropertyExpression expression, final boolean lhsOfAssignment) {
+    private boolean isDynamicallyUnreachableThroughSubclass(final FieldNode field, final ClassNode receiver, final PropertyExpression expression, final boolean lhsOfAssignment, final boolean otherReceiverOnly) {
         if (!field.isPrivate() || field.isStatic()) return false;
         ClassNode declaringClass = field.getDeclaringClass();
         ClassNode enclosingClass = typeCheckingContext.getEnclosingClassNode();
@@ -3827,6 +3833,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         if (!superField && !receiver.isDerivedFrom(enclosingClass) && objectExpression.getNodeMetaData("implicit outer this") == null) {
             return true;
         }
+        if (otherReceiverOnly) return false;
         for (ClassNode cn = enclosingClass; !cn.equals(declaringClass); cn = cn.getOuterClass()) {
             if (cn.getOuterClass() == null || hasNoEnclosingInstance(cn)) {
                 // no enclosing instance of the declaring class: a subclass in its nest reaches the field itself
