@@ -3182,11 +3182,17 @@ link:invokedynamic-support.html[InvokeDynamic support].
 The same source can be compiled in three ways: dynamically, with `@TypeChecked` or with `@CompileStatic`.
 Each step adds checks and none removes one, so code can be moved towards the dynamic end without being rewritten:
 
-* code that `@CompileStatic` accepts is also accepted by `@TypeChecked`. The one exception is a
+* code that `@CompileStatic` accepts is also accepted by `@TypeChecked`, with two exceptions. One is a
 <<_lambdas_and_method_references_for_a_type_parameter,method reference passed for a type parameter>>, which only
-statically compiled code binds to the functional interface;
+statically compiled code binds to the functional interface. The other is a private member used through a variable that
+is declared with the member's class and known to hold an object of a subclass: statically compiled code goes by the
+declared type, and type checked code is rejected because the access fails when it is dispatched on the subclass;
 * code that `@TypeChecked` accepts is also accepted by the dynamic compiler, and behaves the same there, since
 type checking does not change how the code runs.
+
+Type checked code that is accepted can still fail where statically compiled code runs. A private member reached
+through a cast to its class, from another class nested in the same top-level class, is found only if the object is
+of exactly that class: the cast tells the type checker which member is meant, but not the dynamic dispatch.
 
 The reverse does not hold. Dynamic code may rely on members that only exist when the code runs, and type checked code
 may rely on a <<type-checking-extensions,type checking extension>> to vouch for them.
@@ -3209,7 +3215,12 @@ in a `switch` or with `in`, and overloaded setters behind a property assignment.
 
 |A method declared by the class of the object but not by the type the variable was declared with
 |It is called. A method of the class is preferred to an extension method of the same name and parameters.
-|It is not seen: the call uses what the inferred type offers, which can be an extension method.
+|It is not seen: the call uses what the inferred type offers, which can be an extension method or, in an inner
+class, a method of the enclosing instance.
+
+|Which member a cast, or a variable declared with a superclass, selects
+|None. The member is looked up on the class of the object, so a member that a subclass declares is used.
+|The member of the declared type. For a private member, that is the one the cast names.
 
 |Runtime metaprogramming: a changed metaclass, a link:core-metaprogramming.html#categories[category],
 `invokeMethod`, `methodMissing`, `propertyMissing` and an overridden `getProperty` or `setProperty`
@@ -3272,6 +3283,16 @@ include::../test/typing/CompilationModesTest.groovy[tags=name_in_closure,indent=
 ----
 <1> `with` asks the delegate first, but `Object` has no `title()` method. Statically compiled code therefore calls
 `title()` of `Report` and returns `'report'`; dynamic and type checked code ask the `Section` and return `'section'`
+
+A cast selects a member only for statically compiled code:
+
+[source,groovy]
+----
+include::../test/typing/CompilationModesTest.groovy[tags=cast,indent=0]
+----
+<1> `label()` of `Account` is private, so it is not overridden by the method of `Savings`
+<2> statically compiled code calls the private method that the cast names and returns `'account'`; dynamic and type
+checked code look `label()` up on the `Savings` object and return `'savings'`
 
 Finally, a call on `null`:
 

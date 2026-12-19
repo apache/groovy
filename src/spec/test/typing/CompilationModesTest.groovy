@@ -128,6 +128,25 @@ final class CompilationModesTest {
     }
 
     @Test
+    void testCast() {
+        def source = '''
+            // tag::cast[]
+            class Account {
+                private String label() { 'account' }                    // <1>
+                static class Savings extends Account {
+                    String label() { 'savings' }
+                    String labelOf(Savings other) { ((Account) other).label() }     // <2>
+                }
+            }
+            new Account.Savings().labelOf(new Account.Savings())
+            // end::cast[]
+        '''
+        assert dynamic(source) == 'savings'
+        assert typeChecked(source) == 'savings'
+        assert compiledStatically(source) == 'account'
+    }
+
+    @Test
     void testNullReceiver() {
         def source = '''
             // tag::null_receiver[]
