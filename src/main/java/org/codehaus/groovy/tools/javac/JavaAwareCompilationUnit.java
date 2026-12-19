@@ -27,6 +27,7 @@ import org.codehaus.groovy.classgen.GeneratorContext;
 import org.codehaus.groovy.control.AnnotationConstantsVisitor;
 import org.codehaus.groovy.control.ClassNodeResolver;
 import org.codehaus.groovy.control.CompilationFailedException;
+import org.codehaus.groovy.control.CompilationResource;
 import org.codehaus.groovy.control.CompilationUnit;
 import org.codehaus.groovy.control.CompiledClassIndex;
 import org.codehaus.groovy.control.CompilePhase;
@@ -399,6 +400,24 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
             return;
         }
         super.writeClassFile(groovyClass);
+    }
+
+    /**
+     * Keeps generated resources in memory when {@link CompilerConfiguration#isMemClassOutput()}
+     * is enabled. Otherwise writes them to the target directory.
+     *
+     * @param resource the generated resource
+     * @throws IOException if the resource cannot be written
+     * @since 7.0.0
+     */
+    @Override
+    protected void writeResource(final CompilationResource resource) throws IOException {
+        if (memClassBytes != null) {
+            memClassBytes.put(resource.getPath(), resource.getBytes());
+            warnIfShadowed(resource.getPath());
+            return;
+        }
+        super.writeResource(resource);
     }
 
     private void addJavaOrGroovySource(final File file) {
