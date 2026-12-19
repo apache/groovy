@@ -439,7 +439,9 @@ public abstract class Selector {
             }
             if (LOG_ENABLED) LOG.info("selectionBase set to " + selectionBase);
 
-            var mp = mci.getEffectiveGetMetaProperty(selectionBase, receiver, name, false);
+            // the selection base is this call site's own class, unless a category replaced it
+            boolean callerKnown = (selectionBase == sender || selectionBase == getThisType(sender));
+            var mp = mci.getEffectiveGetMetaProperty(selectionBase, receiver, name, false, callerKnown);
             if (mp instanceof MethodMetaProperty) {
                 method = ((MethodMetaProperty) mp).getMetaMethod();
                 insertName = true; // pass "name" field as argument
@@ -982,6 +984,9 @@ public abstract class Selector {
                     name = "doCall";
                 }
                 method = mci.getMethodWithCaching(selectionBase, name, newArgs, false);
+                if (method == null) { // GROOVY-12610: private method of a nest-mate superclass
+                    method = mci.getNestmatePrivateMethod(getThisType(sender), name, newArgs);
+                }
             }
             // a method reference picks among functional-interface overloads by its arity,
             // which its class does not tell, so such a choice is not cached by class
