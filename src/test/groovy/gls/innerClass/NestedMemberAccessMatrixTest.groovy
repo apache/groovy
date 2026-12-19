@@ -61,7 +61,7 @@ final class NestedMemberAccessMatrixTest {
 
     // no change covers these yet
     private static final String OPEN_METHOD_OF_SUBCLASS =
-        'static compilation calls the method of the enclosing instance where a subclass of the receiver declares the method'
+        'static compilation calls the method of the enclosing instance, and dynamic dispatch the method of a subclass of the receiver that declares it'
     private static final String OPEN_DECLARED_TYPE =
         'dynamic dispatch cannot see the declared type of the receiver'
     private static final String OPEN_FIELD_NOT_INHERITED =
@@ -248,6 +248,8 @@ final class NestedMemberAccessMatrixTest {
             In another() { new Another() }
             class In {
                 String both() { 'in' }
+                def viaThis() { this.getAt(2) }
+                def unqualified() { getAt(2) }
                 def t(In other) { #In# }
             }
             class Another extends In {
@@ -580,9 +582,16 @@ final class NestedMemberAccessMatrixTest {
         row(INNER, 'In', "('' + other).contains('In')", all('true'))
         row(INNER, 'In', 'Box.this.toString()', all('Box:A'))
         row(INNER, 'In', 'def (a, b) = other; a', all('getAtB0'))
-        // the receiver is of a subclass that declares the method itself
+        // the receiver is of a subclass that declares the method itself. Which result is wanted is not
+        // settled: these rows give the dynamic one, except for the unqualified call, where Java has an
+        // answer, the method of the enclosing instance
         row(INNER, 'In', 'In o = Box.this.another(); o[2]', all('another2'), OPEN_METHOD_OF_SUBCLASS)
         row(INNER, 'In', 'In o = Box.this.another(); o.getAt(2)', all('another2'), OPEN_METHOD_OF_SUBCLASS)
+        row(INNER, 'In', 'Box.this.another().viaThis()', all('another2'), OPEN_METHOD_OF_SUBCLASS)
+        row(INNER, 'In', 'Box.this.another().unqualified()', all('getAtA2'), OPEN_METHOD_OF_SUBCLASS)
+        // with a receiver of the class itself, the modes agree
+        row(INNER, 'In', 'other.viaThis()', all('getAtB2'))
+        row(INNER, 'In', 'other.unqualified()', all('getAtB2'))
     }
 
     // a static nested class, for members that only its outer class declares
