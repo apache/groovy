@@ -3772,7 +3772,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 && !field.getDeclaringClass().equals(receiver)
                 && !declaredTypeField
                 && isInheritedPrivateMember(field.getModifiers(), field.getDeclaringClass())
-                && !isReachableThroughNestedSubclass(field.getDeclaringClass(), receiver, false)) { // GROOVY-12610
+                // GROOVY-12610: dynamic dispatch reaches the field from a subclass in the nest of its class,
+                // also from an inner one, since an attribute is never one of an enclosing instance
+                && !(typeCheckingContext.getEnclosingClassNode().isDerivedFrom(field.getDeclaringClass())
+                    && inSameNest(field.getDeclaringClass(), typeCheckingContext.getEnclosingClassNode())
+                    && receiver.isDerivedFrom(typeCheckingContext.getEnclosingClassNode()))) {
             return false;
         }
         boolean exactReceiver = (!superField && !field.getDeclaringClass().isAbstract() // GROOVY-7300, GROOVY-11358

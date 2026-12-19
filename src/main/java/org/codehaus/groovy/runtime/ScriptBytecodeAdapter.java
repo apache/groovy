@@ -2305,7 +2305,7 @@ public class ScriptBytecodeAdapter {
     private static MetaProperty nestmatePrivateField(final GroovyRuntimeException failure, final Class<?> senderClass, final Object receiver, final String name) {
         if (failure instanceof MissingFieldException && senderClass != null && receiver instanceof GroovyObject groovyObject
                 && groovyObject.getMetaClass() instanceof MetaClassImpl mci) {
-            return mci.getNestmatePrivateField(senderClass, name, false);
+            return mci.getNestmatePrivateAttribute(senderClass, name, false);
         }
         return null;
     }

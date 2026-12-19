@@ -62,8 +62,6 @@ final class NestedMemberAccessMatrixTest {
     // no change covers these yet
     private static final String OPEN_METHOD_OF_SUBCLASS =
         'static compilation calls the method of the enclosing instance, and dynamic dispatch the method of a subclass of the receiver that declares it'
-    private static final String OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT =
-        'attribute access fails on an object of a subclass where it works on an object of the declaring class'
     private static final String OPEN_DECLARED_TYPE =
         'dynamic dispatch cannot see the declared type of the receiver'
     private static final String OPEN_FIELD_NOT_INHERITED =
@@ -506,7 +504,7 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Outside', '{ -> new Base().@z }()', all('bz'))
         row(NEST, 'Outside', "def b = new Base(); b.@z = 'w'; b.peek()", all('w'))
         row(NEST, 'Outside', 'Base.@sz', all('bsz'))
-        row(NEST, 'Outside', '((Base) sub).@z', all('bz'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
+        row(NEST, 'Outside', '((Base) sub).@z', all('bz'), OPEN_DECLARED_TYPE)
         row(NEST, 'Outside', "sub.@z = 'w'; sub.peek()", modes(CE, CE, MFE))
     }
 
@@ -526,7 +524,7 @@ final class NestedMemberAccessMatrixTest {
         // attribute access
         row(NEST, 'Stranger', 'super.@z', modes(CE, CE, MFE))
         row(NEST, 'Stranger', 'that.@z', modes(CE, CE, MFE))
-        row(NEST, 'Stranger', '((Base) this).@z', all('bz'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
+        row(NEST, 'Stranger', '((Base) this).@z', all('bz'), OPEN_DECLARED_TYPE)
         row(NEST, 'Stranger', 'new Base().@z', all('bz'))
     }
 
@@ -558,8 +556,8 @@ final class NestedMemberAccessMatrixTest {
         row(INNER_SUBCLASS, 'Sub', "this.z = 'w'; [Base.this.@z, this.@z]", all('[w, own]'))
         // attribute access
         row(INNER_SUBCLASS, 'Sub', 'super.@z', all('own'))
-        row(INNER_SUBCLASS, 'Sub', 'that.@z', all('own'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
-        row(INNER_SUBCLASS, 'Sub', '((Base) that).@z', all('own'), OPEN_ATTRIBUTE_ON_SUBCLASS_OBJECT)
+        row(INNER_SUBCLASS, 'Sub', 'that.@z', all('own'))
+        row(INNER_SUBCLASS, 'Sub', '((Base) that).@z', all('own'))
         row(INNER_SUBCLASS, 'Sub', 'Base.this.@z', all('outer'))
         row(INNER_SUBCLASS, 'Sub', '{ -> this.@z }()', all('own'))
     }
