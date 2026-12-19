@@ -3371,6 +3371,36 @@ out:    for (ClassNode type : todo) {
     }
 
     /**
+     * Determines if dynamic dispatch reaches a private instance member of
+     * {@code declaringClass} on a receiver of the given type from code of
+     * {@code callingClass}: that class is a subclass of the declaring class and
+     * in its nest, the receiver is an instance of it (or its superclass, for
+     * {@code this} or {@code super}), and no chain of enclosing instances leads
+     * from it to the declaring class, which the runtime would use instead.
+     *
+     * @param callingClass the class whose code uses the member
+     * @param declaringClass the class that declares the private member
+     * @param receiver the type of the receiver
+     * @param thisOrSuper whether the receiver is {@code this} or {@code super}
+     * @return {@code true} if the member is reached
+     * @since 7.0.0
+     */
+    @Internal
+    public static boolean isReachableThroughSubclassInNest(final ClassNode callingClass, final ClassNode declaringClass, final ClassNode receiver, final boolean thisOrSuper) {
+        if (callingClass.equals(declaringClass) || !callingClass.isDerivedFrom(declaringClass)
+                || getNestHost(declaringClass) != getNestHost(callingClass)) {
+            return false;
+        }
+        if (!receiver.isDerivedFrom(callingClass) && !(thisOrSuper && callingClass.isDerivedFrom(receiver))) {
+            return false;
+        }
+        for (ClassNode cn = callingClass; cn != null && !cn.equals(declaringClass); cn = cn.getOuterClass()) {
+            if (cn.getOuterClass() == null || hasNoEnclosingInstance(cn)) return true;
+        }
+        return false;
+    }
+
+    /**
      * Finds the outer class of {@code type}, reached through its chain of
      * enclosing instances, whose instance has the given method: the class that
      * declares it, if it is private, or else a class that inherits it. Dynamic

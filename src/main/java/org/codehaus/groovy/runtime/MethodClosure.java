@@ -65,6 +65,12 @@ public class MethodClosure extends Closure {
 
     private final String method;
 
+    /**
+     * The class whose code made this closure with {@code x.&name} or {@code x::name}, if known.
+     * It is not serialized: a deserialized closure has no known caller.
+     */
+    private transient Class<?> callerClass;
+
     //--------------------------------------------------------------------------
 
     /**
@@ -191,6 +197,28 @@ public class MethodClosure extends Closure {
         }
         var theClass = owner.getClass();
         return (theClass == Class.class ? (Class<?>) owner : theClass);
+    }
+
+    /**
+     * Returns the class whose code made this closure, or {@code null} if it is not known.
+     * A call through the closure may use what that class may use: a private method of a
+     * superclass of the owner that the class reaches as a nest-mate.
+     *
+     * @since 7.0.0
+     */
+    @Internal
+    public Class<?> getCallerClass() {
+        return callerClass;
+    }
+
+    /**
+     * Sets the class whose code made this closure.
+     *
+     * @since 7.0.0
+     */
+    @Internal
+    public void setCallerClass(final Class<?> callerClass) {
+        this.callerClass = callerClass;
     }
 
     @Override

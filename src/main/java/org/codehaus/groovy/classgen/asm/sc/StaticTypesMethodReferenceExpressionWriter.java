@@ -89,6 +89,7 @@ import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.implem
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isAssignableTo;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isClassClassNodeWrappingConcreteType;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isInheritedPrivateMethod;
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isReachableThroughSubclassInNest;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.resolveClassNodeGenerics;
 import static org.objectweb.asm.Opcodes.ACC_PRIVATE;
 import static org.objectweb.asm.Opcodes.ACC_STATIC;
@@ -716,7 +717,10 @@ public class StaticTypesMethodReferenceExpressionWriter extends MethodReferenceE
         ClassNode declaredType = getDeclaredType(typeOrTargetRef);
         methods.removeIf(method -> isInheritedPrivateMethod(method, type) && !method.getDeclaringClass().equals(declaredType)
                 && !(method.isStatic() && type.getOuterClasses().contains(method.getDeclaringClass()))
-                && !(type.redirect() instanceof EnumConstantClassNode && method.getDeclaringClass().equals(type.getUnresolvedSuperClass())));
+                && !(type.redirect() instanceof EnumConstantClassNode && method.getDeclaringClass().equals(type.getUnresolvedSuperClass()))
+                // GROOVY-12610: a private method of a superclass that a call from this class reaches, as the type checker has it
+                && !(!method.isStatic() && isReachableThroughSubclassInNest(controller.getThisType(), method.getDeclaringClass(), type,
+                        typeOrTargetRef instanceof VariableExpression ve && (ve.isThisExpression() || ve.isSuperExpression()))));
         return methods;
     }
 

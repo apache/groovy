@@ -376,6 +376,7 @@ import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isComp
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isGStringOrGStringStringLUB;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isGenericsPlaceHolderOrArrayOf;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isInheritedPrivateMethod;
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isReachableThroughSubclassInNest;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isOperationInGroup;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isParameterizedWithGStringOrGStringString;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isParameterizedWithString;
@@ -3838,18 +3839,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * from it to the declaring class, which the runtime would use instead.
      */
     private boolean isReachableThroughNestedSubclass(final ClassNode declaringClass, final ClassNode receiver, final boolean thisOrSuper) {
-        ClassNode enclosingClass = typeCheckingContext.getEnclosingClassNode();
-        if (enclosingClass.equals(declaringClass) || !enclosingClass.isDerivedFrom(declaringClass)
-                || !inSameNest(declaringClass, enclosingClass)) {
-            return false;
-        }
-        if (!receiver.isDerivedFrom(enclosingClass) && !(thisOrSuper && enclosingClass.isDerivedFrom(receiver))) {
-            return false;
-        }
-        for (ClassNode cn = enclosingClass; cn != null && !cn.equals(declaringClass); cn = cn.getOuterClass()) {
-            if (cn.getOuterClass() == null || hasNoEnclosingInstance(cn)) return true;
-        }
-        return false;
+        return isReachableThroughSubclassInNest(typeCheckingContext.getEnclosingClassNode(), declaringClass, receiver, thisOrSuper);
     }
 
     private boolean storeField(final FieldNode field, final PropertyExpression expression, final Receiver<String> receiver, final ClassCodeVisitorSupport visitor, final boolean lhsOfAssignment) {
@@ -9677,7 +9667,9 @@ trying: for (ClassNode[] signature : signatures) {
                 && !(method.isStatic() && ((call && !instanceReceiver) || type.getOuterClasses().contains(method.getDeclaringClass())))
                 && !isPrivateMethodOfEnumOfConstantBody(method, type)
                 && !(call && (method.getDeclaringClass().equals(enclosingClass)
-                        || (selfWithoutEnclosingInstance && enclosingClass.getOuterClasses().contains(method.getDeclaringClass()))));
+                        || (selfWithoutEnclosingInstance && enclosingClass.getOuterClasses().contains(method.getDeclaringClass()))))
+                // GROOVY-12610: a method pointer or reference reaches what a call from the class that makes it reaches
+                && !(!call && !method.isStatic() && isReachableThroughNestedSubclass(method.getDeclaringClass(), type, !instanceReceiver));
         if (methods.stream().noneMatch(inherited)) return methods;
 
         List<MethodNode> result = new ArrayList<>(methods);
