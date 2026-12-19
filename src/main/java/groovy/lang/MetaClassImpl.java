@@ -1837,6 +1837,46 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
     }
 
     /**
+     * Finds a private field of a superclass of {@code theClass}, or failing that
+     * its private getter and setter for the given property name, that the sender
+     * may use as a nest-mate of the declaring class. See
+     * {@link #getNestmatePrivateField(Class, String, boolean)}.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the property name
+     * @param isStatic whether only a static member will do
+     * @return the field, or a property of the accessors, or {@code null} if there is none
+     * @since 7.0.0
+     */
+    public MetaProperty getNestmatePrivateProperty(final Class<?> sender, final String name, final boolean isStatic) {
+        MetaProperty field = getNestmatePrivateField(sender, name, isStatic);
+        if (field != null || sender == null || name == null || name.isEmpty() || !hasNestmateSuperclass()) return field;
+        String suffix = BeanUtils.capitalize(name);
+        for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            CachedMethod getter = null, setter = null;
+            for (CachedMethod method : ReflectionCache.getCachedClass(c).getMethods()) {
+                if (!method.isPrivate() || (isStatic && !method.isStatic())) continue;
+                String methodName = method.getName();
+                int parameters = method.getParameterTypes().length;
+                if (parameters == 0 && (methodName.equals("get" + suffix)
+                        || (methodName.equals("is" + suffix) && method.getReturnType() == boolean.class))) {
+                    getter = method;
+                } else if (parameters == 1 && methodName.equals("set" + suffix)) {
+                    setter = method;
+                }
+            }
+            // check the caller only for a candidate: a miss is the common case
+            if ((getter != null || setter != null) && isNestmateAccessor(sender, c)) {
+                Class<?> type = getter != null ? getter.getReturnType() : setter.getParameterTypes()[0].getTheClass();
+                return new MetaBeanProperty(name, type, getter, setter);
+            }
+        }
+        return null;
+    }
+
+    /**
      * Determines if code of the sender, a class of the nest of {@code declaringClass},
      * reaches a private member of that superclass on an instance of {@code theClass}:
      * the sender, or the class enclosing a closure, must be a subclass of the
@@ -3613,7 +3653,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
     private MetaProperty getMetaProperty(final Class<?> clazz, final String name, final boolean useSuper, final boolean useStatic, final boolean callerKnown) {
         MetaProperty mp = lookupMetaProperty(clazz, name, useSuper, useStatic);
         if (mp == null && (callerKnown || useSuper || clazz != theClass)) {
-            mp = getNestmatePrivateField(clazz, name, useStatic);
+            mp = getNestmatePrivateProperty(clazz, name, useStatic);
         }
         return mp;
     }

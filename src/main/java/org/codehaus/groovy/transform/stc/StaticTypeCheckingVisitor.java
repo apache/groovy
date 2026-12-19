@@ -3492,7 +3492,10 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 && !(objectExpression instanceof ClassExpression) && getType(objectExpression).equals(typeCheckingContext.getEnclosingClassNode())) {
             // GROOVY-12511: dynamic Groovy looks a property that an instance of the calling class lacks up on its enclosing
             // instance (GROOVY-12621); static compilation has no access to the receiver's enclosing instance for it here
-            for (ClassNode type = getType(objectExpression); !hasNoEnclosingInstance(type) && (type = type.getOuterClass()) != null; ) {
+            ClassNode receiverType = getType(objectExpression);
+            for (ClassNode type = receiverType; !hasNoEnclosingInstance(type) && (type = type.getOuterClass()) != null; ) {
+                // as for an explicit "this.name" above: only where the receiver's class extends the enclosing class
+                if (!receiverType.isDerivedFrom(type)) continue;
                 PropertyExpression pe = propX(propX(classX(type), "this"), pexp.getProperty());
                 if (existsProperty(pe, readMode, visitor)) {
                     pexp.copyNodeMetaData(pe);
@@ -3525,7 +3528,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         ClassNode declaringClass = accessor.getDeclaringClass();
         if (!declaringClass.equals(receiverType) && !declaringClass.equals(declaredType)
                 && isInheritedPrivateMember(accessor.getModifiers(), declaringClass)
-                && !isStaticAccessorOfOuterClass(accessor, receiverType, enclosingClass, classGetter)) {
+                && !isStaticAccessorOfOuterClass(accessor, receiverType, enclosingClass, classGetter)
+                && !(!accessor.isStatic() && isReachableThroughNestedSubclass(declaringClass, receiverType, false))) { // GROOVY-12610
             return false;
         }
         return hasAccessToMember(enclosingClass, declaringClass, accessor.getModifiers())
@@ -3767,7 +3771,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 && !isThisExpression(expression.getObjectExpression())
                 && !field.getDeclaringClass().equals(receiver)
                 && !declaredTypeField
-                && isInheritedPrivateMember(field.getModifiers(), field.getDeclaringClass())) {
+                && isInheritedPrivateMember(field.getModifiers(), field.getDeclaringClass())
+                && !isReachableThroughNestedSubclass(field.getDeclaringClass(), receiver, false)) { // GROOVY-12610
             return false;
         }
         boolean exactReceiver = (!superField && !field.getDeclaringClass().isAbstract() // GROOVY-7300, GROOVY-11358
@@ -3819,6 +3824,29 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (hasNoEnclosingInstance(cn)) enclosingInstance = false; // an enum constant body, or an anonymous class in a static context
         }
         return !enclosingInstance || (superField && lhsOfAssignment);
+    }
+
+    /**
+     * Determines if dynamic dispatch reaches a private instance member of
+     * {@code declaringClass} on a receiver of the given type from the class
+     * being checked: that class is a subclass of the declaring class and in
+     * its nest, the receiver is an instance of it (or its superclass, for
+     * {@code this} or {@code super}), and no chain of enclosing instances leads
+     * from it to the declaring class, which the runtime would use instead.
+     */
+    private boolean isReachableThroughNestedSubclass(final ClassNode declaringClass, final ClassNode receiver, final boolean thisOrSuper) {
+        ClassNode enclosingClass = typeCheckingContext.getEnclosingClassNode();
+        if (enclosingClass.equals(declaringClass) || !enclosingClass.isDerivedFrom(declaringClass)
+                || !inSameNest(declaringClass, enclosingClass)) {
+            return false;
+        }
+        if (!receiver.isDerivedFrom(enclosingClass) && !(thisOrSuper && enclosingClass.isDerivedFrom(receiver))) {
+            return false;
+        }
+        for (ClassNode cn = enclosingClass; cn != null && !cn.equals(declaringClass); cn = cn.getOuterClass()) {
+            if (cn.getOuterClass() == null || Modifier.isStatic(cn.getModifiers())) return true;
+        }
+        return false;
     }
 
     private boolean storeField(final FieldNode field, final PropertyExpression expression, final Receiver<String> receiver, final ClassCodeVisitorSupport visitor, final boolean lhsOfAssignment) {
@@ -9476,7 +9504,23 @@ trying: for (ClassNode[] signature : signatures) {
                 }
             }
         } else {
-            methods = removeInheritedPrivateMethods(findMethodsWithGenerated(receiver, name), receiver, declaredReceiverType, true);
+            List<MethodNode> declaredAndInherited = findMethodsWithGenerated(receiver, name);
+            methods = removeInheritedPrivateMethods(declaredAndInherited, receiver, declaredReceiverType, true);
+            if (args != null && methods.size() < declaredAndInherited.size()) {
+                // GROOVY-12610: where the receiver has no method of its own for the arguments, dynamic Groovy calls a
+                // private method of a superclass from a subclass nested in that superclass, as static compilation does
+                List<MethodNode> reachable = new ArrayList<>();
+                for (MethodNode method : declaredAndInherited) {
+                    if (!method.isStatic() && !methods.contains(method)
+                            && isReachableThroughNestedSubclass(method.getDeclaringClass(), receiver, !instanceReceiver)) {
+                        reachable.add(method);
+                    }
+                }
+                if (!reachable.isEmpty() && chooseBestMethod(receiver, filterMethodsByVisibility(methods, typeCheckingContext.getEnclosingClassNode()), args).isEmpty()) {
+                    methods = new ArrayList<>(methods);
+                    methods.addAll(reachable);
+                }
+            }
             if ("call".equals(name) && receiver.isInterface()) {
                 MethodNode sam = findSAM(receiver);
                 if (sam != null && !"call".equals(sam.getName())) {

@@ -2360,10 +2360,13 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
     }
 
     // GROOVY-12610: the meta-class of Sub offers neither the private field of Base nor
-    // the field of Parent that it hides, so dynamic dispatch finds no field f
+    // the field of Parent that it hides. Dynamic dispatch reaches the field of Base from
+    // the subclass nested in Base, and finds no field f from another class of the nest
     @Test
     void testPrivateFieldOfSuperclassHidingFieldViaStaticNestedSubclass() {
-        shouldFailWithMessages hiddenFieldOfSuperclass('s.f', ''), 'No such property: f for class: Base$Sub'
+        assertScript hiddenFieldOfSuperclass('s.f', '') + '''
+            assert Base.Sub.read(new Base.Sub()) == 2
+        '''
         shouldFailWithMessages hiddenFieldOfSuperclass('', 's.f'), 'No such property: f for class: Base$Sub'
     }
 
@@ -2809,12 +2812,19 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
     // class is the field of this instance there (GROOVY-12533).
     @Test
     void testPrivateFieldOfSuperclassFromNestedSubclassWithoutEnclosingInstance() {
-        [
-            'class Shape { private String getP() { "p" }; static class Circle extends Shape { def d() { p } } }' : 'p for class: Shape$Circle',
-            'enum E { A { def d() { p } }; private String getP() { "p" } }'                                        : 'p for class: E$1',
-        ].each { code, message ->
-            shouldFailWithMessages code, "No such property: $message"
-        }
+        shouldFailWithMessages 'enum E { A { def d() { p } }; private String getP() { "p" } }',
+            'No such property: p for class: E$1'
+
+        // GROOVY-12610: dynamic dispatch reaches the private getter from a subclass nested in its class
+        assertScript '''
+            class Shape {
+                private String getP() { 'p' }
+                static class Circle extends Shape {
+                    def d() { p }
+                }
+            }
+            assert new Shape.Circle().d() == 'p'
+        '''
 
         assertScript '''
             class Shape {
@@ -3060,27 +3070,40 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
     @Test
     void testPrivateFieldOfSuperclassThroughSubclassTypedReceiverViaAttribute() {
         for (code in [
-            'class Outer { private String f; static class Sub extends Outer { def t(Sub sub) { sub.@f } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t(Sub sub) { sub.@f = "w" } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t(Sub sub) { sub.@f += "!" } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t(Sub sub) { def c = { -> sub.@f }; c() } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t(Sub sub) { java.util.function.Supplier<String> s = () -> sub.@f; s.get() } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t() { new Sub().@f } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t() { def d = new Sub(); d.@f } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t(Object o) { if (o instanceof Sub) o.@f } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t(Sub sub) { sub.with { it.@f } } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t(Sub2 s) { s.@f } }; static class Sub2 extends Sub { } }',
             'class Outer { private String f; static class Sub extends Outer { }; static class Other { static t(Sub sub) { sub.@f } } }',
             'class Outer { private String f; static class Sub extends Outer { }; static class Other { static t(Sub sub) { sub.@f = "w" } } }',
             'class Outer { private String f; class Sub extends Outer { def t(Sub sub) { sub.@f } } }',
             // GROOVY-12514: Sub.this is a receiver of type Sub, not "this"
-            'class Outer { private String f; static class Sub extends Outer { def t() { Sub.this.@f } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t() { Sub.this.@f = "w" } } }',
-            'class Outer { private String f; static class Sub extends Outer { def t() { def c = { -> Sub.this.@f }; c() } } }',
             'class Outer { private String f; class Sub extends Outer { def t() { Sub.this.@f } } }',
         ]) {
             shouldFailWithMessages code, 'Cannot access field: f of class: Outer'
         }
+
+        // GROOVY-12610: dynamic dispatch reaches the field from a subclass nested in its class,
+        // on a receiver of that subclass
+        assertScript '''
+            class Outer {
+                private String f = 'x'
+                static class Sub extends Outer {
+                    def t1(Sub sub) { sub.@f }
+                    def t2(Sub sub) { def c = { -> sub.@f }; c() }
+                    def t3(Sub sub) { java.util.function.Supplier<String> s = () -> sub.@f; s.get() }
+                    def t4() { new Sub().@f }
+                    def t5() { def d = new Sub(); d.@f }
+                    def t6(Object o) { if (o instanceof Sub) o.@f }
+                    def t7(Sub sub) { sub.with { it.@f } }
+                    def t8(Sub2 s) { s.@f }
+                    def t9() { Sub.this.@f }
+                    def t10() { Sub.this.@f = 'v'; def c = { -> Sub.this.@f }; c() }
+                    def t11(Sub sub) { sub.@f = 'w'; sub.@f }
+                    def t12(Sub sub) { sub.@f += '!'; sub.@f }
+                }
+                static class Sub2 extends Sub { }
+            }
+            def sub = new Outer.Sub()
+            assert [sub.t1(sub), sub.t2(sub), sub.t3(sub), sub.t4(), sub.t5(), sub.t6(sub), sub.t7(sub), sub.t8(new Outer.Sub2()), sub.t9()] == ['x'] * 9
+            assert [sub.t10(), sub.t11(sub), sub.t12(sub)] == ['v', 'w', 'w!']
+        '''
     }
 
     // GROOVY-12523: "this.@f" and "super.@f" use the field directly, as dynamic Groovy
