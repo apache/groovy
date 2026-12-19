@@ -1452,6 +1452,26 @@ public class ScriptBytecodeAdapter {
         return InvokerHelper.getMethodPointer(object, methodName);
     }
 
+    /**
+     * Returns a method closure for the given object and name that knows the class
+     * whose code made it, so that a call through it may use a private method that
+     * the class reaches as a nest-mate of a superclass of the object.
+     *
+     * @param senderClass the class that makes the closure
+     * @param object the object or class providing the method
+     * @param methodName the method(s) of interest
+     * @return the resulting Closure
+     * @since 7.0.0
+     */
+    @GroovyABI(since = "7.0.0")
+    public static Closure getMethodPointerFrom(final Class senderClass, final Object object, final String methodName) {
+        Closure pointer = InvokerHelper.getMethodPointer(object, methodName);
+        if (pointer instanceof MethodClosure methodClosure) {
+            methodClosure.setCallerClass(senderClass);
+        }
+        return pointer;
+    }
+
     // TODO: set sender class
     /**
      * Invokes {@code call} on {@code closure}. The call is {@link #invokeMethodN} with the

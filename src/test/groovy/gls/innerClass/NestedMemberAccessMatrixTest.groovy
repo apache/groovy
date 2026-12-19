@@ -70,8 +70,6 @@ final class NestedMemberAccessMatrixTest {
         'static compilation reads a private field through a subclass receiver outside the hierarchy'
     private static final String OPEN_FIELD_OF_OTHER_INSTANCE =
         'static compilation reads the field of another instance where dynamic dispatch uses its enclosing instance'
-    private static final String OPEN_METHOD_POINTER =
-        'a method pointer does not reach a private method of a superclass in the same nest'
 
     @ParameterizedTest(name = '{0}')
     @MethodSource('rows')
@@ -355,7 +353,7 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Sub', '{ -> this.pm() }()', all('bpm'))
         row(NEST, 'Sub', '{ -> pm() }()', all('bpm'))
         row(NEST, 'Sub', '{ -> super.pm() }()', all('bpm'))
-        row(NEST, 'Sub', '(this.&pm)()', all('bpm'), OPEN_METHOD_POINTER)
+        row(NEST, 'Sub', '(this.&pm)()', all('bpm'))
         row(NEST, 'Sub', 'this.with { pm() }', all('bpm'))
         row(NEST, 'Sub', 'that.with { z }', all('bz'))
         row(NEST, 'Sub', "that.with { z = 'w' }; that.peek()", all('w'))
@@ -403,6 +401,13 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Sub', '{ -> that.@z }()', all('bz'))
         row(NEST, 'Sub', 'Base.@sz', all('bsz'))
         row(NEST, 'Sub', 'this.@sz', all('bsz'))
+        // method pointers and method references
+        row(NEST, 'Sub', '(super.&pm)()', all('bpm'))
+        row(NEST, 'Sub', '(that.&pm)()', all('bpm'))
+        row(NEST, 'Sub', 'def c = this.&pm; c()', all('bpm'))
+        row(NEST, 'Sub', 'java.util.function.Supplier<String> s = this::pm; s.get()', all('bpm'))
+        row(NEST, 'Sub', '(this.&spm)()', all('bspm'))
+        row(NEST, 'Sub', '(Base.&spm)()', all('bspm'))
     }
 
     // a subclass of that subclass
@@ -461,6 +466,10 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Other', 'Base b = sub; b.@z', all('bz'), OPEN_DECLARED_TYPE)
         row(NEST, 'Other', "def b = new Base(); b.@z = 'w'; b.peek()", all('w'))
         row(NEST, 'Other', 'Base.@sz', all('bsz'))
+        // method pointers and method references
+        row(NEST, 'Other', '(sub.&pm)()', modes(CE, CE, MME))
+        row(NEST, 'Other', '(new Base().&pm)()', all('bpm'))
+        row(NEST, 'Other', 'java.util.function.Supplier<String> s = new Base()::pm; s.get()', all('bpm'))
     }
 
     // the declaring class, with an instance of a subclass as the receiver
@@ -493,6 +502,10 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Base', 'this.@z', all('bz'))
         row(NEST, 'Base', '((Sub) b).@z', all('bz'))
         row(NEST, 'Base', "b.@z = 'w'; b.peek()", all('w'))
+        // method pointers and method references
+        row(NEST, 'Base', '(this.&pm)()', all('bpm'))
+        row(NEST, 'Base', '(b.&pm)()', all('bpm'))
+        row(NEST, 'Base', 'java.util.function.Supplier<String> s = b::pm; s.get()', all('bpm'))
     }
 
     // a class outside the nest
@@ -531,6 +544,9 @@ final class NestedMemberAccessMatrixTest {
         row(NEST, 'Outside', 'Base.@sz', all('bsz'))
         row(NEST, 'Outside', '((Base) sub).@z', all('bz'), OPEN_DECLARED_TYPE)
         row(NEST, 'Outside', "sub.@z = 'w'; sub.peek()", modes(CE, CE, MFE))
+        // method pointers and method references
+        row(NEST, 'Outside', '(sub.&pm)()', modes(CE, CE, MME))
+        row(NEST, 'Outside', '(new Base().&pm)()', all('bpm'))
     }
 
     // a subclass outside the nest

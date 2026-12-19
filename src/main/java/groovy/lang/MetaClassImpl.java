@@ -1264,6 +1264,12 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
             return ownerMetaClass.invokeMethod(ownerClass, owner, method, arguments, false, false);
         } catch (GroovyRuntimeException e) { // GroovyRuntimeException(cause:IllegalArgumentException) thrown for final field
                                              // InvokerInvocationException(cause:MissingMethodException) thrown for not found
+            if (!ownerIsClass && e instanceof MissingMethodException && closure.getCallerClass() != null
+                    && ownerMetaClass instanceof MetaClassImpl mci) {
+                // GROOVY-12610: a private method of a superclass that the class that made the closure reaches
+                MetaMethod nestmateMethod = mci.getNestmatePrivateMethod(closure.getCallerClass(), method, arguments);
+                if (nestmateMethod != null) return nestmateMethod.doMethodInvoke(owner, arguments);
+            }
             if (!ownerIsClass || !(e instanceof MissingMethodException || e.getCause() instanceof MissingMethodException || e.getCause() instanceof IllegalArgumentException)) {
                 throw e;
             }

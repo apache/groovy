@@ -21,6 +21,7 @@ package org.codehaus.groovy.classgen.asm;
 import org.codehaus.groovy.ast.expr.MethodPointerExpression;
 import org.codehaus.groovy.runtime.ScriptBytecodeAdapter;
 
+import static org.codehaus.groovy.ast.ClassHelper.CLASS_Type;
 import static org.codehaus.groovy.ast.ClassHelper.CLOSURE_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.isClassType;
 import static org.codehaus.groovy.ast.ClassHelper.isObjectType;
@@ -33,7 +34,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.varX;
  */
 public class MethodPointerExpressionWriter {
 
-    private static final MethodCaller getMethodPointer = MethodCaller.newStatic(ScriptBytecodeAdapter.class, "getMethodPointer");
+    private static final MethodCaller getMethodPointerFrom = MethodCaller.newStatic(ScriptBytecodeAdapter.class, "getMethodPointerFrom");
 
     /** The controller coordinating all bytecode writers for the current class. */
     protected final WriterController controller;
@@ -53,8 +54,12 @@ public class MethodPointerExpressionWriter {
      * @param pointerOrReference the method pointer expression
      */
     public void writeMethodPointerExpression(final MethodPointerExpression pointerOrReference) {
-        pointerOrReference.getExpression().visit(controller.getAcg());
         OperandStack operandStack = controller.getOperandStack();
+        // the class that makes the closure: a call through it may use what that class may use
+        BytecodeHelper.visitClassLiteral(controller.getMethodVisitor(), controller.getClassNode());
+        operandStack.push(CLASS_Type);
+
+        pointerOrReference.getExpression().visit(controller.getAcg());
         operandStack.box();
 
         var type = operandStack.getTopOperand();
@@ -64,8 +69,8 @@ public class MethodPointerExpressionWriter {
         }
 
         operandStack.pushDynamicName(pointerOrReference.getMethodName());
-        // delegate to ScriptBytecodeAdapter#getMethodPointer
-        getMethodPointer.call(controller.getMethodVisitor());
-        operandStack.replace(CLOSURE_TYPE, 2);
+        // delegate to ScriptBytecodeAdapter#getMethodPointerFrom
+        getMethodPointerFrom.call(controller.getMethodVisitor());
+        operandStack.replace(CLOSURE_TYPE, 3);
     }
 }
