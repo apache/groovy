@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797577069918,
+  "lastUpdate": 1797663477204,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -11641,6 +11641,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 374.55,
             "range": "±18.37",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "e784a276f26a188f85225c007aad173402518409",
+          "message": "GROOVY-12862: SC: convert a closure read through its functional interface as the assignment to a variable does\n\nUnder static compilation, a closure stored in a slot declared with a type\nparameter, such as list.add { 'x' } on a List<Supplier<String>>, is stored\nas it is. Read through a variable of the interface type it is converted by\nGroovy's cast, but used directly, as in l[0].get(), the writer emitted a\ncheckcast and the call failed with ClassCastException. A receiver, a cast\nand a bound method reference whose inferred type is a functional interface\nthat Closure does not implement, and whose operand stack type could hold a\nclosure, now get the same Groovy cast as the assignment. The stored value is\nunchanged. Code of a POJO class keeps the checkcast.",
+          "timestamp": "2026-12-05T04:15:02Z",
+          "url": "https://github.com/apache/groovy/commit/e784a276f26a188f85225c007aad173402518409"
+        },
+        "date": 1797663469077,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 444.19,
+            "range": "±15.96",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 666.9533333333334,
+            "range": "±212.44",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 596.1033333333332,
+            "range": "±141.03",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 465.4633333333333,
+            "range": "±20.94",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 471.5766666666667,
+            "range": "±22.45",
             "unit": "ms",
             "extra": "6.0.0"
           }
