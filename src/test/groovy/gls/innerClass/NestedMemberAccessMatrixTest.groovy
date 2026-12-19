@@ -60,8 +60,8 @@ final class NestedMemberAccessMatrixTest {
     private static final String MFE = '<MissingFieldException>'
 
     // no change covers these yet
-    private static final String OPEN_SUPER_IN_INNER_SUBCLASS =
-        'super. in an inner subclass uses the enclosing instance, or fails, when dispatched dynamically'
+    private static final String OPEN_METHOD_OF_SUBCLASS =
+        'static compilation calls the method of the enclosing instance where a subclass of the receiver declares the method'
     private static final String OPEN_DECLARED_TYPE =
         'dynamic dispatch cannot see the declared type of the receiver'
     private static final String OPEN_FIELD_NOT_INHERITED =
@@ -245,9 +245,13 @@ final class NestedMemberAccessMatrixTest {
             String both() { 'box' }
             String toString() { 'Box:' + id }
             In inner() { new In() }
+            In another() { new Another() }
             class In {
                 String both() { 'in' }
                 def t(In other) { #In# }
+            }
+            class Another extends In {
+                String getAt(int i) { 'another' + i }
             }
         }
         ''', calls: [In: "new Box('A').inner().t(new Box('B').inner())"])
@@ -492,7 +496,10 @@ final class NestedMemberAccessMatrixTest {
     private static void innerSubclass() {
         row(INNER_SUBCLASS, 'Sub', 'z', all('outer'))
         row(INNER_SUBCLASS, 'Sub', 'this.z', all('outer'))
-        row(INNER_SUBCLASS, 'Sub', 'super.z', all('own'), OPEN_SUPER_IN_INNER_SUBCLASS)
+        row(INNER_SUBCLASS, 'Sub', 'super.z', all('own'))
+        row(INNER_SUBCLASS, 'Sub', '{ -> super.z }()', all('own'))
+        row(INNER_SUBCLASS, 'Sub', "super.z = 'w'; [Base.this.@z, this.@z]", all('[outer, w]'))
+        row(INNER_SUBCLASS, 'Sub', "super.z += 'w'; [Base.this.@z, this.@z]", all('[outer, ownw]'))
         row(INNER_SUBCLASS, 'Sub', '((Base) this).z', all('own'), OPEN_DECLARED_TYPE)
         row(INNER_SUBCLASS, 'Sub', 'that.z', all('outer2'), OPEN_FIELD_OF_OTHER_INSTANCE)
         row(INNER_SUBCLASS, 'Sub', '((Base) that).z', all('own'), OPEN_DECLARED_TYPE)
@@ -500,7 +507,7 @@ final class NestedMemberAccessMatrixTest {
         row(INNER_SUBCLASS, 'Sub', 'Base.this.z', all('outer'))
         row(INNER_SUBCLASS, 'Sub', 'pm()', all('pm:outer'))
         row(INNER_SUBCLASS, 'Sub', 'this.pm()', all('pm:outer'))
-        row(INNER_SUBCLASS, 'Sub', 'super.pm()', all('pm:own'), OPEN_SUPER_IN_INNER_SUBCLASS)
+        row(INNER_SUBCLASS, 'Sub', 'super.pm()', all('pm:own'))
         row(INNER_SUBCLASS, 'Sub', '((Base) this).pm()', all('pm:own'), OPEN_DECLARED_TYPE)
         row(INNER_SUBCLASS, 'Sub', 'that.pm()', all('pm:outer2'))
         row(INNER_SUBCLASS, 'Sub', '((Base) that).pm()', all('pm:own'), OPEN_DECLARED_TYPE)
@@ -573,6 +580,9 @@ final class NestedMemberAccessMatrixTest {
         row(INNER, 'In', "('' + other).contains('In')", all('true'))
         row(INNER, 'In', 'Box.this.toString()', all('Box:A'))
         row(INNER, 'In', 'def (a, b) = other; a', all('getAtB0'))
+        // the receiver is of a subclass that declares the method itself
+        row(INNER, 'In', 'In o = Box.this.another(); o[2]', all('another2'), OPEN_METHOD_OF_SUBCLASS)
+        row(INNER, 'In', 'In o = Box.this.another(); o.getAt(2)', all('another2'), OPEN_METHOD_OF_SUBCLASS)
     }
 
     // a static nested class, for members that only its outer class declares
@@ -617,14 +627,14 @@ final class NestedMemberAccessMatrixTest {
     private static void anonymousSubclassInInstanceMethod() {
         row(ANONYMOUS, 'inst', 'z', all('outer'))
         row(ANONYMOUS, 'inst', 'this.z', all('outer'))
-        row(ANONYMOUS, 'inst', 'super.z', all('own'), OPEN_SUPER_IN_INNER_SUBCLASS)
+        row(ANONYMOUS, 'inst', 'super.z', all('own'))
         row(ANONYMOUS, 'inst', 'this.@z', all('own'))
         row(ANONYMOUS, 'inst', 'pm()', all('pm:outer'))
         row(ANONYMOUS, 'inst', 'this.pm()', all('pm:outer'))
-        row(ANONYMOUS, 'inst', 'super.pm()', all('pm:own'), OPEN_SUPER_IN_INNER_SUBCLASS)
+        row(ANONYMOUS, 'inst', 'super.pm()', all('pm:own'))
         row(ANONYMOUS, 'inst', '{ -> z }()', all('outer'))
         row(ANONYMOUS, 'inst', '{ -> pm() }()', all('pm:outer'))
-        row(ANONYMOUS, 'inst', '{ -> super.pm() }()', all('pm:own'), OPEN_SUPER_IN_INNER_SUBCLASS)
+        row(ANONYMOUS, 'inst', '{ -> super.pm() }()', all('pm:own'))
     }
 
     // an anonymous subclass made in a static method: no enclosing instance
