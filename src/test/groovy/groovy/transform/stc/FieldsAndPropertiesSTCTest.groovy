@@ -2236,41 +2236,41 @@ class FieldsAndPropertiesSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
-    // GROOVY-12610: dynamic dispatch does not find a private field of a superclass on the subclass
+    // GROOVY-12610: dynamic dispatch finds a private field of a superclass from a subclass
+    // nested in that superclass, and not from another class of the nest
     @Test
     void testPrivateFieldOfSuperclassViaStaticNestedSubclass() {
-        shouldFailWithMessages '''
+        assertScript '''
             class Base {
                 private String z = 'x'
                 static class Sub extends Base {
                     def m1() { this.z }
                     def m2() { z }
-                    def m3() { def c = { -> this.z }; c() }
-                    def m4() { java.util.function.Supplier<String> s = () -> z; s.get() }
-                    void m5() { this.z = 'y' }
-                    void m6() { z += 'y' }
-                    def m7(Sub that) { that.z }
+                    def m3() { super.z }
+                    def m4() { def c = { -> this.z }; c() }
+                    def m5() { java.util.function.Supplier<String> s = () -> z; s.get() }
+                    def m6() { this.z = 'y'; this.z }
+                    def m7() { z += 'y'; z }
+                    def m8() { super.z = 'z'; super.z }
+                    def m9(Sub that) { that.z += '!'; that.z }
+                }
+            }
+            def sub = new Base.Sub()
+            assert [sub.m1(), sub.m2(), sub.m3(), sub.m4(), sub.m5()] == ['x', 'x', 'x', 'x', 'x']
+            assert [sub.m6(), sub.m7(), sub.m8(), sub.m9(sub)] == ['y', 'yy', 'z', 'z!']
+        '''
+
+        shouldFailWithMessages '''
+            class Base {
+                private String z = 'x'
+                static class Sub extends Base {
                 }
                 static class Other {
                     def m(Sub sub) { sub.z }
                 }
             }
         ''',
-        'No such property: z for class: Base$Sub', 'No such property: z for class: Base$Sub',
-        'No such property: z for class: Base$Sub', 'No such property: z for class: Base$Sub',
-        'No such property: z for class: Base$Sub', 'No such property: z for class: Base$Sub',
-        'No such property: z for class: Base$Sub', 'No such property: z for class: Base$Sub'
-
-        shouldFailWithMessages '''
-            class Base {
-                private String z = 'x'
-                static class Sub extends Base {
-                    def m1() { super.z }
-                    void m2() { super.z = 'y' }
-                }
-            }
-        ''',
-        'No such property: z for class: Base', 'No such property: z for class: Base'
+        'No such property: z for class: Base$Sub'
     }
 
     // GROOVY-12610: an inner class reaches the field through its enclosing instance,

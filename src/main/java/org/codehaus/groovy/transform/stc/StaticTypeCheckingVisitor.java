@@ -3655,11 +3655,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * Determines if dynamic dispatch cannot find the field when it is accessed
      * through a subclass of its declaring class from the current position. The
      * metaclass of a subclass does not list a private instance field of a
-     * superclass, so only code of the declaring class reaches it, or code of an
-     * inner class whose chain of enclosing instances leads to the declaring class.
-     * The runtime falls back to the enclosing instance only for a receiver of the
-     * calling class, and not for a write through {@code super}. Static compilation
-     * accesses the field directly from any class of its nest.
+     * superclass. Code of the declaring class reaches it, and so does code of
+     * a subclass in the nest of the declaring class, for a receiver of the
+     * calling class or through {@code super}. An inner class whose chain of
+     * enclosing instances leads to the declaring class reaches the field of
+     * the enclosing instance instead: the runtime falls back to that instance
+     * only for a receiver of the calling class, and not for a write through
+     * {@code super}. Static compilation accesses the field directly from any
+     * class of its nest.
      */
     private boolean isDynamicallyUnreachableThroughSubclass(final FieldNode field, final ClassNode receiver, final PropertyExpression expression, final boolean lhsOfAssignment) {
         if (!field.isPrivate() || field.isStatic()) return false;
@@ -3667,14 +3670,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         ClassNode enclosingClass = typeCheckingContext.getEnclosingClassNode();
         if (enclosingClass.equals(declaringClass)) return false;
         Expression objectExpression = expression.getObjectExpression();
-        if (isSuperExpression(objectExpression) ? lhsOfAssignment
-                : !receiver.isDerivedFrom(enclosingClass) && objectExpression.getNodeMetaData("implicit outer this") == null) {
+        boolean superField = isSuperExpression(objectExpression);
+        if (!superField && !receiver.isDerivedFrom(enclosingClass) && objectExpression.getNodeMetaData("implicit outer this") == null) {
             return true;
         }
+        boolean enclosingInstance = true;
         for (ClassNode cn = enclosingClass; !cn.equals(declaringClass); cn = cn.getOuterClass()) {
-            if (cn.getOuterClass() == null || hasNoEnclosingInstance(cn)) return true;
+            if (cn.getOuterClass() == null || Modifier.isStatic(cn.getModifiers())) {
+                // no enclosing instance of the declaring class: a subclass in its nest reaches the field itself
+                return !(enclosingClass.isDerivedFrom(declaringClass) && inSameNest(declaringClass, enclosingClass));
+            }
+            if (hasNoEnclosingInstance(cn)) enclosingInstance = false; // an enum constant body, or an anonymous class in a static context
         }
-        return false;
+        return !enclosingInstance || (superField && lhsOfAssignment);
     }
 
     private boolean storeField(final FieldNode field, final PropertyExpression expression, final Receiver<String> receiver, final ClassCodeVisitorSupport visitor, final boolean lhsOfAssignment) {
