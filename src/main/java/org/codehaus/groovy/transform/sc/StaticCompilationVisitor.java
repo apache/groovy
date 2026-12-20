@@ -146,11 +146,6 @@ public class StaticCompilationVisitor extends StaticTypeCheckingVisitor {
         return new ClassNode[]{TYPECHECKED_CLASSNODE, COMPILESTATIC_CLASSNODE};
     }
 
-    @Override
-    protected boolean isDeferredToStaticCompilation(final AnnotatedNode node) {
-        return false;
-    }
-
     /**
      * Visits a class and attaches the metadata required by the static compiler.
      *

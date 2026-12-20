@@ -788,13 +788,20 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * @return {@code true} when {@code StaticCompileTransformation} should check and compile {@code node}
      */
     protected boolean isDeferredToStaticCompilation(final AnnotatedNode node) {
-        if (node == null) return false;
+        if (node == null || handlesCompileStatic()) return false;
         if (hasNonSkipCompileStatic(node)) return true;
         if (node instanceof ClassNode type && type.getOuterClass() != null) {
             MethodNode enclosingMethod = type.getEnclosingMethod();
             if (enclosingMethod != null && isDeferredToStaticCompilation(enclosingMethod)) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    private boolean handlesCompileStatic() {
+        for (ClassNode tca : getTypeCheckingAnnotations()) {
+            if (COMPILE_STATIC_CLASSNODE.equals(tca)) return true;
         }
         return false;
     }
