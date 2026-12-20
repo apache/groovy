@@ -31,6 +31,14 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+  # Maintain dependencies for GitHub Actions on the 5.1.x maintenance branch
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "GROOVY_5_1_X"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
   # Maintain dependencies for Gradle
   - package-ecosystem: "gradle"
     directory: "/"
