@@ -125,7 +125,7 @@ jobs:
           restore-keys: |
             gradle-deps-${{ runner.os }}-build-${{ github.base_ref || github.ref_name }}-
       - name: "🔍 Setup TestLens"
-        uses: testlens-app/setup-testlens@89edf53f781ac41833b4bc74d0e19a5315c79c67 # v1.10.0
+        uses: testlens-app/setup-testlens@6b98511ce1346c7bf3edb23404008bfe57323c37 # v1.10.2
       # Pre-warm the @Grab artifact cache by fetching each unique Maven-shorthand
       # coordinate referenced in test sources via `mvn dependency:get`. Maven uses
       # Apache HttpClient (vs Ivy's java.net.URLConnection), so it currently
