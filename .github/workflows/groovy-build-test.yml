@@ -31,7 +31,7 @@ jobs:
         java: [11, 17, 21, 25]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-java@v5
         with:
           check-latest: true
@@ -57,7 +57,7 @@ jobs:
         java: [12, 13, 14, 15, 16, 18, 19, 20, 22, 23, 24, 26, 27]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-java@v5
         with:
           check-latest: true
@@ -92,7 +92,7 @@ jobs:
 #            jdk-version: "28.0.0-ea.15"
 #    runs-on: ubuntu-latest
 #    steps:
-#      - uses: actions/checkout@v6
+#      - uses: actions/checkout@v7
 #      - name: Download EA JDK
 #        run: wget -nv -O "$RUNNER_TEMP/java_package.tar.gz" "${{ matrix.jdk-url }}"
 #      - name: Setup EA JDK (test target)
