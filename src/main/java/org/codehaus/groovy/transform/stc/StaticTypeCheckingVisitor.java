@@ -22,6 +22,7 @@ import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
 import groovy.lang.IntRange;
 import groovy.lang.Tuple2;
+import groovy.transform.CompileStatic;
 import groovy.transform.NamedParam;
 import groovy.transform.NamedParams;
 import groovy.transform.TypeChecked;
@@ -429,6 +430,8 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
     protected static final List<MethodNode> EMPTY_METHODNODE_LIST = Collections.emptyList();
     /** Cached {@link TypeChecked} annotation type. */
     protected static final ClassNode TYPECHECKED_CLASSNODE = ClassHelper.make(TypeChecked.class);
+    /** Cached {@link CompileStatic} annotation type. */
+    private static final ClassNode COMPILE_STATIC_CLASSNODE = ClassHelper.make(CompileStatic.class);
     /** Type-checking annotations recognized by this visitor. */
     protected static final ClassNode[] TYPECHECKING_ANNOTATIONS = new ClassNode[]{TYPECHECKED_CLASSNODE};
     /** Cached {@link TypeChecked.TypeCheckingInfo} annotation type. */
@@ -744,8 +747,16 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
             node.putNodeMetaData(StaticTypeCheckingVisitor.class, Boolean.TRUE);
             // mark all methods as visited. We can't do this in visitMethod because the type checker
             // works in a two pass sequence and we don't want to skip the second pass
-            node.getMethods().forEach(n -> n.putNodeMetaData(StaticTypeCheckingVisitor.class, Boolean.TRUE));
-            node.getDeclaredConstructors().forEach(n -> n.putNodeMetaData(StaticTypeCheckingVisitor.class, Boolean.TRUE));
+            node.getMethods().forEach(n -> {
+                if (!isDeferredToStaticCompilation(n)) {
+                    n.putNodeMetaData(StaticTypeCheckingVisitor.class, Boolean.TRUE);
+                }
+            });
+            node.getDeclaredConstructors().forEach(n -> {
+                if (!isDeferredToStaticCompilation(n)) {
+                    n.putNodeMetaData(StaticTypeCheckingVisitor.class, Boolean.TRUE);
+                }
+            });
         }
         extension.afterVisitClass(node);
     }
@@ -754,14 +765,57 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * Indicates whether the class should be skipped by this visitor.
      */
     protected boolean shouldSkipClassNode(final ClassNode node) {
-        return Boolean.TRUE.equals(node.getNodeMetaData(StaticTypeCheckingVisitor.class)) || isSkipMode(node);
+        return Boolean.TRUE.equals(node.getNodeMetaData(StaticTypeCheckingVisitor.class))
+                || isSkipMode(node)
+                || isDeferredToStaticCompilation(node);
     }
 
     /**
      * Indicates whether the method should be skipped by this visitor.
      */
     protected boolean shouldSkipMethodNode(final MethodNode node) {
-        return Boolean.TRUE.equals(node.getNodeMetaData(StaticTypeCheckingVisitor.class)) || isSkipMode(node);
+        return Boolean.TRUE.equals(node.getNodeMetaData(StaticTypeCheckingVisitor.class))
+                || isSkipMode(node)
+                || isDeferredToStaticCompilation(node);
+    }
+
+    /**
+     * Indicates whether this type-checking visitor should leave {@code node} to
+     * {@code StaticCompileTransformation} because {@code node} (or its enclosing
+     * method, for an inner class) carries a non-SKIP {@link CompileStatic} annotation.
+     *
+     * @param node the class, method, or constructor being considered
+     * @return {@code true} when {@code StaticCompileTransformation} should check and compile {@code node}
+     */
+    protected boolean isDeferredToStaticCompilation(final AnnotatedNode node) {
+        if (node == null) return false;
+        if (hasNonSkipCompileStatic(node)) return true;
+        if (node instanceof ClassNode type && type.getOuterClass() != null) {
+            MethodNode enclosingMethod = type.getEnclosingMethod();
+            if (enclosingMethod != null && isDeferredToStaticCompilation(enclosingMethod)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasNonSkipCompileStatic(final AnnotatedNode node) {
+        List<AnnotationNode> annotations = node.getAnnotations(COMPILE_STATIC_CLASSNODE);
+        if (annotations == null || annotations.isEmpty()) return false;
+        for (AnnotationNode annotation : annotations) {
+            if (isSkipAnnotation(annotation)) return false;
+        }
+        return true;
+    }
+
+    private static boolean isSkipAnnotation(final AnnotationNode annotation) {
+        Expression value = annotation.getMember("value");
+        if (value instanceof ConstantExpression ce) {
+            return ce.getValue() != null && TypeCheckingMode.SKIP.toString().equals(ce.getValue().toString());
+        } else if (value instanceof PropertyExpression pe) {
+            return TypeCheckingMode.SKIP.toString().equals(pe.getPropertyAsString());
+        }
+        return false;
     }
 
     /**
@@ -778,14 +832,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
             List<AnnotationNode> annotations = node.getAnnotations(tca);
             if (annotations != null) {
                 for (AnnotationNode annotation : annotations) {
-                    Expression value = annotation.getMember("value");
-                    if (value != null) {
-                        if (value instanceof ConstantExpression ce) {
-                            if (TypeCheckingMode.SKIP.toString().equals(ce.getValue().toString())) return true;
-                        } else if (value instanceof PropertyExpression pe) {
-                            if (TypeCheckingMode.SKIP.toString().equals(pe.getPropertyAsString())) return true;
-                        }
-                    }
+                    if (isSkipAnnotation(annotation)) return true;
                     explicitNonSkip = true;
                 }
             }
@@ -5748,7 +5795,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      */
     private boolean canInferReturnTypeOnDemand(final MethodNode target) {
         ClassNode enclosing = typeCheckingContext.getEnclosingClassNode();
-        if (enclosing == null || enclosing.redirect() != target.getDeclaringClass().redirect() || isSkipMode(target)) {
+        if (enclosing == null || enclosing.redirect() != target.getDeclaringClass().redirect() || shouldSkipMethodNode(target)) {
             return false;
         }
         for (ClassNode type : getTypeCheckingAnnotations()) {
