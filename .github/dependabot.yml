@@ -22,6 +22,15 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+  # Maintain dependencies for GitHub Actions on the 6.0.x maintenance branch
+  # (Dependabot only reads this file from the default branch)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "GROOVY_6_0_X"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
   # Maintain dependencies for Gradle
   - package-ecosystem: "gradle"
     directory: "/"
