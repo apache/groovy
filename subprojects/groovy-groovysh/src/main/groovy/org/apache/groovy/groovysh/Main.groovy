@@ -46,6 +46,7 @@ import org.jline.reader.LineReader.Option
 import org.jline.reader.LineReaderBuilder
 import org.jline.reader.Reference
 import org.jline.reader.UserInterruptException
+import org.jline.reader.Widget
 import org.jline.reader.impl.DefaultParser
 import org.jline.reader.impl.DefaultParser.Bracket
 import org.jline.terminal.Size
@@ -110,6 +111,36 @@ class Main {
             if (!Files.exists(groovyHome)) {
                 createDirectoryOwnerOnly(groovyHome)
             }
+        }
+    }
+
+    /**
+     * Stops JLine deleting spaces typed before a closing bracket, such as in <code>{ it * 2 }</code>.
+     * <p>
+     * When {@link LineReader#INDENTATION} is set, JLine outdents every closing bracket it inserts,
+     * even one that follows other text on its line. The variable is masked for such brackets, so
+     * only a bracket that follows nothing but indentation is outdented. This can be removed once
+     * JLine makes that check itself.
+     *
+     * @param reader the line reader whose closing bracket widgets are replaced
+     */
+    @PackageScope
+    static void keepSpacesBeforeClosingBrackets(LineReader reader) {
+        for (name in [LineReader.INSERT_CLOSE_CURLY, LineReader.INSERT_CLOSE_PAREN, LineReader.INSERT_CLOSE_SQUARE]) {
+            Widget original = reader.widgets[name]
+            reader.widgets[name] = { ->
+                String beforeCursor = reader.buffer.upToCursor()
+                String linePrefix = beforeCursor.substring(beforeCursor.lastIndexOf('\n') + 1)
+                if (linePrefix && linePrefix.isBlank()) return original.apply()
+
+                def indentation = reader.getVariable(LineReader.INDENTATION)
+                reader.setVariable(LineReader.INDENTATION, 0)
+                try {
+                    return original.apply()
+                } finally {
+                    reader.setVariable(LineReader.INDENTATION, indentation)
+                }
+            } as Widget
         }
     }
 
@@ -401,6 +432,7 @@ class Main {
             // widgets and console initialization
             new TailTipWidgets(reader, systemRegistry::commandDescription, 5, TipType.COMPLETER)
             new AutosuggestionWidgets(reader)
+            keepSpacesBeforeClosingBrackets(reader)
             KeyMap<Binding> keyMap = reader.keyMaps.get("main")
             keyMap.bind(new Reference(Widgets.TAILTIP_TOGGLE), KeyMap.alt("s"))
             keyMap.bind(new Reference(Widgets.AUTOSUGGEST_TOGGLE), KeyMap.alt("v"))
