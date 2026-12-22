@@ -139,6 +139,21 @@ public class StaticImportVisitor extends ClassCodeExpressionTransformer {
     }
 
     /**
+     * Transforms the member values of an annotation, then inlines the constants
+     * they refer to. A constant whose value refers to a class that was resolved
+     * after the annotation could not be inlined when the annotation was resolved.
+     *
+     * @param node the annotation being visited
+     */
+    @Override
+    protected void visitAnnotation(final AnnotationNode node) {
+        super.visitAnnotation(node);
+        for (Map.Entry<String, Expression> entry : node.getMembers().entrySet()) {
+            entry.setValue(transformInlineConstants(entry.getValue()));
+        }
+    }
+
+    /**
      * Rewrites expressions that may target statically imported members.
      *
      * @param exp the expression to transform
