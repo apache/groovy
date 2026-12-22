@@ -27,6 +27,7 @@ import org.apache.groovy.classgen.ModuleInfoAnnotations;
 import org.apache.groovy.classgen.ModuleInfoClassGenerator;
 import org.apache.groovy.classgen.ModuleInfoVerifier;
 import org.apache.groovy.control.ModuleInfoResolveVisitor;
+import org.apache.groovy.lang.annotation.Incubating;
 import org.codehaus.groovy.GroovyBugError;
 import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassHelper;
@@ -66,8 +67,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.security.CodeSource;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -78,6 +83,7 @@ import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -107,6 +113,15 @@ public class CompilationUnit extends ProcessingUnit {
 
     /** The classes generated during classgen. */
     private List<GroovyClass> generatedClasses = new ArrayList<>();
+
+    /** The non-class resources staged during compilation, keyed by validated path. */
+    private final Map<String, CompilationResource> generatedResources = new LinkedHashMap<>();
+
+    /** True once {@link #generatedResources} has been flushed by {@link Phases#OUTPUT}. */
+    private boolean resourcesFlushed;
+
+    /** True once resource output has started in the active {@link #compile(int)} call. */
+    private boolean outputResourcesClosed;
 
     private Deque<PhaseOperation>[] phaseOperations;
     private Deque<PhaseOperation>[] newPhaseOperations;
@@ -447,6 +462,49 @@ public class CompilationUnit extends ProcessingUnit {
         }
     }
 
+    /**
+     * Writes one generated non-class resource under {@link CompilerConfiguration#getTargetDirectory()}.
+     * Called during {@link Phases#OUTPUT} for each staged resource, after {@link #writeClassFile(GroovyClass)}
+     * and after all {@code OUTPUT} phase operations have run.
+     * <p>
+     * Matching {@link #writeClassFile(GroovyClass)}, writing a resource creates parent directories
+     * as needed, follows existing symbolic links, and replaces any file already at that path in
+     * the target directory (including output from an earlier build or a separate {@code javac} step).
+     * Does nothing when {@link CompilerConfiguration#getTargetDirectory()} is {@code null}. Joint
+     * compilation overrides this to keep outputs in memory when
+     * {@link CompilerConfiguration#isMemClassOutput()} is enabled.
+     *
+     * @param resource the generated resource
+     * @throws NullPointerException if {@code resource} is {@code null}
+     * @throws IOException          if the resource cannot be written or its normalized path escapes the target directory
+     * @since 7.0.0
+     */
+    @Incubating
+    protected void writeResource(final CompilationResource resource) throws IOException {
+        Objects.requireNonNull(resource, "resource");
+        File targetDir = getConfiguration().getTargetDirectory();
+        if (targetDir == null) {
+            return;
+        }
+        Path root = targetDir.toPath().toAbsolutePath();
+        Path output;
+        try {
+            output = root.resolve(resource.getPath());
+        } catch (InvalidPathException e) {
+            throw new IOException("Invalid resource path: " + resource.getPath(), e);
+        }
+        Path normalizedRoot = root.normalize();
+        Path normalizedOutput = output.normalize();
+        if (!normalizedOutput.startsWith(normalizedRoot) || normalizedOutput.equals(normalizedRoot)) {
+            throw new IOException("Resource path escapes target directory: " + resource.getPath());
+        }
+        Path parent = output.getParent();
+        if (parent != null && !Files.isDirectory(parent)) {
+            Files.createDirectories(parent);
+        }
+        Files.write(output, resource.getBytes());
+    }
+
     private void applyCompilationCustomizers() {
         for (CompilationCustomizer customizer : getConfiguration().getCompilationCustomizers()) {
             if (customizer instanceof CompilationUnitAware) {
@@ -554,6 +612,113 @@ public class CompilationUnit extends ProcessingUnit {
      */
     public List<GroovyClass> getClasses() {
         return generatedClasses;
+    }
+
+    /**
+     * Stages a generated non-class resource to be emitted during {@link Phases#OUTPUT}.
+     * Fails fast if another resource has already been registered for the same path in this
+     * compilation unit; use {@link #putResource(CompilationResource)} to explicitly replace
+     * a staged entry.
+     * <p>
+     * Staged resources are written only if compilation reaches resource output in
+     * {@link Phases#OUTPUT} without errors, leaving Groovy-staged resources unwritten when
+     * compilation fails before resource output begins or stops at a target phase earlier than
+     * {@link Phases#OUTPUT}. Disk output is non-transactional once writing begins (earlier
+     * writes remain on disk if a later write, {@code OUTPUT} progress callback, or
+     * {@link Phases#FINALIZATION} step fails), and in disk-mode joint compilation {@code javac}
+     * still writes its own outputs directly during {@link Phases#SEMANTIC_ANALYSIS}. When
+     * written to disk, a staged resource replaces any file already at that path in the target
+     * directory.
+     * <p>
+     * Registering a resource after a compilation has completed {@link Phases#OUTPUT} starts a new
+     * staging set and discards previously flushed resources. Registration is rejected while an
+     * active {@code compile} call is at or past {@link Phases#OUTPUT} resource writing.
+     *
+     * @param resource the resource to add
+     * @throws NullPointerException  if {@code resource} is {@code null}
+     * @throws IllegalStateException if a resource with the same path is already registered in the
+     *                               current staging set, or an active {@code compile} call is at
+     *                               or past {@link Phases#OUTPUT} resource writing
+     * @since 7.0.0
+     */
+    @Incubating
+    public void addResource(final CompilationResource resource) {
+        Objects.requireNonNull(resource, "resource");
+        ensureResourcesOpen(resource.getPath());
+        retireFlushedResources();
+        CompilationResource existing = generatedResources.putIfAbsent(resource.getPath(), resource);
+        if (existing != null) {
+            throw new IllegalStateException("Duplicate generated resource path: " + resource.getPath());
+        }
+    }
+
+    /**
+     * Stages a generated non-class resource, replacing any existing staged resource at the same path.
+     * <p>
+     * Staged resources are written only if compilation reaches resource output in
+     * {@link Phases#OUTPUT} without errors; disk output is non-transactional once writing
+     * begins and replaces any file already at that path in the target directory. Registering
+     * a resource after a compilation has completed {@link Phases#OUTPUT} starts a new staging
+     * set and discards previously flushed resources. Registration is rejected while an active
+     * {@code compile} call is at or past {@link Phases#OUTPUT} resource writing.
+     *
+     * @param resource the resource to store
+     * @return the resource replaced in the current staging set, or {@code null} if none
+     * @throws NullPointerException  if {@code resource} is {@code null}
+     * @throws IllegalStateException if an active {@code compile} call is at or past
+     *                               {@link Phases#OUTPUT} resource writing
+     * @since 7.0.0
+     */
+    @Incubating
+    public CompilationResource putResource(final CompilationResource resource) {
+        Objects.requireNonNull(resource, "resource");
+        ensureResourcesOpen(resource.getPath());
+        retireFlushedResources();
+        return generatedResources.put(resource.getPath(), resource);
+    }
+
+    /**
+     * Returns the staged generated resource for {@code path}, or {@code null} if none.
+     * This inspects only resources staged in this compilation unit, not pre-existing files
+     * in the target directory. Resources remain inspectable after {@link Phases#OUTPUT}
+     * completes until a new compilation or new resource registration starts on this unit.
+     *
+     * @param path relative resource path
+     * @return the staged resource, or {@code null}
+     * @throws NullPointerException if {@code path} is {@code null}
+     * @since 7.0.0
+     */
+    @Incubating
+    public CompilationResource getResource(final String path) {
+        Objects.requireNonNull(path, "path");
+        return generatedResources.get(path);
+    }
+
+    /**
+     * Returns an unmodifiable snapshot of the non-class resources staged in this compilation unit,
+     * in registration order. Resources remain inspectable after {@link Phases#OUTPUT} completes
+     * until a new compilation or new resource registration starts on this unit.
+     *
+     * @return an unmodifiable list of staged resources
+     * @since 7.0.0
+     */
+    @Incubating
+    public List<CompilationResource> getResources() {
+        return Collections.unmodifiableList(new ArrayList<>(generatedResources.values()));
+    }
+
+    private void ensureResourcesOpen(final String path) {
+        if (outputResourcesClosed) {
+            throw new IllegalStateException(
+                    "Cannot register generated resource once OUTPUT resource flushing has begun: " + path);
+        }
+    }
+
+    private void retireFlushedResources() {
+        if (resourcesFlushed) {
+            generatedResources.clear();
+            resourcesFlushed = false;
+        }
     }
 
     /**
@@ -840,43 +1005,58 @@ public class CompilationUnit extends ProcessingUnit {
         if (phase < Phases.SEMANTIC_ANALYSIS || phase >= Phases.OUTPUT || getErrorCollector().hasErrors()) {
             compiledClasses.clear();
         }
-        flushModuleInfoConflict();
-        gotoPhase(Phases.INITIALIZATION);
-        throughPhase = Math.min(throughPhase, Phases.ALL);
-
-        while (throughPhase >= phase && phase <= Phases.ALL) {
+        retireFlushedResources();
+        boolean previousClosed = outputResourcesClosed;
+        outputResourcesClosed = false;
+        try {
             flushModuleInfoConflict();
-            if (phase == Phases.CONVERSION) {
-                if (sources.size() > 1 && Boolean.TRUE.equals(configuration.getOptimizationOptions().get(CompilerConfiguration.PARALLEL_PARSE))) {
-                    buildASTsInParallel();
-                } else {
-                    sources.values().forEach(SourceUnit::buildAST);
+            gotoPhase(Phases.INITIALIZATION);
+            throughPhase = Math.min(throughPhase, Phases.ALL);
+
+            while (throughPhase >= phase && phase <= Phases.ALL) {
+                flushModuleInfoConflict();
+                if (phase == Phases.CONVERSION) {
+                    if (sources.size() > 1 && Boolean.TRUE.equals(configuration.getOptimizationOptions().get(CompilerConfiguration.PARALLEL_PARSE))) {
+                        buildASTsInParallel();
+                    } else {
+                        sources.values().forEach(SourceUnit::buildAST);
+                    }
+                }
+                try {
+                    processPhaseOperations(phase);
+                } catch (ResolveVisitor.Interrupt x) {
+                    assert !queuedSources.isEmpty();
+                }
+                if (dequeued()) {
+                    outputResourcesClosed = false;
+                    retireFlushedResources();
+                    continue; // bring new sources into phase
+                }
+
+                // Grab processing may have brought in new AST transforms into various phases, process them as well
+                processNewPhaseOperations(phase);
+
+                if (phase == Phases.OUTPUT) {
+                    writeResources();
+                }
+
+                ProgressCallback callback = getProgressCallback();
+                if (callback != null) callback.call(this, phase);
+                completePhase();
+                mark();
+
+                gotoPhase(phase + 1);
+
+                if (phase == Phases.CLASS_GENERATION) {
+                    getAST().getModules().forEach(ModuleNode::sortClasses);
                 }
             }
-            try {
-                processPhaseOperations(phase);
-            } catch (ResolveVisitor.Interrupt x) {
-                assert !queuedSources.isEmpty();
-            }
-            if (dequeued()) continue; // bring new sources into phase
 
-            // Grab processing may have brought in new AST transforms into various phases, process them as well
-            processNewPhaseOperations(phase);
-
-            ProgressCallback callback = getProgressCallback();
-            if (callback != null) callback.call(this, phase);
-            completePhase();
-            mark();
-
-            gotoPhase(phase + 1);
-
-            if (phase == Phases.CLASS_GENERATION) {
-                getAST().getModules().forEach(ModuleNode::sortClasses);
-            }
+            flushModuleInfoConflict();
+            getErrorCollector().failIfErrors();
+        } finally {
+            outputResourcesClosed = previousClosed;
         }
-
-        flushModuleInfoConflict();
-        getErrorCollector().failIfErrors();
     }
 
     /**
@@ -887,6 +1067,24 @@ public class CompilationUnit extends ProcessingUnit {
         if (conflict != null) {
             getErrorCollector().addErrorAndContinue(Message.create(conflict, this));
         }
+    }
+
+    private void writeResources() throws CompilationFailedException {
+        outputResourcesClosed = true;
+        if (generatedResources.isEmpty()) {
+            return;
+        }
+        getErrorCollector().failIfErrors();
+        for (CompilationResource resource : getResources()) {
+            try {
+                writeResource(resource);
+            } catch (IOException e) {
+                getErrorCollector().addError(Message.create(
+                        "Failed to write generated resource '" + resource.getPath() + "': " + e, this));
+            }
+        }
+        getErrorCollector().failIfErrors();
+        resourcesFlushed = true;
     }
 
     /**
