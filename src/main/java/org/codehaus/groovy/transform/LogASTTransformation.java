@@ -54,6 +54,7 @@ import java.util.List;
 import static org.apache.groovy.ast.tools.VisibilityUtils.getVisibility;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callThisX;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.classX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.fieldX;
@@ -234,7 +235,8 @@ public class LogASTTransformation extends AbstractASTTransformation implements C
 
                 Expression receiver;
                 if (inClosure) {
-                    receiver = propX(callThisX("getThisObject"), logFieldName); // GROOVY-11800
+                    // GROOVY-11800: bypass the closure's delegate; GROOVY-12921: a private field is not a property of a subclass instance
+                    receiver = propX(logNode.isStatic() ? classX(logNode.getOwner()) : callThisX("getThisObject"), logFieldName);
                     receiver.setType(logNode.getType());
                     mce.setObjectExpression(receiver);
                 } else {
