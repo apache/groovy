@@ -419,10 +419,29 @@ final class MemClassOutputClasspath {
             throw missing(path);
         }
         path = path.substring(prefix.length());
-        if (path.isEmpty() || path.charAt(0) == '/' || path.indexOf('\\') >= 0 || path.contains("..")) {
+        if (path.isEmpty() || path.charAt(0) == '/' || path.indexOf('\\') >= 0 || hasDotSegment(path)) {
             throw missing(path);
         }
         return path;
+    }
+
+    private static boolean hasDotSegment(final String path) {
+        int start = 0;
+        int len = path.length();
+        while (start <= len) {
+            int slash = path.indexOf('/', start);
+            int end = slash < 0 ? len : slash;
+            int segLen = end - start;
+            if ((segLen == 1 && path.charAt(start) == '.')
+                    || (segLen == 2 && path.charAt(start) == '.' && path.charAt(start + 1) == '.')) {
+                return true;
+            }
+            if (slash < 0) {
+                break;
+            }
+            start = slash + 1;
+        }
+        return false;
     }
 
     /**

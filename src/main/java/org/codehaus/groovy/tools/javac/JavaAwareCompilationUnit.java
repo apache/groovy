@@ -20,6 +20,7 @@ package org.codehaus.groovy.tools.javac;
 
 import groovy.lang.GroovyClassLoader;
 import org.apache.groovy.ast.ModuleInfoNode;
+import org.apache.groovy.lang.annotation.Incubating;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.GroovyClassVisitor;
 import org.codehaus.groovy.ast.ModuleNode;
@@ -27,6 +28,7 @@ import org.codehaus.groovy.classgen.GeneratorContext;
 import org.codehaus.groovy.control.AnnotationConstantsVisitor;
 import org.codehaus.groovy.control.ClassNodeResolver;
 import org.codehaus.groovy.control.CompilationFailedException;
+import org.codehaus.groovy.control.CompilationResource;
 import org.codehaus.groovy.control.CompilationUnit;
 import org.codehaus.groovy.control.CompiledClassIndex;
 import org.codehaus.groovy.control.CompilePhase;
@@ -55,6 +57,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -324,7 +327,9 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
             return;
         }
         for (String name : memClassBytes.keySet()) {
-            warnIfShadowed(name);
+            if (name.endsWith(".class")) {
+                warnIfShadowed(name);
+            }
         }
     }
 
@@ -399,6 +404,27 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
             return;
         }
         super.writeClassFile(groovyClass);
+    }
+
+    /**
+     * Keeps generated resources in memory when {@link CompilerConfiguration#isMemClassOutput()}
+     * is enabled (replacing any existing entry at the same path). Otherwise delegates to
+     * {@link CompilationUnit#writeResource(CompilationResource)} to write to the target directory.
+     *
+     * @param resource the generated resource
+     * @throws NullPointerException if {@code resource} is {@code null}
+     * @throws IOException          if the resource cannot be written
+     * @since 7.0.0
+     */
+    @Override
+    @Incubating
+    protected void writeResource(final CompilationResource resource) throws IOException {
+        Objects.requireNonNull(resource, "resource");
+        if (memClassBytes != null) {
+            memClassBytes.put(resource.getPath(), resource.getBytes());
+            return;
+        }
+        super.writeResource(resource);
     }
 
     private void addJavaOrGroovySource(final File file) {
