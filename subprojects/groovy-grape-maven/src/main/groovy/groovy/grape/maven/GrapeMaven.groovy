@@ -47,9 +47,11 @@ import org.eclipse.aether.resolution.DependencyRequest
 import org.eclipse.aether.resolution.DependencyResolutionException
 import org.eclipse.aether.spi.connector.checksum.ChecksumPolicyProvider
 import org.eclipse.aether.supplier.RepositorySystemSupplier
+import org.eclipse.aether.supplier.SessionBuilderSupplier
 import org.eclipse.aether.transfer.AbstractTransferListener
 import org.eclipse.aether.transfer.TransferEvent
 import org.eclipse.aether.util.graph.selector.AndDependencySelector
+import org.eclipse.aether.util.graph.selector.ExclusionDependencySelector
 import org.eclipse.aether.util.repository.SimpleArtifactDescriptorPolicy
 
 import java.lang.reflect.Field
@@ -446,6 +448,7 @@ class GrapeMaven implements GrapeEngine {
             // Extract exclusions from args if provided by @GrabExclude
             List<Map<String, String>> exclusions = (List<Map<String, String>>) args.get('excludes') ?: []
 
+            SessionBuilderSupplier mavenDefaults = new SessionBuilderSupplier(system)
             try (RepositorySystemSession.CloseableSession session = system
                 .createSessionBuilder()
                 .withLocalRepositories(localRepos)
@@ -458,8 +461,13 @@ class GrapeMaven implements GrapeEngine {
                 .setChecksumPolicy(checksumPolicy)
                 .setDependencySelector(new AndDependencySelector(
                     ScopeDependencySelector.legacy(['compile', 'runtime'], ['test']),
-                    OptionalDependencySelector.fromRoot()
+                    OptionalDependencySelector.fromRoot(),
+                    new ExclusionDependencySelector() // the <exclusions> of POMs
                 ))
+                // as a Maven build does: the grabbed artifact's dependencyManagement applies to its transitive
+                // dependencies, then one version of each is used, the nearest, or else every version is returned
+                .setDependencyManager(mavenDefaults.dependencyManager)
+                .setDependencyGraphTransformer(mavenDefaults.dependencyGraphTransformer)
                 .setRepositoryListener(hasProgressListeners() ? createRepositoryListener() : null)
                 .setTransferListener(hasProgressListeners() ? createTransferListener() : null)
                 .setArtifactDescriptorPolicy(new SimpleArtifactDescriptorPolicy(true, true))
