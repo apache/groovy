@@ -65,12 +65,16 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.CodeSource;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -82,11 +86,13 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BinaryOperator;
 
 import static org.codehaus.groovy.transform.sc.StaticCompilationMetadataKeys.DYNAMIC_OUTER_NODE_CALLBACK;
 
@@ -115,13 +121,16 @@ public class CompilationUnit extends ProcessingUnit {
     private List<GroovyClass> generatedClasses = new ArrayList<>();
 
     /** The non-class resources staged during compilation, keyed by validated path. */
-    private final Map<String, CompilationResource> generatedResources = new LinkedHashMap<>();
+    private final Map<String, StagedResource> generatedResources = new LinkedHashMap<>();
 
     /** True once {@link #generatedResources} has been flushed by {@link Phases#OUTPUT}. */
     private boolean resourcesFlushed;
 
     /** True once resource output has started in the active {@link #compile(int)} call. */
     private boolean outputResourcesClosed;
+
+    /** Guard against re-entrant staging mutations from inside a resource merger callback. */
+    private boolean foldingResources;
 
     private Deque<PhaseOperation>[] phaseOperations;
     private Deque<PhaseOperation>[] newPhaseOperations;
@@ -486,23 +495,154 @@ public class CompilationUnit extends ProcessingUnit {
         if (targetDir == null) {
             return;
         }
-        Path root = targetDir.toPath().toAbsolutePath();
-        Path output;
-        try {
-            output = root.resolve(resource.getPath());
-        } catch (InvalidPathException e) {
-            throw new IOException("Invalid resource path: " + resource.getPath(), e);
-        }
-        Path normalizedRoot = root.normalize();
-        Path normalizedOutput = output.normalize();
-        if (!normalizedOutput.startsWith(normalizedRoot) || normalizedOutput.equals(normalizedRoot)) {
-            throw new IOException("Resource path escapes target directory: " + resource.getPath());
-        }
+        Path output = resolveTargetResourcePath(targetDir, resource.getPath());
         Path parent = output.getParent();
         if (parent != null && !Files.isDirectory(parent)) {
             Files.createDirectories(parent);
         }
         Files.write(output, resource.getBytes());
+    }
+
+    /**
+     * Reads existing non-class resource bytes already present in the output destination for
+     * {@code path}, or returns {@code null} if absent.
+     * <p>
+     * Unlike {@link #getResource(String)}, which inspects only resources staged in this
+     * compilation unit, this method reads pre-existing output (for example, a file written by
+     * an earlier build or by {@code javac} in a separate step or joint compilation). Matching
+     * {@link #writeResource(CompilationResource)}, disk mode follows existing symbolic links,
+     * returns {@code null} when {@link CompilerConfiguration#getTargetDirectory()} is
+     * {@code null} or the file does not exist, and throws {@link IOException} if {@code path}
+     * targets an existing directory, a dangling symbolic link, or cannot be read. Joint
+     * compilation overrides the backend lookup to read strictly from the active
+     * {@code MEM_CLASS_OUTPUT} stage when in-memory class output is enabled.
+     * <p>
+     * The returned array is a point-in-time snapshot (defensively copied): in joint compilation,
+     * calls made before {@code javac} runs during {@link Phases#SEMANTIC_ANALYSIS} cannot see
+     * {@code javac}'s output, and files on disk may come from a previous non-clean build.
+     * Transforms that need to combine their output with existing entries should use
+     * {@link #mergeResource(CompilationResource, BinaryOperator)} rather than calling this
+     * method followed by {@link #putResource(CompilationResource)} (which still conflicts with
+     * same-compilation {@code javac} writes in joint mode).
+     *
+     * @param path relative forward-slash resource path
+     * @return a fresh copy of the existing resource bytes, or {@code null} if absent
+     * @throws NullPointerException     if {@code path} is {@code null}
+     * @throws IllegalArgumentException if {@code path} is not a valid relative resource path
+     * @throws IOException              if the path targets a directory or dangling symbolic link,
+     *                                  its normalized path escapes the target directory, or it cannot be read
+     * @since 7.0.0
+     */
+    @Incubating
+    public final byte[] readExistingResource(final String path) throws IOException {
+        String validated = CompilationResource.validatePath(path);
+        byte[] bytes = readExistingResourceBytes(validated);
+        return bytes == null ? null : bytes.clone();
+    }
+
+    /**
+     * Backend hook for {@link #readExistingResource(String)}. Called with a validated relative
+     * resource path.
+     * <p>
+     * The default implementation reads from {@link CompilerConfiguration#getTargetDirectory()},
+     * returning {@code null} when the target directory is {@code null} or the file does not
+     * exist, and throwing {@link IOException} if the destination is a directory or cannot be
+     * read. Subclasses such as {@code JavaAwareCompilationUnit} override this to read from an
+     * active in-memory output stage.
+     *
+     * @param path validated relative forward-slash resource path
+     * @return the existing bytes, or {@code null} if absent
+     * @throws IOException if the resource cannot be read or targets a directory
+     * @since 7.0.0
+     */
+    @Incubating
+    protected byte[] readExistingResourceBytes(final String path) throws IOException {
+        File targetDir = getConfiguration().getTargetDirectory();
+        if (targetDir == null) {
+            return null;
+        }
+        Path output = resolveTargetResourcePath(targetDir, path);
+        if (Files.notExists(output) && Files.notExists(output, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        if (Files.isDirectory(output)) {
+            throw new IOException("Resource path targets a directory: " + path);
+        }
+        return Files.readAllBytes(output);
+    }
+
+    /**
+     * Reports whether staged resources are written to {@link CompilerConfiguration#getTargetDirectory()}
+     * on disk rather than an in-memory store. Subclasses that redirect resource output away from
+     * disk override this to return {@code false}.
+     *
+     * @return {@code true} when resource output targets the filesystem
+     * @since 7.0.0
+     */
+    @Incubating
+    protected boolean isDiskResourceOutput() {
+        return getConfiguration().getTargetDirectory() != null;
+    }
+
+    /**
+     * Reports whether every staged contribution currently registered for {@code path} opted into
+     * merging via {@link #mergeResource(CompilationResource, BinaryOperator)}.
+     *
+     * @param path relative resource path
+     * @return {@code true} if {@code path} is staged and every contribution opted into merging
+     * @throws NullPointerException if {@code path} is {@code null}
+     * @since 7.0.0
+     */
+    @Incubating
+    protected boolean isMergedResource(final String path) {
+        Objects.requireNonNull(path, "path");
+        StagedResource staged = generatedResources.get(path);
+        return staged != null && staged.isOptedIntoExternalMerge();
+    }
+
+    /**
+     * Returns an unmodifiable view of the validated paths currently staged in this compilation
+     * unit, in registration order, without folding pending merge contributions.
+     *
+     * @return an unmodifiable set of staged resource paths
+     * @since 7.0.0
+     */
+    @Incubating
+    protected Set<String> getStagedResourcePaths() {
+        return Collections.unmodifiableSet(generatedResources.keySet());
+    }
+
+    /**
+     * Validates staged resources before class files are written at the start of
+     * {@link Phases#OUTPUT}, and again immediately before resource output begins.
+     * <p>
+     * The default implementation rejects case-insensitive filesystem alias collisions between
+     * distinct staged resource paths when writing to disk. Subclasses such as
+     * {@code JavaAwareCompilationUnit} override this (calling {@code super}) to detect clashes
+     * against resources written by an external Java compiler during the same compilation.
+     *
+     * @throws CompilationFailedException if a resource conflict is detected
+     * @since 7.0.0
+     */
+    @Incubating
+    protected void validateResourcesBeforeOutput() throws CompilationFailedException {
+        checkStagedDiskAliases();
+    }
+
+    private static Path resolveTargetResourcePath(final File targetDir, final String resourcePath) throws IOException {
+        Path root = targetDir.toPath().toAbsolutePath();
+        Path output;
+        try {
+            output = root.resolve(resourcePath);
+        } catch (InvalidPathException e) {
+            throw new IOException("Invalid resource path: " + resourcePath, e);
+        }
+        Path normalizedRoot = root.normalize();
+        Path normalizedOutput = output.normalize();
+        if (!normalizedOutput.startsWith(normalizedRoot) || normalizedOutput.equals(normalizedRoot)) {
+            throw new IOException("Resource path escapes target directory: " + resourcePath);
+        }
+        return output;
     }
 
     private void applyCompilationCustomizers() {
@@ -616,9 +756,10 @@ public class CompilationUnit extends ProcessingUnit {
 
     /**
      * Stages a generated non-class resource to be emitted during {@link Phases#OUTPUT}.
-     * Fails fast if another resource has already been registered for the same path in this
-     * compilation unit; use {@link #putResource(CompilationResource)} to explicitly replace
-     * a staged entry.
+     * Fails fast if another resource (including a pending {@link #mergeResource} contribution)
+     * has already been registered for the same path in this compilation unit; use
+     * {@link #putResource(CompilationResource)} to explicitly replace a staged entry or
+     * {@link #mergeResource(CompilationResource, BinaryOperator)} to combine contributions.
      * <p>
      * Staged resources are written only if compilation reaches resource output in
      * {@link Phases#OUTPUT} without errors, leaving Groovy-staged resources unwritten when
@@ -626,9 +767,11 @@ public class CompilationUnit extends ProcessingUnit {
      * {@link Phases#OUTPUT}. Disk output is non-transactional once writing begins (earlier
      * writes remain on disk if a later write, {@code OUTPUT} progress callback, or
      * {@link Phases#FINALIZATION} step fails), and in disk-mode joint compilation {@code javac}
-     * still writes its own outputs directly during {@link Phases#SEMANTIC_ANALYSIS}. When
-     * written to disk, a staged resource replaces any file already at that path in the target
-     * directory.
+     * still writes its own outputs directly during {@link Phases#SEMANTIC_ANALYSIS}. In a plain
+     * {@code CompilationUnit}, writing a staged resource to disk replaces any pre-existing file
+     * at that path (including output from an earlier build or a separate {@code javac} step); in
+     * joint compilation, clashing with a resource written by {@code javac} during the same
+     * compilation fails unless every staged contribution opted into {@link #mergeResource}.
      * <p>
      * Registering a resource after a compilation has completed {@link Phases#OUTPUT} starts a new
      * staging set and discards previously flushed resources. Registration is rejected while an
@@ -646,24 +789,33 @@ public class CompilationUnit extends ProcessingUnit {
         Objects.requireNonNull(resource, "resource");
         ensureResourcesOpen(resource.getPath());
         retireFlushedResources();
-        CompilationResource existing = generatedResources.putIfAbsent(resource.getPath(), resource);
-        if (existing != null) {
+        if (generatedResources.containsKey(resource.getPath())) {
             throw new IllegalStateException("Duplicate generated resource path: " + resource.getPath());
         }
+        generatedResources.put(resource.getPath(), StagedResource.direct(resource));
     }
 
     /**
-     * Stages a generated non-class resource, replacing any existing staged resource at the same path.
+     * Stages a generated non-class resource, replacing any existing staged resource or pending
+     * {@link #mergeResource} contributions at the same path and clearing any prior merge opt-in.
      * <p>
      * Staged resources are written only if compilation reaches resource output in
      * {@link Phases#OUTPUT} without errors; disk output is non-transactional once writing
-     * begins and replaces any file already at that path in the target directory. Registering
-     * a resource after a compilation has completed {@link Phases#OUTPUT} starts a new staging
-     * set and discards previously flushed resources. Registration is rejected while an active
+     * begins. In a plain {@code CompilationUnit}, writing to disk replaces any pre-existing file
+     * at that path; in joint compilation, clashing with a resource written by {@code javac}
+     * during the same compilation always fails — register every contribution with
+     * {@link #mergeResource(CompilationResource, BinaryOperator)} instead. Registering a resource
+     * after a compilation has completed {@link Phases#OUTPUT} starts a new staging set and
+     * discards previously flushed resources. Registration is rejected while an active
      * {@code compile} call is at or past {@link Phases#OUTPUT} resource writing.
+     * <p>
+     * If the replaced entry had multiple pending {@link #mergeResource} contributions, this method
+     * folds them to produce the returned preview (returning {@code null} if folding the discarded
+     * contributions fails, while still installing {@code resource}).
      *
      * @param resource the resource to store
-     * @return the resource replaced in the current staging set, or {@code null} if none
+     * @return the resource replaced in the current staging set, or {@code null} if none (or if a
+     *         discarded pending merge could not be folded)
      * @throws NullPointerException  if {@code resource} is {@code null}
      * @throws IllegalStateException if an active {@code compile} call is at or past
      *                               {@link Phases#OUTPUT} resource writing
@@ -674,14 +826,72 @@ public class CompilationUnit extends ProcessingUnit {
         Objects.requireNonNull(resource, "resource");
         ensureResourcesOpen(resource.getPath());
         retireFlushedResources();
-        return generatedResources.put(resource.getPath(), resource);
+        StagedResource previous = generatedResources.put(resource.getPath(), StagedResource.direct(resource));
+        if (previous == null) {
+            return null;
+        }
+        try {
+            return foldPreview(previous);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Stages a generated non-class resource contribution to be merged during {@link Phases#OUTPUT}.
+     * <p>
+     * Merging is deferred until {@link Phases#OUTPUT} resource writing so no output I/O occurs
+     * during AST phases and contributions registered before or after {@code javac} runs in joint
+     * compilation all combine cleanly. At output time, if every contribution at
+     * {@code resource.getPath()} was registered via {@code mergeResource}, any pre-existing
+     * baseline from {@link #readExistingResource(String)} is read once and each contribution is
+     * folded in registration order using its own {@code merger}. Mergers are never invoked with
+     * {@code null}: when neither an external baseline nor a prior contribution exists, the first
+     * contribution is used as-is; returning {@code null} from a merger fails compilation.
+     * <p>
+     * Mergers must be pure, idempotent, and must not mutate staged resources, because on
+     * non-clean builds the baseline read from disk may already contain output from a previous
+     * build (merging preserves existing contributions and performs no automatic stale-entry
+     * removal). Merging over an external baseline produces {@link ResourceOrigin#unknown()};
+     * staged-only merges union originating class sets internally (remaining {@code unknown()} if
+     * any contributor is unknown).
+     * <p>
+     * Calling {@link #addResource(CompilationResource)} after {@code mergeResource} on the same
+     * path throws {@link IllegalStateException}. Calling {@link #putResource(CompilationResource)}
+     * discards all pending contributions and revokes external merge opt-in. Calling
+     * {@code mergeResource} after {@code addResource} or {@code putResource} folds onto the
+     * staged Groovy bytes without opting into external {@code javac} merging.
+     *
+     * @param resource the resource contribution to merge
+     * @param merger   idempotent function combining {@code (existingBytes, incomingBytes)}
+     * @throws NullPointerException  if {@code resource} or {@code merger} is {@code null}
+     * @throws IllegalStateException if an active {@code compile} call is at or past
+     *                               {@link Phases#OUTPUT} resource writing
+     * @see CompilationResource#mergeServiceEntries()
+     * @since 7.0.0
+     */
+    @Incubating
+    public void mergeResource(final CompilationResource resource, final BinaryOperator<byte[]> merger) {
+        Objects.requireNonNull(resource, "resource");
+        Objects.requireNonNull(merger, "merger");
+        ensureResourcesOpen(resource.getPath());
+        retireFlushedResources();
+        StagedResource existing = generatedResources.get(resource.getPath());
+        if (existing == null) {
+            generatedResources.put(resource.getPath(), StagedResource.merged(resource, merger));
+        } else {
+            existing.appendMerge(resource, merger);
+        }
     }
 
     /**
      * Returns the staged generated resource for {@code path}, or {@code null} if none.
-     * This inspects only resources staged in this compilation unit, not pre-existing files
-     * in the target directory. Resources remain inspectable after {@link Phases#OUTPUT}
-     * completes until a new compilation or new resource registration starts on this unit.
+     * Before {@link Phases#OUTPUT}, this inspects only resources staged in this compilation unit
+     * (folding any pending {@link #mergeResource} contributions without reading pre-existing
+     * external output; note that folding may invoke pending mergers early and propagate their
+     * runtime exceptions). After {@link Phases#OUTPUT} completes, it returns the final flushed
+     * resource (including any merged external baseline) until a new compilation or new resource
+     * registration starts on this unit.
      *
      * @param path relative resource path
      * @return the staged resource, or {@code null}
@@ -691,23 +901,52 @@ public class CompilationUnit extends ProcessingUnit {
     @Incubating
     public CompilationResource getResource(final String path) {
         Objects.requireNonNull(path, "path");
-        return generatedResources.get(path);
+        StagedResource staged = generatedResources.get(path);
+        return staged == null ? null : foldPreview(staged);
     }
 
     /**
      * Returns an unmodifiable snapshot of the non-class resources staged in this compilation unit,
-     * in registration order. Resources remain inspectable after {@link Phases#OUTPUT} completes
-     * until a new compilation or new resource registration starts on this unit.
+     * in registration order. Before {@link Phases#OUTPUT}, pending {@link #mergeResource}
+     * contributions are folded without reading external output; after {@link Phases#OUTPUT}
+     * completes, the flushed resources remain inspectable until a new compilation or new resource
+     * registration starts on this unit.
      *
      * @return an unmodifiable list of staged resources
      * @since 7.0.0
      */
     @Incubating
     public List<CompilationResource> getResources() {
-        return Collections.unmodifiableList(new ArrayList<>(generatedResources.values()));
+        List<CompilationResource> result = new ArrayList<>(generatedResources.size());
+        for (StagedResource staged : generatedResources.values()) {
+            result.add(foldPreview(staged));
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    private CompilationResource foldPreview(final StagedResource staged) {
+        if (staged.flushed != null) {
+            return staged.flushed;
+        }
+        if (staged.stagedPreview != null) {
+            return staged.stagedPreview;
+        }
+        boolean previousFolding = foldingResources;
+        foldingResources = true;
+        try {
+            CompilationResource preview = staged.fold(null);
+            staged.stagedPreview = preview;
+            return preview;
+        } finally {
+            foldingResources = previousFolding;
+        }
     }
 
     private void ensureResourcesOpen(final String path) {
+        if (foldingResources) {
+            throw new IllegalStateException(
+                    "Cannot modify staged resources while folding generated resource: " + path);
+        }
         if (outputResourcesClosed) {
             throw new IllegalStateException(
                     "Cannot register generated resource once OUTPUT resource flushing has begun: " + path);
@@ -1022,6 +1261,9 @@ public class CompilationUnit extends ProcessingUnit {
                         sources.values().forEach(SourceUnit::buildAST);
                     }
                 }
+                if (phase == Phases.OUTPUT && !generatedResources.isEmpty()) {
+                    validateResourcesBeforeOutput();
+                }
                 try {
                     processPhaseOperations(phase);
                 } catch (ResolveVisitor.Interrupt x) {
@@ -1075,9 +1317,62 @@ public class CompilationUnit extends ProcessingUnit {
             return;
         }
         getErrorCollector().failIfErrors();
-        for (CompilationResource resource : getResources()) {
+        validateResourcesBeforeOutput();
+        List<CompilationResource> resolvedToWrite = new ArrayList<>(generatedResources.size());
+        for (StagedResource staged : generatedResources.values()) {
+            byte[] baseline = null;
+            if (staged.isOptedIntoExternalMerge()) {
+                try {
+                    baseline = readExistingResource(staged.path);
+                } catch (IOException e) {
+                    getErrorCollector().addError(Message.create(
+                            "Failed to read existing resource '" + staged.path + "': " + e, this));
+                    continue;
+                }
+            }
+            boolean previousFolding = foldingResources;
+            foldingResources = true;
+            try {
+                resolvedToWrite.add(staged.fold(baseline));
+            } catch (RuntimeException e) {
+                Throwable cause = e instanceof UncheckedIOException && e.getCause() != null ? e.getCause() : e;
+                getErrorCollector().addError(Message.create(
+                        "Failed to merge generated resource '" + staged.path + "': " + cause, this));
+            } finally {
+                foldingResources = previousFolding;
+            }
+        }
+        getErrorCollector().failIfErrors();
+        File targetDir = isDiskResourceOutput() ? getConfiguration().getTargetDirectory() : null;
+        List<Map.Entry<String, Path>> writtenDiskPaths = targetDir != null ? new ArrayList<>(resolvedToWrite.size()) : null;
+        for (CompilationResource resource : resolvedToWrite) {
+            Path diskDestination = null;
+            if (writtenDiskPaths != null) {
+                try {
+                    diskDestination = resolveTargetResourcePath(targetDir, resource.getPath());
+                    String aliased = findWrittenDiskAlias(diskDestination, writtenDiskPaths);
+                    if (aliased != null) {
+                        getErrorCollector().addError(Message.create(
+                                "Generated resource '" + resource.getPath() + "' conflicts with staged resource '" + aliased
+                                        + "' targeting the same file", this));
+                        continue;
+                    }
+                } catch (IOException e) {
+                    getErrorCollector().addError(Message.create(
+                            "Failed to write generated resource '" + resource.getPath() + "': " + e, this));
+                    continue;
+                }
+            }
             try {
                 writeResource(resource);
+                StagedResource staged = generatedResources.get(resource.getPath());
+                if (staged != null) {
+                    staged.flushed = resource;
+                    staged.stagedPreview = resource;
+                }
+                if (writtenDiskPaths != null && diskDestination != null && Files.exists(diskDestination)) {
+                    writtenDiskPaths.add(Map.entry(resource.getPath(), diskDestination));
+                }
             } catch (IOException e) {
                 getErrorCollector().addError(Message.create(
                         "Failed to write generated resource '" + resource.getPath() + "': " + e, this));
@@ -1085,6 +1380,205 @@ public class CompilationUnit extends ProcessingUnit {
         }
         getErrorCollector().failIfErrors();
         resourcesFlushed = true;
+    }
+
+    private static String findWrittenDiskAlias(final Path candidate, final List<Map.Entry<String, Path>> writtenDiskPaths) {
+        if (!Files.exists(candidate)) {
+            return null;
+        }
+        for (Map.Entry<String, Path> written : writtenDiskPaths) {
+            try {
+                if (Files.isSameFile(candidate, written.getValue())) {
+                    return written.getKey();
+                }
+            } catch (IOException ignored) {
+                // Ignore incomparable paths
+            }
+        }
+        return null;
+    }
+
+    private void checkStagedDiskAliases() throws CompilationFailedException {
+        File targetDir = getConfiguration().getTargetDirectory();
+        if (targetDir == null || !isDiskResourceOutput() || generatedResources.size() < 2) {
+            return;
+        }
+        Map<String, String> byFoldedKey = new HashMap<>(generatedResources.size());
+        List<String[]> collisions = null;
+        for (String path : generatedResources.keySet()) {
+            String key = Normalizer.normalize(path, Normalizer.Form.NFD).toLowerCase(Locale.ROOT);
+            String existing = byFoldedKey.putIfAbsent(key, path);
+            if (existing != null) {
+                if (collisions == null) {
+                    collisions = new ArrayList<>();
+                }
+                collisions.add(new String[]{existing, path});
+            }
+        }
+        if (collisions == null) {
+            return;
+        }
+        for (String[] pair : collisions) {
+            if (pathsAliasOnDisk(targetDir, pair[0], pair[1])) {
+                getErrorCollector().addErrorAndContinue(Message.create(
+                        "Generated resource '" + pair[1] + "' conflicts with staged resource '" + pair[0]
+                                + "' targeting the same file on a case-insensitive filesystem",
+                        this));
+            }
+        }
+        getErrorCollector().failIfErrors();
+    }
+
+    private static boolean pathsAliasOnDisk(final File targetDir, final String firstPath, final String secondPath) {
+        try {
+            Path p1 = resolveTargetResourcePath(targetDir, firstPath);
+            Path p2 = resolveTargetResourcePath(targetDir, secondPath);
+            if (Files.exists(p1) && Files.exists(p2)) {
+                return Files.isSameFile(p1, p2);
+            }
+            Path existing = deepestExistingAncestor(p1.getParent());
+            return existing != null && isCaseInsensitiveDirectory(existing);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static Path deepestExistingAncestor(final Path start) {
+        Path current = start;
+        while (current != null && !Files.exists(current)) {
+            current = current.getParent();
+        }
+        return current;
+    }
+
+    private static boolean isCaseInsensitiveDirectory(final Path existingDir) {
+        try {
+            Path real = existingDir.toRealPath();
+            FileStore rootStore = Files.getFileStore(real);
+            Path current = real;
+            while (current != null && Files.exists(current)) {
+                Path parent = current.getParent();
+                if (parent == null || !Files.getFileStore(parent).equals(rootStore)) {
+                    break;
+                }
+                Path fileName = current.getFileName();
+                if (fileName != null) {
+                    String toggled = toggleFirstAsciiLetter(fileName.toString());
+                    if (toggled != null) {
+                        Path candidate = parent.resolve(toggled);
+                        return Files.exists(candidate) && Files.isSameFile(current, candidate);
+                    }
+                }
+                current = parent;
+            }
+        } catch (IOException ignored) {
+            // Fall through conservatively
+        }
+        return false;
+    }
+
+    private static String toggleFirstAsciiLetter(final String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                return name.substring(0, i) + Character.toUpperCase(c) + name.substring(i + 1);
+            }
+            if (c >= 'A' && c <= 'Z') {
+                return name.substring(0, i) + Character.toLowerCase(c) + name.substring(i + 1);
+            }
+        }
+        return null;
+    }
+
+    private static final class ResourceContribution {
+        private final CompilationResource resource;
+        private final BinaryOperator<byte[]> merger;
+
+        private ResourceContribution(final CompilationResource resource, final BinaryOperator<byte[]> merger) {
+            this.resource = resource;
+            this.merger = merger;
+        }
+    }
+
+    private static final class StagedResource {
+        private final String path;
+        private final List<ResourceContribution> contributions = new ArrayList<>(2);
+        private CompilationResource stagedPreview;
+        private CompilationResource flushed;
+        private boolean folding;
+
+        private StagedResource(final CompilationResource initial, final BinaryOperator<byte[]> merger) {
+            this.path = initial.getPath();
+            this.contributions.add(new ResourceContribution(initial, merger));
+            this.stagedPreview = initial;
+        }
+
+        private static StagedResource direct(final CompilationResource resource) {
+            return new StagedResource(resource, null);
+        }
+
+        private static StagedResource merged(final CompilationResource resource, final BinaryOperator<byte[]> merger) {
+            return new StagedResource(resource, merger);
+        }
+
+        private boolean isOptedIntoExternalMerge() {
+            for (ResourceContribution contribution : contributions) {
+                if (contribution.merger == null) {
+                    return false;
+                }
+            }
+            return !contributions.isEmpty();
+        }
+
+        private void appendMerge(final CompilationResource contribution, final BinaryOperator<byte[]> merger) {
+            contributions.add(new ResourceContribution(contribution, merger));
+            stagedPreview = null;
+            flushed = null;
+        }
+
+        private CompilationResource fold(final byte[] externalBaseline) {
+            if (folding) {
+                throw new IllegalStateException("Re-entrant fold of generated resource: " + path);
+            }
+            if (externalBaseline == null && contributions.size() == 1) {
+                return contributions.get(0).resource;
+            }
+            folding = true;
+            try {
+                byte[] current = externalBaseline;
+                boolean unknownOrigin = externalBaseline != null;
+                Set<String> origins = unknownOrigin ? null : new LinkedHashSet<>();
+
+                for (ResourceContribution contribution : contributions) {
+                    CompilationResource res = contribution.resource;
+                    if (!unknownOrigin) {
+                        Set<String> classes = res.getOrigin().getOriginatingClasses();
+                        if (classes.isEmpty()) {
+                            unknownOrigin = true;
+                            origins = null;
+                        } else {
+                            origins.addAll(classes);
+                        }
+                    }
+                    byte[] incoming = res.getBytes();
+                    if (current == null) {
+                        current = incoming;
+                    } else if (contribution.merger == null) {
+                        current = incoming;
+                    } else {
+                        byte[] merged = contribution.merger.apply(current.clone(), incoming);
+                        if (merged == null) {
+                            throw new IllegalStateException("Resource merger returned null for '" + path + "'");
+                        }
+                        current = merged;
+                    }
+                }
+                ResourceOrigin finalOrigin = unknownOrigin ? ResourceOrigin.unknown() : ResourceOrigin.of(origins);
+                return new CompilationResource(path, current, finalOrigin);
+            } finally {
+                folding = false;
+            }
+        }
     }
 
     /**
