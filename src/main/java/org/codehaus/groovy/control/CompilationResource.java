@@ -159,10 +159,10 @@ public final class CompilationResource {
      * normalized across {@code \r\n}, {@code \n}, and {@code \r}; blank lines are omitted;
      * provider entries are deduplicated in first-seen order using the trimmed text before any
      * {@code #} comment delimiter; all full-line comments from {@code existing} are preserved
-     * verbatim (preserving multi-line license headers with repeated {@code #} lines) while
-     * incoming comment lines already present in {@code existing} are skipped so repeated
-     * rebuilds remain idempotent. Non-empty results are encoded as UTF-8 joined by {@code \n}
-     * with a trailing {@code \n}.
+     * (trimmed), in order (preserving multi-line license headers with repeated {@code #} lines),
+     * while incoming comment lines are deduplicated line-by-line against {@code existing} so
+     * repeated rebuilds remain idempotent. Non-empty results are encoded as UTF-8 joined by
+     * {@code \n} with a trailing {@code \n}.
      * <p>
      * <strong>Do not use this merger for properties-format files</strong>, including Groovy's
      * {@code org.codehaus.groovy.runtime.ExtensionModule} descriptor (which uses properties

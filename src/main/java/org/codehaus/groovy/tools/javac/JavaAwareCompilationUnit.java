@@ -63,6 +63,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -101,6 +102,7 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     private MemClassOutputClasspath.Store memOutput;
     private Map<String, byte[]> memClassBytes;
     private final Set<String> javacWrittenResources = new LinkedHashSet<>();
+    private final Set<String> explicitJavaResources = new LinkedHashSet<>();
     private boolean javacResourcesSealed;
 
     /**
@@ -265,6 +267,7 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         if (getPhase() < Phases.SEMANTIC_ANALYSIS || getPhase() > Phases.OUTPUT || getErrorCollector().hasErrors()) {
             synchronized (javacWrittenResources) {
                 javacWrittenResources.clear();
+                explicitJavaResources.clear();
                 javacResourcesSealed = false;
             }
         }
@@ -445,6 +448,7 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
                                 + "' after output resource validation has begun");
             }
             javacWrittenResources.add(validated);
+            explicitJavaResources.add(validated);
         }
     }
 
@@ -517,18 +521,16 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
             writtenResources = new LinkedHashSet<>(javacWrittenResources);
         }
         Path targetRoot = diskResourceRoot();
-        Map<String, Path> existingJavacFiles = resolveExistingJavacDiskFiles(targetRoot, writtenResources);
+        ExistingJavacFiles existingJavacFiles = resolveExistingJavacDiskFiles(targetRoot, writtenResources);
         boolean hasConflict = false;
         for (String stagedPath : getStagedResourcePaths()) {
-            if (writtenResources.contains(stagedPath)) {
-                if (!isMergedResource(stagedPath)) {
-                    hasConflict = true;
-                    getErrorCollector().addErrorAndContinue(Message.create(
-                            "Generated resource '" + stagedPath
-                                    + "' conflicts with a resource already produced during joint compilation"
-                                    + "; use mergeResource to combine them",
-                            this));
-                }
+            if (writtenResources.contains(stagedPath) && !isMergedResource(stagedPath)) {
+                hasConflict = true;
+                getErrorCollector().addErrorAndContinue(Message.create(
+                        "Generated resource '" + stagedPath
+                                + "' conflicts with a resource already produced during joint compilation"
+                                + "; use mergeResource to combine them",
+                        this));
                 continue;
             }
             String aliasedJavacPath = findAliasedJavacResource(stagedPath, targetRoot, existingJavacFiles);
@@ -556,26 +558,46 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         return JavacJavaCompiler.canonicalPathThroughExistingAncestor(targetDir.toPath());
     }
 
-    private Map<String, Path> resolveExistingJavacDiskFiles(final Path targetRoot, final Set<String> writtenResources) {
+    private ExistingJavacFiles resolveExistingJavacDiskFiles(final Path targetRoot, final Set<String> writtenResources) {
         if (targetRoot == null) {
-            return Map.of();
+            return ExistingJavacFiles.EMPTY;
         }
-        Map<String, Path> existing = new LinkedHashMap<>(writtenResources.size());
+        Map<Object, List<String>> byFileKey = new LinkedHashMap<>();
+        List<Map.Entry<String, Path>> withoutFileKey = null;
+        List<Map.Entry<String, Path>> allFiles = null;
         for (String javacPath : writtenResources) {
             try {
                 Path resolved = targetRoot.resolve(javacPath).normalize();
-                if (resolved.startsWith(targetRoot) && Files.exists(resolved)) {
-                    existing.put(javacPath, resolved);
+                if (resolved.startsWith(targetRoot)) {
+                    BasicFileAttributes attrs = readAttributesIfExists(resolved);
+                    if (attrs != null) {
+                        if (allFiles == null) {
+                            allFiles = new ArrayList<>();
+                        }
+                        allFiles.add(Map.entry(javacPath, resolved));
+                        Object fileKey = attrs.fileKey();
+                        if (fileKey != null) {
+                            byFileKey.computeIfAbsent(fileKey, k -> new ArrayList<>(1)).add(javacPath);
+                        } else {
+                            if (withoutFileKey == null) {
+                                withoutFileKey = new ArrayList<>();
+                            }
+                            withoutFileKey.add(Map.entry(javacPath, resolved));
+                        }
+                    }
                 }
             } catch (InvalidPathException ignored) {
                 // Ignore non-filesystem paths
             }
         }
-        return existing;
+        if (allFiles == null) {
+            return ExistingJavacFiles.EMPTY;
+        }
+        return new ExistingJavacFiles(byFileKey, withoutFileKey == null ? List.of() : withoutFileKey, allFiles);
     }
 
     private static String findAliasedJavacResource(final String stagedPath, final Path targetRoot,
-            final Map<String, Path> existingJavacFiles) {
+            final ExistingJavacFiles existingJavacFiles) {
         if (targetRoot == null || existingJavacFiles.isEmpty()) {
             return null;
         }
@@ -585,10 +607,32 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         } catch (InvalidPathException e) {
             return null;
         }
-        if (!candidate.startsWith(targetRoot) || !Files.exists(candidate)) {
+        if (!candidate.startsWith(targetRoot)) {
             return null;
         }
-        for (Map.Entry<String, Path> entry : existingJavacFiles.entrySet()) {
+        BasicFileAttributes attrs = readAttributesIfExists(candidate);
+        if (attrs == null) {
+            return null;
+        }
+        Object fileKey = attrs.fileKey();
+        List<Map.Entry<String, Path>> fallback;
+        if (fileKey != null) {
+            List<String> matchingPaths = existingJavacFiles.byFileKey.get(fileKey);
+            if (matchingPaths != null) {
+                for (String recordedPath : matchingPaths) {
+                    if (!recordedPath.equals(stagedPath)) {
+                        return recordedPath;
+                    }
+                }
+            }
+            fallback = existingJavacFiles.withoutFileKey;
+        } else {
+            fallback = existingJavacFiles.allFiles;
+        }
+        for (Map.Entry<String, Path> entry : fallback) {
+            if (entry.getKey().equals(stagedPath)) {
+                continue;
+            }
             try {
                 if (Files.isSameFile(candidate, entry.getValue())) {
                     return entry.getKey();
@@ -598,6 +642,34 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
             }
         }
         return null;
+    }
+
+    private static BasicFileAttributes readAttributesIfExists(final Path path) {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private static final class ExistingJavacFiles {
+        private static final ExistingJavacFiles EMPTY = new ExistingJavacFiles(Map.of(), List.of(), List.of());
+
+        private final Map<Object, List<String>> byFileKey;
+        private final List<Map.Entry<String, Path>> withoutFileKey;
+        private final List<Map.Entry<String, Path>> allFiles;
+
+        private ExistingJavacFiles(final Map<Object, List<String>> byFileKey,
+                final List<Map.Entry<String, Path>> withoutFileKey,
+                final List<Map.Entry<String, Path>> allFiles) {
+            this.byFileKey = byFileKey;
+            this.withoutFileKey = withoutFileKey;
+            this.allFiles = allFiles;
+        }
+
+        private boolean isEmpty() {
+            return allFiles.isEmpty();
+        }
     }
 
     /**
@@ -675,6 +747,14 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         }
         boolean indexClasses = getCompiledClasses().isEmpty();
         CompiledClassIndex index = getCompiledClasses();
+        Set<String> explicitSnapshot;
+        synchronized (javacWrittenResources) {
+            explicitSnapshot = explicitJavaResources.isEmpty() ? Set.of() : new LinkedHashSet<>(explicitJavaResources);
+        }
+        Path targetRoot = explicitSnapshot.isEmpty() ? null : diskResourceRoot();
+        ExistingJavacFiles explicitDiskFiles = explicitSnapshot.isEmpty()
+                ? ExistingJavacFiles.EMPTY
+                : resolveExistingJavacDiskFiles(targetRoot, explicitSnapshot);
         for (Map.Entry<String, FileStamp> entry : after.entrySet()) {
             String relative = entry.getKey();
             FileStamp previous = before.get(relative);
@@ -684,6 +764,13 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
                         index.add(relative.substring(0, relative.length() - 6).replace('/', '.'));
                     }
                 } else if (!(relative.length() >= 6 && relative.regionMatches(true, relative.length() - 6, ".class", 0, 6))) {
+                    // If the custom compiler already explicitly recorded this exact disk file under
+                    // its logical spelling, avoid adding a duplicate stale-case disk spelling from the scan.
+                    if (explicitSnapshot.contains(relative)
+                            || (!explicitDiskFiles.isEmpty()
+                                    && findAliasedJavacResource(relative, targetRoot, explicitDiskFiles) != null)) {
+                        continue;
+                    }
                     recordJavacResource(relative);
                 }
             }
@@ -733,18 +820,33 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         private final FileTime lastModified;
         private final Object fileKey;
         private final byte[] contentDigest;
+        private final boolean hashFailed;
 
-        private FileStamp(final long size, final FileTime lastModified, final Object fileKey, final byte[] contentDigest) {
+        private FileStamp(final long size, final FileTime lastModified, final Object fileKey,
+                final byte[] contentDigest, final boolean hashFailed) {
             this.size = size;
             this.lastModified = lastModified;
             this.fileKey = fileKey;
             this.contentDigest = contentDigest;
+            this.hashFailed = hashFailed;
         }
 
         static FileStamp of(final Path path, final boolean hashContent) throws IOException {
             BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
-            byte[] digest = hashContent ? sha256(path) : null;
-            return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey(), digest);
+            byte[] digest = null;
+            boolean failed = false;
+            if (hashContent) {
+                try {
+                    digest = sha256(path);
+                } catch (NoSuchFileException e) {
+                    throw e;
+                } catch (IOException ignored) {
+                    // Best-effort scan: avoid aborting compilation on an unreadable file, but
+                    // mark verification indeterminate so sameAs conservatively treats it as changed.
+                    failed = true;
+                }
+            }
+            return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey(), digest, failed);
         }
 
         private static byte[] sha256(final Path path) throws IOException {
@@ -765,6 +867,9 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         }
 
         boolean sameAs(final FileStamp other) {
+            if (hashFailed || other.hashFailed) {
+                return false;
+            }
             if (size != other.size || !lastModified.equals(other.lastModified)) {
                 return false;
             }

@@ -347,8 +347,8 @@ public class JavacJavaCompiler implements JavaCompiler {
             JavaFileObject result = super.getJavaFileForOutput(location, className, kind, unwrapped);
             if (location == StandardLocation.CLASS_OUTPUT && kind == JavaFileObject.Kind.CLASS && !isStubSibling(unwrapped)) {
                 recorded.add(className);
-            } else if (result != null && location == StandardLocation.SOURCE_OUTPUT
-                    && kind == JavaFileObject.Kind.SOURCE && classOutputRoot != null) {
+            } else if (result != null && location != null && location.isOutputLocation()
+                    && kind != JavaFileObject.Kind.CLASS && classOutputRoot != null) {
                 String resourcePath = resolvePathUnderClassOutput(result, classOutputRoot);
                 if (resourcePath != null && !resourcePath.isEmpty()) {
                     return new RecordingResourceJavaFileObject(result, resourcePath, recordedResources);
@@ -376,7 +376,7 @@ public class JavacJavaCompiler implements JavaCompiler {
                         return new RecordingResourceFileObject(result, resourcePath, recordedResources);
                     }
                 }
-            } else if (location == StandardLocation.SOURCE_OUTPUT && classOutputRoot != null
+            } else if (location != null && location.isOutputLocation() && classOutputRoot != null
                     && result != null && relativeName != null && !isClassFileName(relativeName)) {
                 String resourcePath = resolvePathUnderClassOutput(result, classOutputRoot);
                 if (resourcePath != null && !resourcePath.isEmpty()) {

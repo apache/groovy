@@ -28,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.util.function.BinaryOperator
 
@@ -780,10 +781,7 @@ final class CompilationUnitResourceOutputTest {
     // GROOVY-12925
     @Test
     void stagedResourcesDetectUnicodeNormalizationAliasesOnNormalizationInsensitiveFilesystems(@TempDir Path tempDir) {
-        Path nfc = tempDir.resolve('caf\u00e9-probe.txt')
-        Files.writeString(nfc, 'probe', StandardCharsets.UTF_8)
-        Path nfd = tempDir.resolve('cafe\u0301-probe.txt')
-        boolean normInsensitive = Files.exists(nfd) && Files.isSameFile(nfc, nfd)
+        boolean normInsensitive = isNormalizationInsensitive(tempDir)
         Assumptions.assumeTrue(normInsensitive, 'Filesystem is normalization-sensitive')
 
         Path outDir = tempDir.resolve('norm-out')
@@ -797,5 +795,40 @@ final class CompilationUnitResourceOutputTest {
 
         def thrown = assertThrows(CompilationFailedException) { unit.compile() }
         assertTrue(thrown.message.contains('conflicts'))
+        // Preflight rejects the normalization collision before writing classes or either resource
+        assertFalse(Files.exists(outDir.resolve('NormAlias.class')))
+        assertFalse(Files.exists(outDir.resolve('META-INF/caf\u00e9.txt')))
+    }
+
+    // GROOVY-12925
+    @Test
+    void stagedResourcesAllowDistinctUnicodeNormalizationFormsOnNormalizationSensitiveFilesystems(@TempDir Path tempDir) {
+        boolean normInsensitive = isNormalizationInsensitive(tempDir)
+        Assumptions.assumeFalse(normInsensitive, 'Filesystem is normalization-insensitive')
+
+        Path outDir = tempDir.resolve('norm-distinct-out')
+        Files.createDirectories(outDir)
+        def config = new CompilerConfiguration()
+        config.setTargetDirectory(outDir.toFile())
+        def unit = new CompilationUnit(config)
+        unit.addSource('NormDistinct.groovy', 'class NormDistinct {}')
+        unit.addResource(CompilationResource.ofUtf8('META-INF/caf\u00e9.txt', 'nfc'))
+        unit.addResource(CompilationResource.ofUtf8('META-INF/cafe\u0301.txt', 'nfd'))
+
+        unit.compile()
+        assertEquals('nfc', Files.readString(outDir.resolve('META-INF/caf\u00e9.txt'), StandardCharsets.UTF_8))
+        assertEquals('nfd', Files.readString(outDir.resolve('META-INF/cafe\u0301.txt'), StandardCharsets.UTF_8))
+    }
+
+    private static boolean isNormalizationInsensitive(Path dir) {
+        try {
+            Path nfc = dir.resolve('caf\u00e9-probe.txt')
+            Files.writeString(nfc, 'probe', StandardCharsets.UTF_8)
+            Path nfd = dir.resolve('cafe\u0301-probe.txt')
+            return Files.exists(nfd) && Files.isSameFile(nfc, nfd)
+        } catch (InvalidPathException e) {
+            Assumptions.assumeTrue(false, "Filesystem locale does not support Unicode probe filenames: ${e.message}")
+            return false
+        }
     }
 }
