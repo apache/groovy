@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797923209311,
+  "lastUpdate": 1798008984555,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8881,6 +8881,58 @@ window.BENCHMARK_DATA = {
           {
             "name": "classes.groovyRuntime",
             "value": 1625,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "617abc429d98c82adc0ce1ab18de6a9fc92f5784",
+          "message": "GROOVY-12916: Add tests for annotation processors in joint compilation",
+          "timestamp": "2026-12-21T13:42:25Z",
+          "url": "https://github.com/apache/groovy/commit/617abc429d98c82adc0ce1ab18de6a9fc92f5784"
+        },
+        "date": 1798008983842,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4165,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 447,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 882,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1626,
             "unit": "classes"
           },
           {
