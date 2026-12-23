@@ -18,6 +18,7 @@
  */
 package bugs
 
+import groovy.transform.CompileStatic
 import org.codehaus.groovy.control.CompilationUnit
 import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.tools.javac.JavaAwareCompilationUnit
@@ -364,7 +365,7 @@ final class Groovy12924 {
             cu.compile()
 
             def shell = GroovyShell.withConfig {
-                ast(groovy.transform.CompileStatic)
+                ast(CompileStatic)
             }
             shell.classLoader.addClasspath(targetDir.absolutePath)
             assertScript shell, '''
