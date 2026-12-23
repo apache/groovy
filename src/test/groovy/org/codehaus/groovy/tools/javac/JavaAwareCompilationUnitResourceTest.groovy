@@ -30,12 +30,16 @@ import org.codehaus.groovy.control.Phases
 import org.codehaus.groovy.control.ResourceOrigin
 import org.codehaus.groovy.control.SourceUnit
 import org.codehaus.groovy.control.messages.SimpleMessage
+import org.codehaus.groovy.tools.GroovyClass
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
+import javax.tools.ToolProvider
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 
 import static org.junit.jupiter.api.Assertions.assertEquals
 import static org.junit.jupiter.api.Assertions.assertFalse
@@ -49,10 +53,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue
  */
 final class JavaAwareCompilationUnitResourceTest {
 
-    // GROOVY-12850
+    // GROOVY-12850, GROOVY-12925
     @Test
     void writeResourceOverrideIsMarkedIncubating() {
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('writeResource', CompilationResource).isAnnotationPresent(Incubating))
+        assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('readExistingResourceBytes', String).isAnnotationPresent(Incubating))
+        assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('isDiskResourceOutput').isAnnotationPresent(Incubating))
+        assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('validateResourcesBeforeOutput').isAnnotationPresent(Incubating))
     }
 
     // GROOVY-12850
@@ -294,5 +301,971 @@ final class JavaAwareCompilationUnitResourceTest {
             unit.compile()
             assertEquals('memrep.Second\n', loader.getResourceAsStream('META-INF/services/memrep.Spi').getText('UTF-8'))
         }
+    }
+
+    // GROOVY-12925
+    @Test
+    void memClassOutputReadExistingResourceReadsActiveStageOnlyAndDoesNotLeakDiskOrPriorGenerations(@TempDir Path tempDir) {
+        Path procClasses = compileServiceWritingProcessor(tempDir.resolve('proc'), 'META-INF/services/joint.MemReadSpi', 'joint.JavaImpl\n')
+        Path diskDir = tempDir.resolve('disk-ignored')
+        Path diskService = diskDir.resolve('META-INF/services/joint.MemReadSpi')
+        Files.createDirectories(diskService.parent)
+        Files.writeString(diskService, 'stale.FromDisk\n', StandardCharsets.UTF_8)
+
+        Path srcDir = tempDir.resolve('src')
+        Files.createDirectories(srcDir)
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyOne = srcDir.resolve('GroovyOne.groovy')
+        Path groovyTwo = srcDir.resolve('GroovyTwo.groovy')
+        Files.writeString(javaFile, 'package joint;\n@Deprecated\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyOne, 'package joint\nclass GroovyOne {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyTwo, 'package joint\nclass GroovyTwo {}\n', StandardCharsets.UTF_8)
+
+        def config = new CompilerConfiguration()
+        // targetDirectory is set on disk, but MEM_CLASS_OUTPUT must read ONLY active in-memory stage
+        config.setTargetDirectory(diskDir.toFile())
+        config.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB)        : true,
+                (CompilerConfiguration.MEM_CLASS_OUTPUT): true,
+                namedValues                             : ['processorpath', procClasses.toAbsolutePath().toString(),
+                                                           'processor', 'testproc.ServiceWritingProcessor'] as String[]
+        ]
+
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(config, loader)
+            byte[] seenInCanonicalization = null
+            byte[] seenOnSecondCompile = null
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit source, GeneratorContext ctx, ClassNode cn ->
+                if (cn.name == 'joint.GroovyOne') {
+                    seenInCanonicalization = unit.readExistingResource('META-INF/services/joint.MemReadSpi')
+                    // Mutating returned defensive copy must not corrupt in-memory store
+                    seenInCanonicalization[0] = (byte) 'X'
+                    assertEquals('joint.JavaImpl\n',
+                            new String(unit.readExistingResource('META-INF/services/joint.MemReadSpi'), StandardCharsets.UTF_8))
+                } else if (cn.name == 'joint.GroovyTwo') {
+                    seenOnSecondCompile = unit.readExistingResource('META-INF/services/joint.MemReadSpi')
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+
+            unit.compile()
+            assertNotNull(seenInCanonicalization)
+            // After commit, active stage is closed so readExistingResource does not leak stale bytes
+            assertNull(unit.readExistingResource('META-INF/services/joint.MemReadSpi'))
+
+            // Second compile without Java sources starts a fresh stage: must NOT resurrect committed bytes from compile 1
+            unit.addSources([groovyTwo.toFile()] as File[])
+            unit.compile()
+            assertNull(seenOnSecondCompile)
+        }
+
+        // Failed compile must abort stage and never leak aborted bytes via readExistingResource
+        Path brokenGroovy = srcDir.resolve('BrokenGroovy.groovy')
+        Files.writeString(brokenGroovy, 'package joint\n@groovy.transform.CompileStatic\nclass BrokenGroovy { int bad() { "no" } }\n', StandardCharsets.UTF_8)
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(config, loader)
+            unit.addSources([javaFile.toFile(), brokenGroovy.toFile()] as File[])
+            assertThrows(CompilationFailedException) { unit.compile() }
+            assertNull(unit.readExistingResource('META-INF/services/joint.MemReadSpi'))
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void jointCompilationFiveMergeAndClashSequencesOnDiskAndInMemory(@TempDir Path tempDir) {
+        String spiPath = 'META-INF/services/joint.SeqSpi'
+        Path procClasses = compileServiceWritingProcessor(tempDir.resolve('proc'), spiPath, 'joint.JavaB\n')
+        Path srcDir = tempDir.resolve('src')
+        Files.createDirectories(srcDir)
+        Path javaFile = srcDir.resolve('JavaB.java')
+        Path groovyFile = srcDir.resolve('GroovyG.groovy')
+        Files.writeString(javaFile, 'package joint;\n@Deprecated\npublic class JavaB {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyFile, 'package joint\nclass GroovyG {}\n', StandardCharsets.UTF_8)
+
+        for (boolean inMemory : [false, true]) {
+            def makeUnit = { String caseName ->
+                Path outDir = tempDir.resolve("${inMemory ? 'mem' : 'disk'}-${caseName}")
+                Files.createDirectories(outDir)
+                def cfg = new CompilerConfiguration()
+                if (inMemory) {
+                    cfg.setTargetDirectory((File) null)
+                } else {
+                    cfg.setTargetDirectory(outDir.toFile())
+                }
+                Map<String, Object> opts = [
+                        (CompilerConfiguration.MEM_STUB): true,
+                        namedValues                     : ['processorpath', procClasses.toAbsolutePath().toString(),
+                                                           'processor', 'testproc.ServiceWritingProcessor'] as String[]
+                ]
+                if (inMemory) {
+                    opts[CompilerConfiguration.MEM_CLASS_OUTPUT] = true
+                }
+                cfg.jointCompilationOptions = opts
+                def loader = new GroovyClassLoader(this.class.classLoader)
+                def writtenClasses = []
+                def unit = new JavaAwareCompilationUnit(cfg, loader) {
+                    @Override
+                    protected void writeClassFile(GroovyClass groovyClass) throws IOException {
+                        writtenClasses << groovyClass.name
+                        super.writeClassFile(groovyClass)
+                    }
+                }
+                unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+                [unit: unit, loader: loader, outDir: outDir, writtenClasses: writtenClasses]
+            }
+
+            // Sequence 1: CONVERSION add(G1) -> javac writes B -> CANONICALIZATION merge(G2) => CLASH (B not lost)
+            def s1 = makeUnit('seq1')
+            try (GroovyClassLoader loader = s1.loader) {
+                JavaAwareCompilationUnit unit = s1.unit
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') unit.addResource(CompilationResource.ofUtf8(spiPath, 'joint.G1\n'))
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CONVERSION)
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') unit.mergeResource(CompilationResource.ofUtf8(spiPath, 'joint.G2\n'), CompilationResource.mergeServiceEntries())
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+                assertThrows(CompilationFailedException) { unit.compile() }
+                assertTrue(s1.writtenClasses.isEmpty(), 'Preflight clash must fail before Groovy writeClassFile runs')
+                if (inMemory) {
+                    assertNull(loader.getResource(spiPath))
+                } else {
+                    assertEquals('joint.JavaB\n', Files.readString(s1.outDir.resolve(spiPath), StandardCharsets.UTF_8))
+                }
+            }
+
+            // Sequence 2: CONVERSION merge(G1) -> javac writes B -> CANONICALIZATION merge(G2) => MERGED (B, G1, G2)
+            def s2 = makeUnit('seq2')
+            try (GroovyClassLoader loader = s2.loader) {
+                JavaAwareCompilationUnit unit = s2.unit
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') unit.mergeResource(CompilationResource.ofUtf8(spiPath, 'joint.G1\n', ResourceOrigin.ofClassNodes(cn)), CompilationResource.mergeServiceEntries())
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CONVERSION)
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') unit.mergeResource(CompilationResource.ofUtf8(spiPath, 'joint.G2\n', ResourceOrigin.ofClassNodes(cn)), CompilationResource.mergeServiceEntries())
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+                unit.compile()
+                String actual = inMemory
+                        ? loader.getResourceAsStream(spiPath).getText('UTF-8')
+                        : Files.readString(s2.outDir.resolve(spiPath), StandardCharsets.UTF_8)
+                assertEquals('joint.JavaB\njoint.G1\njoint.G2\n', actual)
+                assertEquals(ResourceOrigin.unknown(), unit.getResource(spiPath).origin)
+            }
+
+            // Sequence 3: javac writes B -> CANONICALIZATION add(G1) -> merge(G2) => CLASH (B not lost)
+            def s3 = makeUnit('seq3')
+            try (GroovyClassLoader loader = s3.loader) {
+                JavaAwareCompilationUnit unit = s3.unit
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') {
+                        unit.addResource(CompilationResource.ofUtf8(spiPath, 'joint.G1\n'))
+                        unit.mergeResource(CompilationResource.ofUtf8(spiPath, 'joint.G2\n'), CompilationResource.mergeServiceEntries())
+                    }
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+                assertThrows(CompilationFailedException) { unit.compile() }
+                assertTrue(s3.writtenClasses.isEmpty(), 'Preflight clash must fail before Groovy writeClassFile runs')
+                if (inMemory) {
+                    assertNull(loader.getResource(spiPath))
+                } else {
+                    assertEquals('joint.JavaB\n', Files.readString(s3.outDir.resolve(spiPath), StandardCharsets.UTF_8))
+                }
+            }
+
+            // Sequence 4: javac writes B -> CANONICALIZATION merge(G1) -> CLASS_GENERATION put(G2) => CLASH (B not lost)
+            def s4 = makeUnit('seq4')
+            try (GroovyClassLoader loader = s4.loader) {
+                JavaAwareCompilationUnit unit = s4.unit
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') unit.mergeResource(CompilationResource.ofUtf8(spiPath, 'joint.G1\n'), CompilationResource.mergeServiceEntries())
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') unit.putResource(CompilationResource.ofUtf8(spiPath, 'joint.G2\n'))
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CLASS_GENERATION)
+                assertThrows(CompilationFailedException) { unit.compile() }
+                assertTrue(s4.writtenClasses.isEmpty(), 'Preflight clash must fail before Groovy writeClassFile runs')
+                if (inMemory) {
+                    assertNull(loader.getResource(spiPath))
+                } else {
+                    assertEquals('joint.JavaB\n', Files.readString(s4.outDir.resolve(spiPath), StandardCharsets.UTF_8))
+                }
+            }
+
+            // Sequence 5: CONVERSION merge(G1) -> javac writes B (no further Groovy calls) => MERGED (B, G1)
+            def s5 = makeUnit('seq5')
+            try (GroovyClassLoader loader = s5.loader) {
+                JavaAwareCompilationUnit unit = s5.unit
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyG') unit.mergeResource(CompilationResource.ofUtf8(spiPath, 'joint.G1\n'), CompilationResource.mergeServiceEntries())
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CONVERSION)
+                unit.compile()
+                String actual = inMemory
+                        ? loader.getResourceAsStream(spiPath).getText('UTF-8')
+                        : Files.readString(s5.outDir.resolve(spiPath), StandardCharsets.UTF_8)
+                assertEquals('joint.JavaB\njoint.G1\n', actual)
+                assertEquals(ResourceOrigin.unknown(), unit.getResource(spiPath).origin)
+            }
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void jointCompilationWithMemStubDeduplicatesEntriesWhenProcessorAlsoSeesGroovyStubs(@TempDir Path tempDir) {
+        String spiPath = 'META-INF/services/joint.StubSpi'
+        Path procClasses = compileAnnotatedRootListingProcessor(tempDir.resolve('proc'), spiPath)
+        Path srcDir = tempDir.resolve('src')
+        Files.createDirectories(srcDir)
+
+        Path javaSide = srcDir.resolve('JavaSide.java')
+        Path groovyAnnotated = srcDir.resolve('GroovyAnnotated.groovy')
+        Path groovyOnlyTransform = srcDir.resolve('GroovyTransformOnly.groovy')
+        Files.writeString(javaSide, 'package joint;\n@Deprecated\npublic class JavaSide {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyAnnotated, 'package joint\n@Deprecated\nclass GroovyAnnotated {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyOnlyTransform, 'package joint\nclass GroovyTransformOnly {}\n', StandardCharsets.UTF_8)
+
+        for (boolean inMemory : [false, true]) {
+            Path outDir = tempDir.resolve(inMemory ? 'stub-mem' : 'stub-disk')
+            Files.createDirectories(outDir)
+            def cfg = new CompilerConfiguration()
+            if (inMemory) {
+                cfg.setTargetDirectory((File) null)
+            } else {
+                cfg.setTargetDirectory(outDir.toFile())
+            }
+            Map<String, Object> opts = [
+                    (CompilerConfiguration.MEM_STUB): true,
+                    namedValues                     : ['processorpath', procClasses.toAbsolutePath().toString(),
+                                                       'processor', 'testproc.AnnotatedRootListingProcessor'] as String[]
+            ]
+            if (inMemory) {
+                opts[CompilerConfiguration.MEM_CLASS_OUTPUT] = true
+            }
+            cfg.jointCompilationOptions = opts
+
+            try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+                def unit = new JavaAwareCompilationUnit(cfg, loader)
+                unit.addSources([javaSide.toFile(), groovyAnnotated.toFile(), groovyOnlyTransform.toFile()] as File[])
+                // Groovy ASTT emits BOTH GroovyAnnotated (already written by javac via memStub!) and GroovyTransformOnly
+                unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                    if (cn.name == 'joint.GroovyAnnotated' || cn.name == 'joint.GroovyTransformOnly') {
+                        unit.mergeResource(
+                                CompilationResource.ofUtf8(spiPath, cn.name + '\n', ResourceOrigin.ofClassNodes(cn)),
+                                CompilationResource.mergeServiceEntries())
+                    }
+                } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+
+                unit.compile()
+
+                String content = inMemory
+                        ? loader.getResourceAsStream(spiPath).getText('UTF-8')
+                        : Files.readString(outDir.resolve(spiPath), StandardCharsets.UTF_8)
+                List<String> lines = content.readLines()
+                assertEquals(['joint.GroovyAnnotated', 'joint.JavaSide', 'joint.GroovyTransformOnly'], lines)
+                assertEquals(1, lines.count { it == 'joint.GroovyAnnotated' })
+            }
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void jointCompilationReadExistingFollowedByPutResourceStillClashes(@TempDir Path tempDir) {
+        String spiPath = 'META-INF/services/joint.ReadPutSpi'
+        Path procClasses = compileServiceWritingProcessor(tempDir.resolve('proc'), spiPath, 'joint.JavaImpl\n')
+        Path srcDir = tempDir.resolve('src')
+        Path outDir = tempDir.resolve('out')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
+        Files.writeString(javaFile, 'package joint;\n@Deprecated\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyFile, 'package joint\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
+
+        def config = new CompilerConfiguration()
+        config.setTargetDirectory(outDir.toFile())
+        config.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', procClasses.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.ServiceWritingProcessor'] as String[]
+        ]
+
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(config, loader)
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'joint.GroovyImpl') {
+                    byte[] existing = unit.readExistingResource(spiPath)
+                    assertEquals('joint.JavaImpl\n', new String(existing, StandardCharsets.UTF_8))
+                    unit.putResource(CompilationResource.ofUtf8(spiPath, 'joint.JavaImpl\njoint.GroovyImpl\n'))
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+
+            def thrown = assertThrows(CompilationFailedException) { unit.compile() }
+            assertTrue(thrown.message.contains(spiPath))
+            assertTrue(thrown.message.contains('mergeResource'))
+            assertEquals('joint.JavaImpl\n', Files.readString(outDir.resolve(spiPath), StandardCharsets.UTF_8))
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void jointCompilationRejectsCaseInsensitiveAliasEvenWithMergeResource(@TempDir Path tempDir) {
+        Path probeLower = tempDir.resolve('case-probe.txt')
+        Files.writeString(probeLower, 'probe', StandardCharsets.UTF_8)
+        Path probeUpper = tempDir.resolve('CASE-PROBE.TXT')
+        boolean caseInsensitive = Files.exists(probeUpper) && Files.isSameFile(probeLower, probeUpper)
+        Assumptions.assumeTrue(caseInsensitive, 'Filesystem is case-sensitive')
+
+        Path procClasses = compileServiceWritingProcessor(tempDir.resolve('proc'), 'META-INF/config.txt', 'from-javac\n')
+        Path srcDir = tempDir.resolve('src')
+        Path outDir = tempDir.resolve('out')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
+        Files.writeString(javaFile, 'package joint;\n@Deprecated\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyFile, 'package joint\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
+
+        def config = new CompilerConfiguration()
+        config.setTargetDirectory(outDir.toFile())
+        config.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', procClasses.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.ServiceWritingProcessor'] as String[]
+        ]
+
+        // Mismatched casing alias is rejected even when using mergeResource, naming both spellings
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(config, loader)
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'joint.GroovyImpl') {
+                    unit.mergeResource(CompilationResource.ofUtf8('META-INF/Config.txt', 'from-groovy\n'), CompilationResource.mergeServiceEntries())
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+
+            def thrown = assertThrows(CompilationFailedException) { unit.compile() }
+            assertTrue(thrown.message.contains('META-INF/Config.txt'))
+            assertTrue(thrown.message.contains('META-INF/config.txt'))
+            assertEquals('from-javac\n', Files.readString(outDir.resolve('META-INF/config.txt'), StandardCharsets.UTF_8))
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void customJavaCompilerFallbackDetectsSameSizeContentRewriteAndSupportsMerge(@TempDir Path tempDir) {
+        Path srcDir = tempDir.resolve('src')
+        Path outDir = tempDir.resolve('out')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+
+        Path existing = outDir.resolve('META-INF/services/custom.Spi')
+        Files.createDirectories(existing.parent)
+        Files.writeString(existing, 'custom.OldA\n', StandardCharsets.UTF_8)
+        FileTime originalMtime = Files.getLastModifiedTime(existing)
+
+        Path javaFile = srcDir.resolve('Dummy.java')
+        Path groovyFile = srcDir.resolve('GroovyPeer.groovy')
+        Files.writeString(javaFile, 'package custom;\npublic class Dummy {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyFile, 'package custom\nclass GroovyPeer {}\n', StandardCharsets.UTF_8)
+
+        def makeConfig = { ->
+            def cfg = new CompilerConfiguration()
+            cfg.setTargetDirectory(outDir.toFile())
+            cfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+            cfg
+        }
+
+        // Custom JavaCompiler rewrites same-size different content with identical timestamp -> still caught as clash
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(makeConfig(), loader)
+            unit.compilerFactory = { CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    Files.writeString(existing, 'custom.NewB\n', StandardCharsets.UTF_8)
+                    Files.setLastModifiedTime(existing, originalMtime)
+                } as JavaCompiler
+            } as JavaCompilerFactory
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                unit.addResource(CompilationResource.ofUtf8('META-INF/services/custom.Spi', 'custom.GroovyPeer\n'))
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CLASS_GENERATION)
+
+            def thrown = assertThrows(CompilationFailedException) { unit.compile() }
+            assertTrue(thrown.message.contains('META-INF/services/custom.Spi'))
+            assertEquals('custom.NewB\n', Files.readString(existing, StandardCharsets.UTF_8))
+        }
+
+        // With mergeResource, same custom JavaCompiler rewrite merges cleanly
+        Files.writeString(existing, 'custom.OldA\n', StandardCharsets.UTF_8)
+        Files.setLastModifiedTime(existing, originalMtime)
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(makeConfig(), loader)
+            unit.compilerFactory = { CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    Files.writeString(existing, 'custom.NewB\n', StandardCharsets.UTF_8)
+                    Files.setLastModifiedTime(existing, originalMtime)
+                } as JavaCompiler
+            } as JavaCompilerFactory
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                unit.mergeResource(
+                        CompilationResource.ofUtf8('META-INF/services/custom.Spi', 'custom.GroovyPeer\n'),
+                        CompilationResource.mergeServiceEntries())
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CLASS_GENERATION)
+
+            unit.compile()
+            assertEquals('custom.NewB\ncustom.GroovyPeer\n', Files.readString(existing, StandardCharsets.UTF_8))
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void jointCompilationSourceOutputReadOnlyProcessorPhasedCompileRewindAndUnitReuse(@TempDir Path tempDir) {
+        Path srcDir = tempDir.resolve('src')
+        Files.createDirectories(srcDir)
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyOne = srcDir.resolve('GroovyOne.groovy')
+        Path groovyTwo = srcDir.resolve('GroovyTwo.groovy')
+        Files.writeString(javaFile, 'package joint;\n@Deprecated\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyOne, 'package joint\nclass GroovyOne {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyTwo, 'package joint\nclass GroovyTwo {}\n', StandardCharsets.UTF_8)
+
+        // 1. SOURCE_OUTPUT resolving to CLASS_OUTPUT clashes; separate -s does not
+        Path srcOutProc = compileSourceOutputProcessor(tempDir.resolve('srcout-proc'), 'META-INF/from-src-out.txt', 'from-javac')
+        Path sharedOut = tempDir.resolve('shared-out')
+        Files.createDirectories(sharedOut)
+        def sharedCfg = new CompilerConfiguration()
+        sharedCfg.setTargetDirectory(sharedOut.toFile())
+        sharedCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', srcOutProc.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.SourceOutputProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(sharedCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('META-INF/from-src-out.txt', 'from-groovy'))
+            assertThrows(CompilationFailedException) { unit.compile() }
+            assertEquals('from-javac', Files.readString(sharedOut.resolve('META-INF/from-src-out.txt'), StandardCharsets.UTF_8))
+        }
+
+        Path separateOut = tempDir.resolve('separate-out')
+        Path genSrcOut = tempDir.resolve('gen-src')
+        Files.createDirectories(separateOut)
+        Files.createDirectories(genSrcOut)
+        def separateCfg = new CompilerConfiguration()
+        separateCfg.setTargetDirectory(separateOut.toFile())
+        separateCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['s', genSrcOut.toAbsolutePath().toString(),
+                                                   'processorpath', srcOutProc.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.SourceOutputProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(separateCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('META-INF/from-src-out.txt', 'from-groovy'))
+            unit.compile()
+            assertEquals('from-javac', Files.readString(genSrcOut.resolve('META-INF/from-src-out.txt'), StandardCharsets.UTF_8))
+            assertEquals('from-groovy', Files.readString(separateOut.resolve('META-INF/from-src-out.txt'), StandardCharsets.UTF_8))
+        }
+
+        // 2. Read-only AP (Filer.getResource) does not trigger false clash
+        Path readOnlyProc = compileReadOnlyProcessor(tempDir.resolve('ro-proc'), 'META-INF/readonly.txt')
+        Path roOut = tempDir.resolve('ro-out')
+        Path existingRo = roOut.resolve('META-INF/readonly.txt')
+        Files.createDirectories(existingRo.parent)
+        Files.writeString(existingRo, 'prior-build\n', StandardCharsets.UTF_8)
+        def roCfg = new CompilerConfiguration()
+        roCfg.setTargetDirectory(roOut.toFile())
+        roCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', readOnlyProc.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.ReadOnlyProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(roCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('META-INF/readonly.txt', 'groovy-updated\n'))
+            unit.compile()
+            assertEquals('groovy-updated\n', Files.readString(existingRo, StandardCharsets.UTF_8))
+        }
+
+        // 3. Phased compile retains javac records; late-source rewind merges cleanly; unit reuse clears prior javac records
+        String spiPath = 'META-INF/services/joint.LifecycleSpi'
+        Path svcProc = compileServiceWritingProcessor(tempDir.resolve('svc-proc'), spiPath, 'joint.JavaImpl\n')
+        Path lifeOut = tempDir.resolve('life-out')
+        Files.createDirectories(lifeOut)
+        def lifeCfg = new CompilerConfiguration()
+        lifeCfg.setTargetDirectory(lifeOut.toFile())
+        lifeCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', svcProc.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.ServiceWritingProcessor'] as String[]
+        ]
+
+        // Phased compile: CLASS_GENERATION then OUTPUT still catches unmerged clash
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(lifeCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'joint.GroovyOne') unit.addResource(CompilationResource.ofUtf8(spiPath, 'joint.GroovyOne\n'))
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.compile(Phases.CLASS_GENERATION)
+            assertThrows(CompilationFailedException) { unit.compile(Phases.OUTPUT) }
+            assertEquals('joint.JavaImpl\n', Files.readString(lifeOut.resolve(spiPath), StandardCharsets.UTF_8))
+        }
+
+        // Late-source rewind in FINALIZATION + unit reuse
+        Path rewindOut = tempDir.resolve('rewind-out')
+        Files.createDirectories(rewindOut)
+        def rewindCfg = new CompilerConfiguration()
+        rewindCfg.setTargetDirectory(rewindOut.toFile())
+        rewindCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', svcProc.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.ServiceWritingProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(rewindCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            boolean queuedSecond = false
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'joint.GroovyOne' || cn.name == 'joint.GroovyTwo') {
+                    unit.mergeResource(CompilationResource.ofUtf8(spiPath, cn.name + '\n'), CompilationResource.mergeServiceEntries())
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (!queuedSecond && cn.name == 'joint.GroovyOne') {
+                    queuedSecond = true
+                    unit.addSource(groovyTwo.toFile())
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.FINALIZATION)
+
+            unit.compile()
+            assertEquals('joint.JavaImpl\njoint.GroovyOne\njoint.GroovyTwo\n',
+                    Files.readString(rewindOut.resolve(spiPath), StandardCharsets.UTF_8))
+
+            // Unit reuse with no Java sources clears previous javac records so plain addResource succeeds
+            Path groovyThree = srcDir.resolve('GroovyThree.groovy')
+            Files.writeString(groovyThree, 'package joint\nclass GroovyThree {}\n', StandardCharsets.UTF_8)
+            unit.addSources([groovyThree.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8(spiPath, 'joint.GroovyThree\n'))
+            unit.compile()
+            assertEquals('joint.GroovyThree\n', Files.readString(rewindOut.resolve(spiPath), StandardCharsets.UTF_8))
+        }
+
+        // 4. Generated Java source under shared SOURCE_OUTPUT clashes; separate -s does not
+        Path genSrcProc = compileGeneratedJavaSourceProcessor(tempDir.resolve('gensrc-proc'), 'gen.GeneratedFromAp')
+        Path sharedGenOut = tempDir.resolve('shared-gen-out')
+        Files.createDirectories(sharedGenOut)
+        def sharedGenCfg = new CompilerConfiguration()
+        sharedGenCfg.setTargetDirectory(sharedGenOut.toFile())
+        sharedGenCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', genSrcProc.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.GeneratedJavaSourceProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(sharedGenCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('gen/GeneratedFromAp.java', '// overwrite'))
+            def thrown = assertThrows(CompilationFailedException) { unit.compile() }
+            assertTrue(thrown.message.contains('gen/GeneratedFromAp.java'))
+        }
+
+        Path separateGenOut = tempDir.resolve('sep-gen-out')
+        Path separateGenSrc = tempDir.resolve('sep-gen-src')
+        Files.createDirectories(separateGenOut)
+        Files.createDirectories(separateGenSrc)
+        def sepGenCfg = new CompilerConfiguration()
+        sepGenCfg.setTargetDirectory(separateGenOut.toFile())
+        sepGenCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['s', separateGenSrc.toAbsolutePath().toString(),
+                                                   'processorpath', genSrcProc.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.GeneratedJavaSourceProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(sepGenCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('gen/GeneratedFromAp.java', '// separate-ok'))
+            unit.compile()
+            assertEquals('// separate-ok', Files.readString(separateGenOut.resolve('gen/GeneratedFromAp.java'), StandardCharsets.UTF_8))
+            assertTrue(Files.exists(separateGenSrc.resolve('gen/GeneratedFromAp.java')))
+        }
+
+        // 5. MEM_CLASS_OUTPUT late-source rewind during FINALIZATION and compile(OUTPUT) followed by compile()
+        def memCfg = new CompilerConfiguration()
+        memCfg.setTargetDirectory((File) null)
+        memCfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB)        : true,
+                (CompilerConfiguration.MEM_CLASS_OUTPUT): true,
+                namedValues                             : ['processorpath', svcProc.toAbsolutePath().toString(),
+                                                           'processor', 'testproc.ServiceWritingProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(memCfg, loader)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            boolean queuedMemSecond = false
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'joint.GroovyOne' || cn.name == 'joint.GroovyTwo') {
+                    unit.mergeResource(CompilationResource.ofUtf8(spiPath, cn.name + '\n'), CompilationResource.mergeServiceEntries())
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (!queuedMemSecond && cn.name == 'joint.GroovyOne') {
+                    queuedMemSecond = true
+                    unit.addSource(groovyTwo.toFile())
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.FINALIZATION)
+
+            unit.compile()
+            assertEquals('joint.JavaImpl\njoint.GroovyOne\njoint.GroovyTwo\n',
+                    loader.getResourceAsStream(spiPath).getText('UTF-8'))
+        }
+
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(memCfg, loader)
+            unit.addSources([groovyOne.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('META-INF/phased-out.txt', 'v1'))
+            unit.compile(Phases.OUTPUT)
+            assertEquals('v1', loader.getResourceAsStream('META-INF/phased-out.txt').getText('UTF-8'))
+            assertNull(unit.readExistingResource('META-INF/phased-out.txt'))
+
+            unit.addSources([groovyTwo.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('META-INF/phased-out.txt', 'v2'))
+            unit.compile()
+            assertEquals('v2', loader.getResourceAsStream('META-INF/phased-out.txt').getText('UTF-8'))
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void separateJavacAnnotationProcessorThenPlainCompilationUnitMergesServiceFile(@TempDir Path tempDir) {
+        String spiPath = 'META-INF/services/sep.Spi'
+        Path procClasses = compileServiceWritingProcessor(tempDir.resolve('proc'), spiPath, 'sep.JavaImpl\n')
+        Path srcDir = tempDir.resolve('src')
+        Path outDir = tempDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyOne = srcDir.resolve('GroovyOne.groovy')
+        Path groovyTwo = srcDir.resolve('GroovyTwo.groovy')
+        Files.writeString(javaFile, 'package sep;\n@Deprecated\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyOne, 'package sep\nclass GroovyOne {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyTwo, 'package sep\nclass GroovyTwo {}\n', StandardCharsets.UTF_8)
+
+        // Step 1 (separate javac / maven-compiler-plugin): run real javac + AP into target/classes
+        def javac = ToolProvider.systemJavaCompiler
+        assertNotNull(javac)
+        int rc = javac.run(null, null, null,
+                '-d', outDir.toAbsolutePath().toString(),
+                '-processorpath', procClasses.toAbsolutePath().toString(),
+                '-processor', 'testproc.ServiceWritingProcessor',
+                javaFile.toAbsolutePath().toString())
+        assertEquals(0, rc, 'Separate javac step failed')
+        assertEquals('sep.JavaImpl\n', Files.readString(outDir.resolve(spiPath), StandardCharsets.UTF_8))
+
+        // Step 2 (separate plain CompilationUnit / gmavenplus:compile): read back and merge into target/classes
+        def runPlainGroovyCompile = { ->
+            def cfg = new CompilerConfiguration()
+            cfg.setTargetDirectory(outDir.toFile())
+            cfg.setClasspathList([outDir.toAbsolutePath().toString()])
+            def unit = new CompilationUnit(cfg)
+            unit.addSources([groovyOne.toFile(), groovyTwo.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                assertNotNull(unit.readExistingResource(spiPath))
+                unit.mergeResource(
+                        CompilationResource.ofUtf8(spiPath, cn.name + '\n', ResourceOrigin.ofClassNodes(cn)),
+                        CompilationResource.mergeServiceEntries())
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.compile()
+            unit
+        }
+
+        def unit1 = runPlainGroovyCompile()
+        assertEquals('sep.JavaImpl\nsep.GroovyOne\nsep.GroovyTwo\n',
+                Files.readString(outDir.resolve(spiPath), StandardCharsets.UTF_8))
+        assertEquals(ResourceOrigin.unknown(), unit1.getResource(spiPath).origin)
+
+        // Step 3 (non-clean rebuild): second plain CompilationUnit run remains idempotent
+        runPlainGroovyCompile()
+        assertEquals('sep.JavaImpl\nsep.GroovyOne\nsep.GroovyTwo\n',
+                Files.readString(outDir.resolve(spiPath), StandardCharsets.UTF_8))
+    }
+
+    private static Path compileGeneratedJavaSourceProcessor(Path workDir, String className) {
+        Path srcDir = workDir.resolve('src/testproc')
+        Path outDir = workDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+        int dot = className.lastIndexOf('.')
+        String pkg = dot > 0 ? className.substring(0, dot) : ''
+        String simple = dot > 0 ? className.substring(dot + 1) : className
+        String pkgDecl = pkg.isEmpty() ? '' : "package ${pkg}; "
+        Path procSrc = srcDir.resolve('GeneratedJavaSourceProcessor.java')
+        Files.writeString(procSrc, """\
+            package testproc;
+
+            import javax.annotation.processing.AbstractProcessor;
+            import javax.annotation.processing.RoundEnvironment;
+            import javax.annotation.processing.SupportedAnnotationTypes;
+            import javax.lang.model.SourceVersion;
+            import javax.lang.model.element.TypeElement;
+            import javax.tools.JavaFileObject;
+            import java.io.IOException;
+            import java.io.Writer;
+            import java.util.Set;
+
+            @SupportedAnnotationTypes("*")
+            public final class GeneratedJavaSourceProcessor extends AbstractProcessor {
+                private boolean written;
+
+                @Override
+                public SourceVersion getSupportedSourceVersion() {
+                    return SourceVersion.latestSupported();
+                }
+
+                @Override
+                public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                    if (!written && !roundEnv.processingOver()) {
+                        written = true;
+                        try {
+                            JavaFileObject file = processingEnv.getFiler().createSourceFile("${className}");
+                            try (Writer writer = file.openWriter()) {
+                                writer.write("${pkgDecl}public class ${simple} {}");
+                            }
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                    return false;
+                }
+            }
+            """.stripIndent(), StandardCharsets.UTF_8)
+        compileProcessor(procSrc, outDir)
+        return outDir
+    }
+
+    private static Path compileServiceWritingProcessor(Path workDir, String resourcePath, String content) {
+        Path srcDir = workDir.resolve('src/testproc')
+        Path outDir = workDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+        Path procSrc = srcDir.resolve('ServiceWritingProcessor.java')
+        String escapedContent = content.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+        Files.writeString(procSrc, """\
+            package testproc;
+
+            import javax.annotation.processing.AbstractProcessor;
+            import javax.annotation.processing.RoundEnvironment;
+            import javax.annotation.processing.SupportedAnnotationTypes;
+            import javax.lang.model.SourceVersion;
+            import javax.lang.model.element.TypeElement;
+            import javax.tools.FileObject;
+            import javax.tools.StandardLocation;
+            import java.io.IOException;
+            import java.io.Writer;
+            import java.util.Set;
+
+            @SupportedAnnotationTypes("*")
+            public final class ServiceWritingProcessor extends AbstractProcessor {
+                private boolean written;
+
+                @Override
+                public SourceVersion getSupportedSourceVersion() {
+                    return SourceVersion.latestSupported();
+                }
+
+                @Override
+                public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                    if (!written && !roundEnv.processingOver()) {
+                        written = true;
+                        try {
+                            FileObject file = processingEnv.getFiler().createResource(
+                                    StandardLocation.CLASS_OUTPUT, "", "${resourcePath}");
+                            try (Writer writer = file.openWriter()) {
+                                writer.write("${escapedContent}");
+                            }
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                    return false;
+                }
+            }
+            """.stripIndent(), StandardCharsets.UTF_8)
+        compileProcessor(procSrc, outDir)
+        return outDir
+    }
+
+    private static Path compileAnnotatedRootListingProcessor(Path workDir, String resourcePath) {
+        Path srcDir = workDir.resolve('src/testproc')
+        Path outDir = workDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+        Path procSrc = srcDir.resolve('AnnotatedRootListingProcessor.java')
+        Files.writeString(procSrc, """\
+            package testproc;
+
+            import javax.annotation.processing.AbstractProcessor;
+            import javax.annotation.processing.RoundEnvironment;
+            import javax.annotation.processing.SupportedAnnotationTypes;
+            import javax.lang.model.SourceVersion;
+            import javax.lang.model.element.Element;
+            import javax.lang.model.element.TypeElement;
+            import javax.tools.FileObject;
+            import javax.tools.StandardLocation;
+            import java.io.IOException;
+            import java.io.Writer;
+            import java.util.Set;
+            import java.util.TreeSet;
+
+            @SupportedAnnotationTypes("java.lang.Deprecated")
+            public final class AnnotatedRootListingProcessor extends AbstractProcessor {
+                private final Set<String> seen = new TreeSet<>();
+
+                @Override
+                public SourceVersion getSupportedSourceVersion() {
+                    return SourceVersion.latestSupported();
+                }
+
+                @Override
+                public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                    for (Element e : roundEnv.getElementsAnnotatedWith(Deprecated.class)) {
+                        if (e instanceof TypeElement te) {
+                            seen.add(te.getQualifiedName().toString());
+                        }
+                    }
+                    if (roundEnv.processingOver() && !seen.isEmpty()) {
+                        try {
+                            FileObject file = processingEnv.getFiler().createResource(
+                                    StandardLocation.CLASS_OUTPUT, "", "${resourcePath}");
+                            try (Writer writer = file.openWriter()) {
+                                for (String name : seen) {
+                                    writer.write(name + "\\n");
+                                }
+                            }
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                    return false;
+                }
+            }
+            """.stripIndent(), StandardCharsets.UTF_8)
+        compileProcessor(procSrc, outDir)
+        return outDir
+    }
+
+    private static Path compileSourceOutputProcessor(Path workDir, String resourcePath, String content) {
+        Path srcDir = workDir.resolve('src/testproc')
+        Path outDir = workDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+        Path procSrc = srcDir.resolve('SourceOutputProcessor.java')
+        String escapedContent = content.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+        Files.writeString(procSrc, """\
+            package testproc;
+
+            import javax.annotation.processing.AbstractProcessor;
+            import javax.annotation.processing.RoundEnvironment;
+            import javax.annotation.processing.SupportedAnnotationTypes;
+            import javax.lang.model.SourceVersion;
+            import javax.lang.model.element.TypeElement;
+            import javax.tools.FileObject;
+            import javax.tools.StandardLocation;
+            import java.io.IOException;
+            import java.io.Writer;
+            import java.util.Set;
+
+            @SupportedAnnotationTypes("*")
+            public final class SourceOutputProcessor extends AbstractProcessor {
+                private boolean written;
+
+                @Override
+                public SourceVersion getSupportedSourceVersion() {
+                    return SourceVersion.latestSupported();
+                }
+
+                @Override
+                public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                    if (!written && !roundEnv.processingOver()) {
+                        written = true;
+                        try {
+                            FileObject file = processingEnv.getFiler().createResource(
+                                    StandardLocation.SOURCE_OUTPUT, "", "${resourcePath}");
+                            try (Writer writer = file.openWriter()) {
+                                writer.write("${escapedContent}");
+                            }
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                    return false;
+                }
+            }
+            """.stripIndent(), StandardCharsets.UTF_8)
+        compileProcessor(procSrc, outDir)
+        return outDir
+    }
+
+    private static Path compileReadOnlyProcessor(Path workDir, String resourcePath) {
+        Path srcDir = workDir.resolve('src/testproc')
+        Path outDir = workDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+        Path procSrc = srcDir.resolve('ReadOnlyProcessor.java')
+        Files.writeString(procSrc, """\
+            package testproc;
+
+            import javax.annotation.processing.AbstractProcessor;
+            import javax.annotation.processing.RoundEnvironment;
+            import javax.annotation.processing.SupportedAnnotationTypes;
+            import javax.lang.model.SourceVersion;
+            import javax.lang.model.element.TypeElement;
+            import javax.tools.FileObject;
+            import javax.tools.StandardLocation;
+            import java.io.IOException;
+            import java.util.Set;
+
+            @SupportedAnnotationTypes("*")
+            public final class ReadOnlyProcessor extends AbstractProcessor {
+                private boolean read;
+
+                @Override
+                public SourceVersion getSupportedSourceVersion() {
+                    return SourceVersion.latestSupported();
+                }
+
+                @Override
+                public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                    if (!read && !roundEnv.processingOver()) {
+                        read = true;
+                        try {
+                            FileObject file = processingEnv.getFiler().getResource(
+                                    StandardLocation.CLASS_OUTPUT, "", "${resourcePath}");
+                            CharSequence content = file.getCharContent(true);
+                            if (content == null || content.length() == 0) {
+                                throw new AssertionError("Expected non-empty existing resource");
+                            }
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                    return false;
+                }
+            }
+            """.stripIndent(), StandardCharsets.UTF_8)
+        compileProcessor(procSrc, outDir)
+        return outDir
+    }
+
+    private static void compileProcessor(Path procSrc, Path outDir) {
+        def javac = ToolProvider.systemJavaCompiler
+        assertNotNull(javac)
+        int rc = javac.run(null, null, null, '-d', outDir.toAbsolutePath().toString(), procSrc.toAbsolutePath().toString())
+        assertEquals(0, rc, "Failed to compile test annotation processor: ${procSrc}")
     }
 }
