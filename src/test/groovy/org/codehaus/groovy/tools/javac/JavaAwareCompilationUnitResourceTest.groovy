@@ -58,6 +58,7 @@ final class JavaAwareCompilationUnitResourceTest {
     void writeResourceOverrideIsMarkedIncubating() {
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('writeResource', CompilationResource).isAnnotationPresent(Incubating))
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('readExistingResourceBytes', String).isAnnotationPresent(Incubating))
+        assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('recordJavaGeneratedResource', String).isAnnotationPresent(Incubating))
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('isDiskResourceOutput').isAnnotationPresent(Incubating))
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('validateResourcesBeforeOutput').isAnnotationPresent(Incubating))
     }
@@ -993,6 +994,222 @@ final class JavaAwareCompilationUnitResourceTest {
         runPlainGroovyCompile()
         assertEquals('sep.JavaImpl\nsep.GroovyOne\nsep.GroovyTwo\n',
                 Files.readString(outDir.resolve(spiPath), StandardCharsets.UTF_8))
+    }
+
+    // GROOVY-12925
+    @Test
+    void recordJavaGeneratedResourceValidatesPathAndPhase(@TempDir Path tempDir) {
+        def freshCfg = new CompilerConfiguration()
+        freshCfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+        def freshUnit = new JavaAwareCompilationUnit(freshCfg)
+        assertThrows(NullPointerException) { freshUnit.recordJavaGeneratedResource(null) }
+        assertThrows(IllegalArgumentException) { freshUnit.recordJavaGeneratedResource('') }
+        assertThrows(IllegalArgumentException) { freshUnit.recordJavaGeneratedResource('/META-INF/a.txt') }
+        assertThrows(IllegalArgumentException) { freshUnit.recordJavaGeneratedResource('../escape.txt') }
+        assertThrows(IllegalArgumentException) { freshUnit.recordJavaGeneratedResource('custom/JavaImpl.class') }
+        assertThrows(IllegalStateException) { freshUnit.recordJavaGeneratedResource('META-INF/before-compile.txt') }
+
+        Path srcDir = tempDir.resolve('src')
+        Path outDir = tempDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+        Path groovyFile = srcDir.resolve('PhaseCheck.groovy')
+        Files.writeString(groovyFile, 'package custom\nclass PhaseCheck {}\n', StandardCharsets.UTF_8)
+
+        def cfg = new CompilerConfiguration()
+        cfg.setTargetDirectory(outDir.toFile())
+        cfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(cfg, loader)
+            unit.addSources([groovyFile.toFile()] as File[])
+            boolean rejectedDuringOutput = false
+            unit.addPhaseOperation({ GroovyClass gc ->
+                assertThrows(IllegalStateException) { unit.recordJavaGeneratedResource('META-INF/during-output.txt') }
+                rejectedDuringOutput = true
+            } as CompilationUnit.IGroovyClassOperation)
+            unit.compile()
+            assertTrue(rejectedDuringOutput)
+            assertThrows(IllegalStateException) { unit.recordJavaGeneratedResource('META-INF/after-output.txt') }
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void customJavaCompilerRecordJavaGeneratedResourceDetectsIdenticalRewriteClash(@TempDir Path tempDir) {
+        String spiPath = 'META-INF/services/custom.Spi'
+        Path srcDir = tempDir.resolve('src')
+        Files.createDirectories(srcDir)
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
+        Files.writeString(javaFile, 'package custom;\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyFile, 'package custom\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
+
+        // Control case: rewriting identical bytes with the same timestamp is invisible to best-effort diffing alone.
+        Path controlOut = tempDir.resolve('control-classes')
+        Path controlSpi = controlOut.resolve(spiPath)
+        Files.createDirectories(controlSpi.parent)
+        Files.writeString(controlSpi, 'custom.JavaImpl\n', StandardCharsets.UTF_8)
+        def controlMtime = Files.getLastModifiedTime(controlSpi)
+        def controlCfg = new CompilerConfiguration()
+        controlCfg.setTargetDirectory(controlOut.toFile())
+        controlCfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(controlCfg, loader)
+            unit.setCompilerFactory({ CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    Files.writeString(controlSpi, 'custom.JavaImpl\n', StandardCharsets.UTF_8)
+                    Files.setLastModifiedTime(controlSpi, controlMtime)
+                } as JavaCompiler
+            } as JavaCompilerFactory)
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'custom.GroovyImpl') {
+                    unit.addResource(CompilationResource.ofUtf8(spiPath, 'custom.GroovyImpl\n'))
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.compile()
+            assertEquals('custom.GroovyImpl\n', Files.readString(controlSpi, StandardCharsets.UTF_8))
+        }
+
+        // With recordJavaGeneratedResource(path), the same identical-rewrite clash is caught.
+        Path recordedOut = tempDir.resolve('recorded-classes')
+        Path recordedSpi = recordedOut.resolve(spiPath)
+        Files.createDirectories(recordedSpi.parent)
+        Files.writeString(recordedSpi, 'custom.JavaImpl\n', StandardCharsets.UTF_8)
+        def recordedMtime = Files.getLastModifiedTime(recordedSpi)
+        def recordedCfg = new CompilerConfiguration()
+        recordedCfg.setTargetDirectory(recordedOut.toFile())
+        recordedCfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(recordedCfg, loader)
+            unit.setCompilerFactory({ CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    Files.writeString(recordedSpi, 'custom.JavaImpl\n', StandardCharsets.UTF_8)
+                    Files.setLastModifiedTime(recordedSpi, recordedMtime)
+                    if (cu instanceof JavaAwareCompilationUnit) {
+                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource(spiPath)
+                    }
+                } as JavaCompiler
+            } as JavaCompilerFactory)
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'custom.GroovyImpl') {
+                    unit.addResource(CompilationResource.ofUtf8(spiPath, 'custom.GroovyImpl\n'))
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+
+            def ex = assertThrows(CompilationFailedException) { unit.compile() }
+            assertTrue(ex.message.contains("Generated resource '${spiPath}' conflicts with a resource already produced during joint compilation"),
+                    "Unexpected error message: ${ex.message}")
+            assertEquals('custom.JavaImpl\n', Files.readString(recordedSpi, StandardCharsets.UTF_8))
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void customJavaCompilerRecordJavaGeneratedResourceAllowsMergeAndClearsAcrossCompilations(@TempDir Path tempDir) {
+        String spiPath = 'META-INF/services/custom.Spi'
+        Path srcDir = tempDir.resolve('src')
+        Files.createDirectories(srcDir)
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyOne = srcDir.resolve('GroovyOne.groovy')
+        Path groovyTwo = srcDir.resolve('GroovyTwo.groovy')
+        Files.writeString(javaFile, 'package custom;\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyOne, 'package custom\nclass GroovyOne {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyTwo, 'package custom\nclass GroovyTwo {}\n', StandardCharsets.UTF_8)
+
+        // 1. Opt-in mergeResource combines pre-existing baseline with Groovy entry even when recorded
+        Path mergeOut = tempDir.resolve('merge-classes')
+        Path mergeSpi = mergeOut.resolve(spiPath)
+        Files.createDirectories(mergeSpi.parent)
+        Files.writeString(mergeSpi, 'custom.JavaImpl\n', StandardCharsets.UTF_8)
+        def mergeCfg = new CompilerConfiguration()
+        mergeCfg.setTargetDirectory(mergeOut.toFile())
+        mergeCfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(mergeCfg, loader)
+            unit.setCompilerFactory({ CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    if (cu instanceof JavaAwareCompilationUnit) {
+                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource(spiPath)
+                    }
+                } as JavaCompiler
+            } as JavaCompilerFactory)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'custom.GroovyOne') {
+                    unit.mergeResource(
+                            CompilationResource.ofUtf8(spiPath, 'custom.GroovyOne\n', ResourceOrigin.ofClassNodes(cn)),
+                            CompilationResource.mergeServiceEntries())
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.compile()
+            assertEquals('custom.JavaImpl\ncustom.GroovyOne\n', Files.readString(mergeSpi, StandardCharsets.UTF_8))
+        }
+
+        // 2. Recorded paths clear across subsequent compilations on the same unit
+        Path reuseOut = tempDir.resolve('reuse-classes')
+        Path reuseSpi = reuseOut.resolve(spiPath)
+        Files.createDirectories(reuseSpi.parent)
+        Files.writeString(reuseSpi, 'custom.JavaImpl\n', StandardCharsets.UTF_8)
+        def reuseCfg = new CompilerConfiguration()
+        reuseCfg.setTargetDirectory(reuseOut.toFile())
+        reuseCfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+        int customCompileRuns = 0
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(reuseCfg, loader)
+            unit.setCompilerFactory({ CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    customCompileRuns++
+                    if (cu instanceof JavaAwareCompilationUnit) {
+                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource(spiPath)
+                    }
+                } as JavaCompiler
+            } as JavaCompilerFactory)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.compile()
+            assertEquals(1, customCompileRuns)
+
+            unit.addSources([groovyTwo.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'custom.GroovyTwo') {
+                    unit.addResource(CompilationResource.ofUtf8(spiPath, 'custom.GroovyTwo\n'))
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.compile()
+            assertEquals(1, customCompileRuns)
+            assertEquals('custom.GroovyTwo\n', Files.readString(reuseSpi, StandardCharsets.UTF_8))
+        }
+
+        // 3. Recorded paths survive a paused compilation resumed through OUTPUT
+        Path pausedOut = tempDir.resolve('paused-classes')
+        Path pausedSpi = pausedOut.resolve(spiPath)
+        Files.createDirectories(pausedSpi.parent)
+        Files.writeString(pausedSpi, 'custom.JavaImpl\n', StandardCharsets.UTF_8)
+        def pausedCfg = new CompilerConfiguration()
+        pausedCfg.setTargetDirectory(pausedOut.toFile())
+        pausedCfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+        int pausedCompileRuns = 0
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(pausedCfg, loader)
+            unit.setCompilerFactory({ CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    pausedCompileRuns++
+                    if (cu instanceof JavaAwareCompilationUnit) {
+                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource(spiPath)
+                    }
+                } as JavaCompiler
+            } as JavaCompilerFactory)
+            unit.addSources([javaFile.toFile(), groovyOne.toFile()] as File[])
+            unit.compile(Phases.CANONICALIZATION)
+            assertEquals(1, pausedCompileRuns)
+
+            unit.addResource(CompilationResource.ofUtf8(spiPath, 'custom.GroovyOne\n'))
+            def ex = assertThrows(CompilationFailedException) { unit.compile() }
+            assertEquals(1, pausedCompileRuns)
+            assertTrue(ex.message.contains("Generated resource '${spiPath}' conflicts with a resource already produced during joint compilation"))
+            assertEquals('custom.JavaImpl\n', Files.readString(pausedSpi, StandardCharsets.UTF_8))
+        }
     }
 
     private static Path compileGeneratedJavaSourceProcessor(Path workDir, String className) {

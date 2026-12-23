@@ -92,6 +92,8 @@ import static org.codehaus.groovy.control.CompilerConfiguration.MEM_STUB;
  */
 public class JavaAwareCompilationUnit extends CompilationUnit {
 
+    private static final byte[] EMPTY_BYTES = new byte[0];
+
     private final Set<String> javaSources = new HashSet<>();
     private JavaCompilerFactory compilerFactory = new JavacCompilerFactory();
     private final boolean keepStubs;
@@ -99,6 +101,7 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     private MemClassOutputClasspath.Store memOutput;
     private Map<String, byte[]> memClassBytes;
     private final Set<String> javacWrittenResources = new LinkedHashSet<>();
+    private boolean javacResourcesSealed;
 
     /**
      * Creates a joint compilation unit with the default configuration.
@@ -260,7 +263,10 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     public void compile(final int throughPhase) throws CompilationFailedException {
         rejectMemClassOutputWithoutMemStub();
         if (getPhase() < Phases.SEMANTIC_ANALYSIS || getPhase() > Phases.OUTPUT || getErrorCollector().hasErrors()) {
-            javacWrittenResources.clear();
+            synchronized (javacWrittenResources) {
+                javacWrittenResources.clear();
+                javacResourcesSealed = false;
+            }
         }
         Map<String, Object> options = getConfiguration().getJointCompilationOptions();
         if (options != null) {
@@ -398,9 +404,55 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         }
     }
 
+    /**
+     * Records a non-class resource path written into the class output by a custom
+     * {@link JavaCompiler} during joint compilation so {@link #validateResourcesBeforeOutput()}
+     * can detect conflicts with Groovy-staged resources (even when a processor rewrites an
+     * existing file with identical content and unchanged metadata).
+     * <p>
+     * Recorded paths supplement the best-effort target-directory diffing performed for custom
+     * {@link JavaCompiler} implementations. Inside {@link JavaCompiler#compile}, callers can
+     * check {@code cu instanceof JavaAwareCompilationUnit} before invoking this method, and
+     * must finish all recordings before {@code JavaCompiler#compile} returns. Must be called
+     * at or after {@link Phases#SEMANTIC_ANALYSIS} and before {@link Phases#OUTPUT} validation
+     * seals the recorded set. Recorded paths are retained when a partially completed compilation
+     * is resumed, and cleared when compiling again after output has completed or after errors.
+     *
+     * @param path validated relative forward-slash resource path below the class output root
+     * @throws NullPointerException     if {@code path} is {@code null}
+     * @throws IllegalArgumentException if {@code path} is not a valid relative non-class resource path
+     * @throws IllegalStateException    if this compilation unit is before {@link Phases#SEMANTIC_ANALYSIS},
+     *                                  at or past {@link Phases#OUTPUT}, or resource validation has already begun
+     * @since 7.0.0
+     */
+    @Incubating
+    public void recordJavaGeneratedResource(final String path) {
+        String validated = new CompilationResource(path, EMPTY_BYTES).getPath();
+        int currentPhase = getPhase();
+        if (currentPhase < Phases.SEMANTIC_ANALYSIS || currentPhase >= Phases.OUTPUT) {
+            throw new IllegalStateException(
+                    "Cannot record Java-generated resource '" + validated
+                            + "' outside Phases.SEMANTIC_ANALYSIS..CLASS_GENERATION (current phase: "
+                            + (currentPhase >= Phases.INITIALIZATION && currentPhase <= Phases.ALL
+                                    ? Phases.getDescription(currentPhase)
+                                    : String.valueOf(currentPhase))
+                            + ")");
+        }
+        synchronized (javacWrittenResources) {
+            if (javacResourcesSealed) {
+                throw new IllegalStateException(
+                        "Cannot record Java-generated resource '" + validated
+                                + "' after output resource validation has begun");
+            }
+            javacWrittenResources.add(validated);
+        }
+    }
+
     void recordJavacResource(final String path) {
         if (path != null && !path.isEmpty()) {
-            javacWrittenResources.add(path);
+            synchronized (javacWrittenResources) {
+                javacWrittenResources.add(path);
+            }
         }
     }
 
@@ -443,8 +495,9 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
      * into {@link #mergeResource}.
      * Case-insensitive disk aliases with mismatched path spellings are always rejected.
      * {@link JavacJavaCompiler} records emitted resources directly through its
-     * {@code JavaFileManager}; custom {@link JavaCompiler} implementations fall back to
-     * best-effort target-directory diffing (which cannot detect a processor rewriting a file
+     * {@code JavaFileManager}; custom {@link JavaCompiler} implementations may call
+     * {@link #recordJavaGeneratedResource(String)} to supplement the best-effort
+     * target-directory diffing (which cannot detect a processor rewriting a file
      * with identical content and unchanged metadata).
      *
      * @throws CompilationFailedException if any staged resource clashes with a resource produced
@@ -455,14 +508,19 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     @Incubating
     protected void validateResourcesBeforeOutput() throws CompilationFailedException {
         super.validateResourcesBeforeOutput();
-        if (javacWrittenResources.isEmpty()) {
-            return;
+        final Set<String> writtenResources;
+        synchronized (javacWrittenResources) {
+            javacResourcesSealed = true;
+            if (javacWrittenResources.isEmpty()) {
+                return;
+            }
+            writtenResources = new LinkedHashSet<>(javacWrittenResources);
         }
         Path targetRoot = diskResourceRoot();
-        Map<String, Path> existingJavacFiles = resolveExistingJavacDiskFiles(targetRoot);
+        Map<String, Path> existingJavacFiles = resolveExistingJavacDiskFiles(targetRoot, writtenResources);
         boolean hasConflict = false;
         for (String stagedPath : getStagedResourcePaths()) {
-            if (javacWrittenResources.contains(stagedPath)) {
+            if (writtenResources.contains(stagedPath)) {
                 if (!isMergedResource(stagedPath)) {
                     hasConflict = true;
                     getErrorCollector().addErrorAndContinue(Message.create(
@@ -498,12 +556,12 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         return JavacJavaCompiler.canonicalPathThroughExistingAncestor(targetDir.toPath());
     }
 
-    private Map<String, Path> resolveExistingJavacDiskFiles(final Path targetRoot) {
+    private Map<String, Path> resolveExistingJavacDiskFiles(final Path targetRoot, final Set<String> writtenResources) {
         if (targetRoot == null) {
             return Map.of();
         }
-        Map<String, Path> existing = new LinkedHashMap<>(javacWrittenResources.size());
-        for (String javacPath : javacWrittenResources) {
+        Map<String, Path> existing = new LinkedHashMap<>(writtenResources.size());
+        for (String javacPath : writtenResources) {
             try {
                 Path resolved = targetRoot.resolve(javacPath).normalize();
                 if (resolved.startsWith(targetRoot) && Files.exists(resolved)) {
