@@ -423,10 +423,8 @@ public class DefaultGroovyMethodsSupport {
     }
 
     protected static void writeUTF16BomIfRequired(final Writer writer, final Charset charset) throws IOException {
-        if ("UTF-16BE".equals(charset.name())) {
-            writeUtf16Bom(writer, true);
-        } else if ("UTF-16LE".equals(charset.name())) {
-            writeUtf16Bom(writer, false);
+        if ("UTF-16BE".equals(charset.name()) || "UTF-16LE".equals(charset.name())) {
+            writeUtf16Bom(writer);
         }
     }
 
@@ -452,13 +450,8 @@ public class DefaultGroovyMethodsSupport {
         }
     }
 
-    private static void writeUtf16Bom(Writer writer, boolean bigEndian) throws IOException {
-        if (bigEndian) {
-            writer.write(-2);  // FE
-            writer.write(-1);  // FF
-        } else {
-            writer.write(-1);  // FF
-            writer.write(-2);  // FE
-        }
+    private static void writeUtf16Bom(Writer writer) throws IOException {
+        // a Writer takes characters, its charset encoder produces the bytes in the right order
+        writer.write('\uFEFF');
     }
 }

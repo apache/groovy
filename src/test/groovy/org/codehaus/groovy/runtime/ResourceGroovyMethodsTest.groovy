@@ -211,6 +211,18 @@ class ResourceGroovyMethodsTest {
 	}
 
 	@Test
+	void test_Should_write_bom_when_appending_to_new_File_using_specified_encoding() {
+		['UTF-16LE': [-1, -2, 1, 6], 'UTF-16BE': [-2, -1, 6, 1]].each { encoding, expected ->
+			File file = File.createTempFile('test', '.tmp', temporaryFolder)
+			file.delete()
+
+			ResourceGroovyMethods.append(file, new StringReader('\u0601'), encoding, true)
+
+			assert file.getBytes() == expected as byte[]
+		}
+	}
+
+	@Test
 	void testFileDirectorySizeExceptions() {
 		try {
 			ResourceGroovyMethods.directorySize(new File("doesn't exist"))
