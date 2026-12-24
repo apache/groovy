@@ -172,6 +172,53 @@ class NioExtensionsTest extends Specification {
         string.substring(1, string.size()) == '؁ ؁'
     }
 
+    // GROOVY-12930
+    def testShouldWriteBomWhenAppendingToNewFileUsingSpecifiedEncoding() {
+        given:
+        def path = tempFile.toPath()
+        Writer writer = new CharArrayWriter()
+        writer.append('\u0601')
+
+        when:
+        Files.delete(path)
+        path.append(new StringReader('\u0601'), encoding, true)
+
+        then:
+        path.bytes == expected as byte[]
+
+        when:
+        Files.delete(path)
+        path.append(writer, encoding, true)
+
+        then:
+        path.bytes == expected as byte[]
+
+        where:
+        encoding   | expected
+        'UTF-16LE' | [-1, -2, 1, 6]
+        'UTF-16BE' | [-2, -1, 6, 1]
+    }
+
+    // GROOVY-12930
+    def testNewWriterShouldWriteBomForNewFileUsingSpecifiedEncoding() {
+        given:
+        def path = tempFile.toPath()
+        Files.delete(path)
+
+        when:
+        path.newWriter(encoding, append, true).withCloseable { it.write('\u0601') }
+
+        then:
+        path.bytes == expected as byte[]
+
+        where:
+        encoding   | append | expected
+        'UTF-16LE' | true   | [-1, -2, 1, 6]
+        'UTF-16LE' | false  | [-1, -2, 1, 6]
+        'UTF-16BE' | true   | [-2, -1, 6, 1]
+        'UTF-16BE' | false  | [-2, -1, 6, 1]
+    }
+
     def testPathSize() {
         when:
         def str = 'Hello world!'

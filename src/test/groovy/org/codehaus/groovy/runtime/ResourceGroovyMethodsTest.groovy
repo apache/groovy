@@ -210,13 +210,22 @@ class ResourceGroovyMethodsTest {
 		assert file.getBytes() == [-1, -2, 1, 6, 32, 0, 1, 6] as byte[]
 	}
 
+	// GROOVY-12930
 	@Test
 	void test_Should_write_bom_when_appending_to_new_File_using_specified_encoding() {
 		['UTF-16LE': [-1, -2, 1, 6], 'UTF-16BE': [-2, -1, 6, 1]].each { encoding, expected ->
-			File file = File.createTempFile('test', '.tmp', temporaryFolder)
+			File file = temporaryFolder.newFile()
 			file.delete()
 
 			ResourceGroovyMethods.append(file, new StringReader('\u0601'), encoding, true)
+
+			assert file.getBytes() == expected as byte[]
+
+			file.delete()
+			Writer writer = new CharArrayWriter()
+			writer.append('\u0601')
+
+			ResourceGroovyMethods.append(file, writer, encoding, true)
 
 			assert file.getBytes() == expected as byte[]
 		}
