@@ -24,10 +24,13 @@ import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.InnerClassNode
 import org.junit.jupiter.api.Test
 
+import java.io.UncheckedIOException
+import java.nio.charset.CharacterCodingException
 import java.nio.charset.StandardCharsets
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals
 import static org.junit.jupiter.api.Assertions.assertEquals
+import static org.junit.jupiter.api.Assertions.assertInstanceOf
 import static org.junit.jupiter.api.Assertions.assertNotEquals
 import static org.junit.jupiter.api.Assertions.assertSame
 import static org.junit.jupiter.api.Assertions.assertThrows
@@ -261,5 +264,68 @@ final class CompilationResourceTest {
         assertNotEquals(r1, diffOrigin)
         assertTrue(r1.toString().contains('META-INF/a.txt'))
         assertTrue(r1.toString().contains('size=5'))
+    }
+
+    // GROOVY-12925
+    @Test
+    void mergeServiceEntriesMethodIsMarkedIncubating() {
+        assertTrue(CompilationResource.getMethod('mergeServiceEntries').isAnnotationPresent(Incubating))
+    }
+
+    // GROOVY-12925
+    @Test
+    void mergeServiceEntriesDeduplicatesProvidersCommentsAndLineEndingsIdempotently() {
+        def merger = CompilationResource.mergeServiceEntries()
+        byte[] existing = ('\uFEFF# Generated header\r\n'
+                + '  com.example.JavaImpl # from javac\r\n'
+                + '\r\n'
+                + 'com.example.SharedImpl\r').getBytes(StandardCharsets.UTF_8)
+        byte[] incoming = ('# Generated header\n'
+                + 'com.example.JavaImpl\n'
+                + 'com.example.SharedImpl # from groovy\n'
+                + 'com.example.GroovyImpl\n'
+                + '   \n').getBytes(StandardCharsets.UTF_8)
+
+        byte[] firstMerge = merger.apply(existing, incoming)
+        String expected = '# Generated header\n' +
+                'com.example.JavaImpl # from javac\n' +
+                'com.example.SharedImpl\n' +
+                'com.example.GroovyImpl\n'
+        assertEquals(expected, new String(firstMerge, StandardCharsets.UTF_8))
+
+        // Repeated merges remain byte-for-byte idempotent (including comments)
+        byte[] secondMerge = merger.apply(firstMerge, incoming)
+        assertArrayEquals(firstMerge, secondMerge)
+        byte[] selfMerge = merger.apply(firstMerge, firstMerge)
+        assertArrayEquals(firstMerge, selfMerge)
+
+        // Empty / blank-only inputs produce empty byte array
+        byte[] blankOnly = merger.apply('  \r\n\n'.getBytes(StandardCharsets.UTF_8), '\t\r'.getBytes(StandardCharsets.UTF_8))
+        assertEquals(0, blankOnly.length)
+
+        // Multi-line license headers with repeated bare '#' lines are preserved intact and remain idempotent
+        byte[] withHeader = ('#\n# Licensed under Apache 2.0\n#\ncom.example.First\n').getBytes(StandardCharsets.UTF_8)
+        byte[] withSameHeader = ('#\n# Licensed under Apache 2.0\n#\ncom.example.Second\n').getBytes(StandardCharsets.UTF_8)
+        byte[] mergedHeader = merger.apply(withHeader, withSameHeader)
+        assertEquals('#\n# Licensed under Apache 2.0\n#\ncom.example.First\ncom.example.Second\n',
+                new String(mergedHeader, StandardCharsets.UTF_8))
+        assertArrayEquals(mergedHeader, merger.apply(mergedHeader, withSameHeader))
+    }
+
+    // GROOVY-12925
+    @Test
+    void mergeServiceEntriesRejectsNullsAndMalformedUtf8() {
+        def merger = CompilationResource.mergeServiceEntries()
+        byte[] valid = 'com.example.Valid\n'.getBytes(StandardCharsets.UTF_8)
+        byte[] malformed = [(byte) 0xFF, (byte) 0xFE] as byte[]
+
+        assertThrows(NullPointerException) { merger.apply(null, valid) }
+        assertThrows(NullPointerException) { merger.apply(valid, null) }
+
+        def badExisting = assertThrows(UncheckedIOException) { merger.apply(malformed, valid) }
+        assertInstanceOf(CharacterCodingException, badExisting.cause)
+
+        def badIncoming = assertThrows(UncheckedIOException) { merger.apply(valid, malformed) }
+        assertInstanceOf(CharacterCodingException, badIncoming.cause)
     }
 }

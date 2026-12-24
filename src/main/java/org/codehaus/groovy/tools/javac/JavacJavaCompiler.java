@@ -30,7 +30,9 @@ import org.codehaus.groovy.control.messages.ExceptionMessage;
 import org.codehaus.groovy.control.messages.SimpleMessage;
 
 import javax.tools.FileObject;
+import javax.tools.ForwardingFileObject;
 import javax.tools.ForwardingJavaFileManager;
+import javax.tools.ForwardingJavaFileObject;
 import javax.tools.JavaFileManager;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
@@ -38,16 +40,20 @@ import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.Writer;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSource;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
@@ -139,8 +145,12 @@ public class JavacJavaCompiler implements JavaCompiler {
             }
 
             Set<Path> explicitSourcePaths = addExplicitJavaSources(files, standard, compilationUnitSet);
+            Path classOutputRoot = config.isMemClassOutput()
+                    ? null
+                    : canonicalPathThroughExistingAncestor(
+                            (config.getTargetDirectory() != null ? config.getTargetDirectory() : new File(".")).toPath());
             RecordingJavaFileManager recordingManager = new RecordingJavaFileManager(
-                    activeManager, stubSiblings, stubRoot, explicitSourcePaths, cu.getAST().getModuleInfo() != null);
+                    activeManager, stubSiblings, stubRoot, explicitSourcePaths, cu.getAST().getModuleInfo() != null, classOutputRoot);
             activeManager = recordingManager;
 
             javax.tools.JavaCompiler.CompilationTask compilationTask = compiler.getTask(
@@ -158,6 +168,11 @@ public class JavacJavaCompiler implements JavaCompiler {
                 CompiledClassIndex index = cu.getCompiledClasses();
                 for (String className : recordingManager.recordedClasses()) {
                     index.add(className);
+                }
+                if (cu instanceof JavaAwareCompilationUnit jacu) {
+                    for (String resourcePath : recordingManager.recordedResources()) {
+                        jacu.recordJavacResource(resourcePath);
+                    }
                 }
             }
             return successful;
@@ -207,11 +222,42 @@ public class JavacJavaCompiler implements JavaCompiler {
         }
     }
 
+    static Path canonicalPathThroughExistingAncestor(final Path path) {
+        Path absolute = path.toAbsolutePath();
+        try {
+            return absolute.toRealPath();
+        } catch (IOException ignored) {
+            Deque<Path> missing = new ArrayDeque<>();
+            Path current = absolute;
+            while (current != null && !Files.exists(current)) {
+                Path fileName = current.getFileName();
+                if (fileName == null) {
+                    return absolute.normalize();
+                }
+                missing.addFirst(fileName);
+                current = current.getParent();
+            }
+            if (current == null) {
+                return absolute.normalize();
+            }
+            try {
+                Path resolved = current.toRealPath();
+                for (Path segment : missing) {
+                    resolved = resolved.resolve(segment);
+                }
+                return resolved.normalize();
+            } catch (IOException ignored2) {
+                return absolute.normalize();
+            }
+        }
+    }
+
     /**
-     * Records binary names of non-stub {@code .class} files javac actually emits
-     * during this invocation, regardless of whether {@code CLASS_OUTPUT} targets
-     * disk or memory. When Groovy is compiling a module declaration, hides any
-     * stale {@code module-info.class} left in {@code CLASS_OUTPUT} from a prior
+     * Records binary names of non-stub {@code .class} files and non-class
+     * resources javac actually opens for writing during this invocation,
+     * regardless of whether {@code CLASS_OUTPUT} targets disk or memory.
+     * When Groovy is compiling a module declaration, hides any stale
+     * {@code module-info.class} left in {@code CLASS_OUTPUT} from a prior
      * build so javac does not reject Java sources outside {@code -sourcepath}.
      */
     static final class RecordingJavaFileManager extends ForwardingJavaFileManager<JavaFileManager> {
@@ -219,19 +265,36 @@ public class JavacJavaCompiler implements JavaCompiler {
         private final Path stubRoot;
         private final Set<Path> explicitSourcePaths;
         private final boolean hideStaleModuleInfo;
-        private final Set<String> recorded = new LinkedHashSet<>();
+        private final Path classOutputRoot;
+        private final Set<String> recorded = Collections.synchronizedSet(new LinkedHashSet<>());
+        private final Set<String> recordedResources = Collections.synchronizedSet(new LinkedHashSet<>());
 
         RecordingJavaFileManager(final JavaFileManager fileManager, final Set<FileObject> stubSiblings,
                 final Path stubRoot, final Set<Path> explicitSourcePaths, final boolean hideStaleModuleInfo) {
+            this(fileManager, stubSiblings, stubRoot, explicitSourcePaths, hideStaleModuleInfo, null);
+        }
+
+        RecordingJavaFileManager(final JavaFileManager fileManager, final Set<FileObject> stubSiblings,
+                final Path stubRoot, final Set<Path> explicitSourcePaths, final boolean hideStaleModuleInfo,
+                final Path classOutputRoot) {
             super(fileManager);
             this.stubSiblings = stubSiblings;
             this.stubRoot = stubRoot;
             this.explicitSourcePaths = explicitSourcePaths;
             this.hideStaleModuleInfo = hideStaleModuleInfo;
+            this.classOutputRoot = classOutputRoot;
         }
 
         Set<String> recordedClasses() {
-            return recorded;
+            synchronized (recorded) {
+                return new LinkedHashSet<>(recorded);
+            }
+        }
+
+        Set<String> recordedResources() {
+            synchronized (recordedResources) {
+                return new LinkedHashSet<>(recordedResources);
+            }
         }
 
         @Override
@@ -268,27 +331,201 @@ public class JavacJavaCompiler implements JavaCompiler {
         }
 
         @Override
+        public boolean isSameFile(final FileObject a, final FileObject b) {
+            return super.isSameFile(unwrap(a), unwrap(b));
+        }
+
+        @Override
+        public boolean contains(final Location location, final FileObject fo) throws IOException {
+            return super.contains(location, unwrap(fo));
+        }
+
+        @Override
         public JavaFileObject getJavaFileForOutput(final Location location, final String className,
                 final JavaFileObject.Kind kind, final FileObject sibling) throws IOException {
-            if (location == StandardLocation.CLASS_OUTPUT && kind == JavaFileObject.Kind.CLASS && !isStubSibling(sibling)) {
+            FileObject unwrapped = unwrap(sibling);
+            JavaFileObject result = super.getJavaFileForOutput(location, className, kind, unwrapped);
+            if (location == StandardLocation.CLASS_OUTPUT && kind == JavaFileObject.Kind.CLASS && !isStubSibling(unwrapped)) {
                 recorded.add(className);
+            } else if (result != null && location != null && location.isOutputLocation()
+                    && kind != JavaFileObject.Kind.CLASS && classOutputRoot != null) {
+                String resourcePath = resolvePathUnderClassOutput(result, classOutputRoot);
+                if (resourcePath != null && !resourcePath.isEmpty()) {
+                    return new RecordingResourceJavaFileObject(result, resourcePath, recordedResources);
+                }
             }
-            return super.getJavaFileForOutput(location, className, kind, sibling);
+            return result;
         }
 
         @Override
         public FileObject getFileForOutput(final Location location, final String packageName,
                 final String relativeName, final FileObject sibling) throws IOException {
-            if (location == StandardLocation.CLASS_OUTPUT
-                    && relativeName != null
-                    && relativeName.endsWith(JavaFileObject.Kind.CLASS.extension)
-                    && !isStubSibling(sibling)) {
-                String simple = relativeName.substring(0, relativeName.length() - JavaFileObject.Kind.CLASS.extension.length())
-                        .replace('/', '.');
-                String binary = (packageName == null || packageName.isEmpty()) ? simple : packageName + "." + simple;
-                recorded.add(binary);
+            FileObject unwrapped = unwrap(sibling);
+            FileObject result = super.getFileForOutput(location, packageName, relativeName, unwrapped);
+            if (location == StandardLocation.CLASS_OUTPUT && relativeName != null) {
+                if (relativeName.endsWith(JavaFileObject.Kind.CLASS.extension)) {
+                    if (!isStubSibling(unwrapped)) {
+                        String simple = relativeName.substring(0, relativeName.length() - JavaFileObject.Kind.CLASS.extension.length())
+                                .replace('/', '.');
+                        String binary = (packageName == null || packageName.isEmpty()) ? simple : packageName + "." + simple;
+                        recorded.add(binary);
+                    }
+                } else if (result != null && !isClassFileName(relativeName)) {
+                    String resourcePath = normalizeResourcePath(packageName, relativeName);
+                    if (!resourcePath.isEmpty()) {
+                        return new RecordingResourceFileObject(result, resourcePath, recordedResources);
+                    }
+                }
+            } else if (location != null && location.isOutputLocation() && classOutputRoot != null
+                    && result != null && relativeName != null && !isClassFileName(relativeName)) {
+                String resourcePath = resolvePathUnderClassOutput(result, classOutputRoot);
+                if (resourcePath != null && !resourcePath.isEmpty()) {
+                    return new RecordingResourceFileObject(result, resourcePath, recordedResources);
+                }
             }
-            return super.getFileForOutput(location, packageName, relativeName, sibling);
+            return result;
+        }
+
+        private static String resolvePathUnderClassOutput(final FileObject fileObject, final Path classOutputRoot) {
+            URI uri = fileObject.toUri();
+            if (uri == null || !"file".equalsIgnoreCase(uri.getScheme())) {
+                return null;
+            }
+            try {
+                Path filePath = Path.of(uri).toAbsolutePath();
+                Path parent = filePath.getParent();
+                Path fileName = filePath.getFileName();
+                if (parent == null || fileName == null) {
+                    return null;
+                }
+                // Canonicalize only the parent so a pre-existing file with different casing on a
+                // case-insensitive filesystem does not replace the requested filename spelling.
+                Path canonicalFile = canonicalPathThroughExistingAncestor(parent).resolve(fileName).normalize();
+                if (!canonicalFile.startsWith(classOutputRoot) || canonicalFile.equals(classOutputRoot)) {
+                    return null;
+                }
+                return classOutputRoot.relativize(canonicalFile).toString().replace(File.separatorChar, '/');
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+
+        private static FileObject unwrap(final FileObject fileObject) {
+            if (fileObject instanceof RecordingResourceFileObject wrapped) {
+                return wrapped.delegate();
+            }
+            if (fileObject instanceof RecordingResourceJavaFileObject wrapped) {
+                return wrapped.delegate();
+            }
+            return fileObject;
+        }
+
+        private static final class RecordingResourceJavaFileObject extends ForwardingJavaFileObject<JavaFileObject> {
+            private final String resourcePath;
+            private final Set<String> recordedResources;
+
+            private RecordingResourceJavaFileObject(final JavaFileObject fileObject, final String resourcePath,
+                    final Set<String> recordedResources) {
+                super(fileObject);
+                this.resourcePath = resourcePath;
+                this.recordedResources = recordedResources;
+            }
+
+            private JavaFileObject delegate() {
+                return fileObject;
+            }
+
+            @Override
+            public OutputStream openOutputStream() throws IOException {
+                OutputStream out = super.openOutputStream();
+                recordedResources.add(resourcePath);
+                return out;
+            }
+
+            @Override
+            public Writer openWriter() throws IOException {
+                Writer writer = super.openWriter();
+                recordedResources.add(resourcePath);
+                return writer;
+            }
+
+            @Override
+            public boolean delete() {
+                boolean deleted = super.delete();
+                if (deleted) {
+                    recordedResources.remove(resourcePath);
+                }
+                return deleted;
+            }
+        }
+
+        private static final class RecordingResourceFileObject extends ForwardingFileObject<FileObject> {
+            private final String resourcePath;
+            private final Set<String> recordedResources;
+
+            private RecordingResourceFileObject(final FileObject fileObject, final String resourcePath,
+                    final Set<String> recordedResources) {
+                super(fileObject);
+                this.resourcePath = resourcePath;
+                this.recordedResources = recordedResources;
+            }
+
+            private FileObject delegate() {
+                return fileObject;
+            }
+
+            @Override
+            public OutputStream openOutputStream() throws IOException {
+                OutputStream out = super.openOutputStream();
+                recordedResources.add(resourcePath);
+                return out;
+            }
+
+            @Override
+            public Writer openWriter() throws IOException {
+                Writer writer = super.openWriter();
+                recordedResources.add(resourcePath);
+                return writer;
+            }
+
+            @Override
+            public boolean delete() {
+                boolean deleted = super.delete();
+                if (deleted) {
+                    recordedResources.remove(resourcePath);
+                }
+                return deleted;
+            }
+        }
+
+        private static boolean isClassFileName(final String name) {
+            return name.length() >= 6 && name.regionMatches(true, name.length() - 6, ".class", 0, 6);
+        }
+
+        private static String normalizeResourcePath(final String packageName, final String relativeName) {
+            String relative = relativeName.replace('\\', '/');
+            String combined = (packageName == null || packageName.isEmpty())
+                    ? relative
+                    : packageName.replace('.', '/') + "/" + relative;
+            StringBuilder normalized = new StringBuilder(combined.length());
+            int start = 0;
+            int len = combined.length();
+            while (start <= len) {
+                int slash = combined.indexOf('/', start);
+                int end = slash < 0 ? len : slash;
+                String segment = combined.substring(start, end);
+                if (!segment.isEmpty() && !".".equals(segment)) {
+                    if (normalized.length() > 0) {
+                        normalized.append('/');
+                    }
+                    normalized.append(segment);
+                }
+                if (slash < 0) {
+                    break;
+                }
+                start = slash + 1;
+            }
+            return normalized.toString();
         }
 
         private boolean isStubSibling(final FileObject sibling) {

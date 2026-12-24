@@ -395,7 +395,7 @@ final class InMemoryJavaFileManagerTest {
         }
     }
 
-    // GROOVY-9273
+    // GROOVY-9273, GROOVY-12925
     @Test
     void testRecordingJavaFileManager() {
         def compiler = ToolProvider.systemJavaCompiler
@@ -497,7 +497,13 @@ final class InMemoryJavaFileManagerTest {
             hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, '', 'RootExtra.class', null)
             hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, null, 'NullPkgExtra.class', null)
             hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'IgnoredStub.class', memStubSibling)
-            hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'meta.txt', null)
+            def unopenedMeta = hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'unopened.txt', null)
+            assert unopenedMeta != null
+            def writtenMeta = hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'meta.txt', null)
+            writtenMeta.openWriter().withCloseable { it.write('ok') }
+            def deletedMeta = hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'deleted.txt', null)
+            deletedMeta.openOutputStream().withCloseable { it.write(MARKER) }
+            assert deletedMeta.delete()
             shouldFail(IOException) {
                 hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', null, null)
             }
@@ -516,6 +522,19 @@ final class InMemoryJavaFileManagerTest {
                 'RootExtra',
                 'NullPkgExtra'
             ] as Set
+            assert hiding.recordedResources() == ['demo/gen/meta.txt'] as Set
+
+            // Concurrent resource writes across distinct file objects must not drop recordings
+            def concurrent = new JavacJavaCompiler.RecordingJavaFileManager(
+                    mem, Set.of(), null, Set.of(), false)
+            def threads = (0..<8).collect { idx ->
+                Thread.start {
+                    def fo = concurrent.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.conc', "item-${idx}.txt", null)
+                    fo.openWriter().withCloseable { it.write("v${idx}") }
+                }
+            }
+            threads*.join()
+            assert concurrent.recordedResources() == (0..<8).collect { "demo/conc/item-${it}.txt" } as Set
         } finally {
             root.deleteDir()
             standard.close()
