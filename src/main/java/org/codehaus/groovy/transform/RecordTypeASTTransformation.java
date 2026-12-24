@@ -241,6 +241,13 @@ public class RecordTypeASTTransformation extends AbstractASTTransformation imple
         return m instanceof ConstantExpression && value.equals(((ConstantExpression) m).getValue());
     }
 
+    private static boolean hasComponent(final ClassNode cNode, final String name) {
+        for (PropertyNode pNode : getInstanceProperties(cNode)) {
+            if (name.equals(pNode.getName())) return true;
+        }
+        return false;
+    }
+
     /** Whether the {@code getAt(int)} method should be added per {@code @RecordOptions}. */
     static boolean shouldAddGetAt(final ClassNode cNode, final AnnotationNode options) {
         return !memberIs(options, GET_AT, Boolean.FALSE) && !hasDeclaredMethod(cNode, GET_AT, 1);
@@ -248,17 +255,17 @@ public class RecordTypeASTTransformation extends AbstractASTTransformation imple
 
     /** Whether the {@code toList()} method should be added per {@code @RecordOptions}. */
     static boolean shouldAddToList(final ClassNode cNode, final AnnotationNode options) {
-        return !memberIs(options, TO_LIST, Boolean.FALSE) && !hasDeclaredMethod(cNode, TO_LIST, 0);
+        return !memberIs(options, TO_LIST, Boolean.FALSE) && !hasDeclaredMethod(cNode, TO_LIST, 0) && !hasComponent(cNode, TO_LIST);
     }
 
     /** Whether the {@code toMap()} method should be added per {@code @RecordOptions}. */
     static boolean shouldAddToMap(final ClassNode cNode, final AnnotationNode options) {
-        return !memberIs(options, TO_MAP, Boolean.FALSE) && !hasDeclaredMethod(cNode, TO_MAP, 0);
+        return !memberIs(options, TO_MAP, Boolean.FALSE) && !hasDeclaredMethod(cNode, TO_MAP, 0) && !hasComponent(cNode, TO_MAP);
     }
 
     /** Whether the {@code size()} method should be added per {@code @RecordOptions}. */
     static boolean shouldAddSize(final ClassNode cNode, final AnnotationNode options) {
-        return !memberIs(options, SIZE, Boolean.FALSE) && !hasDeclaredMethod(cNode, SIZE, 0);
+        return !memberIs(options, SIZE, Boolean.FALSE) && !hasDeclaredMethod(cNode, SIZE, 0) && !hasComponent(cNode, SIZE);
     }
 
     /** Whether the {@code copyWith(Map)} method should be added (opt-in via {@code @RecordOptions}). */
@@ -268,7 +275,7 @@ public class RecordTypeASTTransformation extends AbstractASTTransformation imple
 
     /** Whether the {@code components()} method should be added (opt-in via {@code @RecordOptions}). */
     static boolean shouldAddComponents(final ClassNode cNode, final AnnotationNode options) {
-        return memberIs(options, COMPONENTS, Boolean.TRUE) && !hasDeclaredMethod(cNode, COMPONENTS, 0);
+        return memberIs(options, COMPONENTS, Boolean.TRUE) && !hasDeclaredMethod(cNode, COMPONENTS, 0) && !hasComponent(cNode, COMPONENTS);
     }
 
     @Override
