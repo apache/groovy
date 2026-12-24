@@ -267,8 +267,9 @@ Every entry is conditional on the class that performs the access being reached, 
 only for what it uses; a statically compiled program that never links a dynamic call site carries
 none of the invokedynamic entries. Reflection over the application's classes and the JDK types it
 uses dynamically, Groovy API classes it calls dynamically, `java.lang.reflect.Proxy` instances for
-closures coerced to interfaces, and serialization depend on the application, and the native-image
-agent remains the way to record them. Run the agent with `-Dgroovy.indy.aot.link=true`, which
+closures coerced to interfaces, and serialization depend on the application. The native-image
+agent records them, or the `groovy-native-image` module described below derives most of them from
+the class files. Run the agent with `-Dgroovy.indy.aot.link=true`, which
 makes the JVM link call sites as the image will: the image dispatches through the reflective cold
 tier, which creates metaclasses a JIT-linked call site never touches, and a recording made without
 the property misses them. One thing the agent does not see either way: a closure passed where a
@@ -343,3 +344,44 @@ native probe (`subprojects/tests-native`) shows the coverage check in `updatePro
 The JDK side of the type hierarchies is the one of the JDK Groovy was built with, plus the sequenced
 collection interfaces JDK 21 added. That only matters under `--exact-reachability-metadata`, where a
 supertype a later JDK introduces above a JDK type would have to be registered by the application.
+
+=== Building an application without the agent
+
+NOTE: *INCUBATING*: the optional `groovy-native-image` module may change.
+
+For many applications the `groovy-native-image` module replaces the agent run. It holds a GraalVM
+feature, code that runs inside the image builder, and is enabled by being on the class path of the
+image build. Nothing else needs to be configured, whether `native-image` is run directly or by a
+build tool:
+
+[source,shell,subs="attributes"]
+----
+groovyc -d classes hello.groovy
+native-image -cp classes:groovy-{groovy-full-version}.jar:groovy-native-image-{groovy-full-version}.jar hello
+./hello
+----
+
+The feature treats as the application each class path entry, a directory or a jar, that holds a class
+compiled by Groovy, apart from the Groovy jars themselves. It registers what the analysis finds
+reachable:
+
+* all members of the application's types, Java classes in the same entry included;
+* public members of any other type, in the JDK or a library, whose _name_ the application's code
+  uses in a dynamic call or property access. The receiver of a dynamic call is unknown at build
+  time, but its name is a constant in the class file;
+* the dynamic proxies for interfaces that closures are coerced to;
+* the resources in the application's entries, and in class path directories. Every file there that
+  is not a class ends up in the image, so keep files that should not be distributed elsewhere.
+
+What only run-time values decide still needs reachability metadata, hand-written or recorded with
+the agent; both combine with the feature:
+
+* classes loaded by a computed name;
+* methods and properties of types outside the application that are reached by a computed name, as in
+  `"text"."$name"()`. Computed names work for the application's own types;
+* serialization;
+* reflection that a library does on its own behalf.
+
+Matching by name registers more than the application calls, which makes the image somewhat larger
+than one built from a complete recording. The feature does not cover
+`--exact-reachability-metadata`: there, creating a metaclass needs an entry for every receiver type.
