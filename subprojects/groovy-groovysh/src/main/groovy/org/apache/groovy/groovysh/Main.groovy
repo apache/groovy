@@ -20,6 +20,7 @@ package org.apache.groovy.groovysh
 
 import groovy.cli.internal.CliBuilderInternal
 import groovy.cli.internal.OptionAccessor
+import groovy.transform.PackageScope
 import org.apache.groovy.groovysh.ExtraConsoleCommands as DefaultExtraConsoleCommands
 import org.apache.groovy.groovysh.jline.GroovyBuiltins
 import org.apache.groovy.groovysh.jline.GroovyCommands
