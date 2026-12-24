@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798008984555,
+  "lastUpdate": 1798095501844,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Dispatch Metrics": [
@@ -8913,6 +8913,58 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/apache/groovy/commit/617abc429d98c82adc0ce1ab18de6a9fc92f5784"
         },
         "date": 1798008983842,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "classes.loaded.total",
+            "value": 4165,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.lambdaForms",
+            "value": 447,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.hidden",
+            "value": 882,
+            "unit": "classes"
+          },
+          {
+            "name": "classes.groovyRuntime",
+            "value": 1626,
+            "unit": "classes"
+          },
+          {
+            "name": "bytecode.corpus.bytes",
+            "value": 193866,
+            "unit": "bytes"
+          },
+          {
+            "name": "bytecode.corpus.classes",
+            "value": 57,
+            "unit": "classes"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "6980b680d3c78e0475ad1c0bb191697812756223",
+          "message": "GROOVY-12930: Write U+FEFF as the UTF-16 BOM when writing through a Writer (additional tests)\n\nCover Path.append and Path.newWriter, which share the fixed method, and\nappending a Writer to a new File.",
+          "timestamp": "2026-12-24T03:35:25Z",
+          "url": "https://github.com/apache/groovy/commit/6980b680d3c78e0475ad1c0bb191697812756223"
+        },
+        "date": 1798095501259,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
