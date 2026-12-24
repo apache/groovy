@@ -19,6 +19,8 @@
 package gls.annotations
 
 import groovy.test.NotYetImplemented
+import org.codehaus.groovy.control.CompilationUnit
+import org.codehaus.groovy.control.Phases
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -786,6 +788,72 @@ final class AnnotationTest {
             String[] array = [$values]
             assert B.getAnnotation(A).values() == array
         """
+    }
+
+    // GROOVY-12922
+    @ParameterizedTest
+    @ValueSource(strings=['','@groovy.transform.TypeChecked','@groovy.transform.CompileStatic'])
+    void testAttributeValueConstants14(String mode) {
+        String constants = '''
+            class Constants {
+                static final String NAME = javax.xml.XMLConstants.XML_NS_PREFIX
+                static final String LONG_NAME = javax.xml.XMLConstants.XML_NS_PREFIX + 'ns'
+                static final int SIZE = Integer.MAX_VALUE - 1
+            }
+        '''
+        String annotated = """
+            @Retention(RUNTIME)
+            @interface Foo {
+                String value()
+                String[] names() default []
+                int size() default 0
+            }
+            $mode
+            @Foo(Constants.NAME)
+            class Annotated {
+                @Foo(value=Constants.LONG_NAME, names=[Constants.NAME, Constants.NAME + ':'], size=Constants.SIZE)
+                void m() {
+                }
+            }
+
+            assert Annotated.getAnnotation(Foo).value() == 'xml'
+            def foo = Annotated.getMethod('m').getAnnotation(Foo)
+            assert foo.value() == 'xmlns'
+            assert foo.names() == ['xml', 'xml:']
+            assert foo.size() == Integer.MAX_VALUE - 1
+        """
+
+        assertScript shell, constants + annotated
+        assertScript shell, annotated + constants
+    }
+
+    // GROOVY-12922
+    @Test
+    void testAttributeValueConstants15() {
+        def cu = new CompilationUnit(new GroovyClassLoader())
+        cu.addSource('Annotated.groovy', '''
+            @groovy.transform.CompileStatic
+            class Annotated {
+                @SuppressWarnings(Constants.NAME)
+                void m() {
+                }
+            }
+        ''')
+        cu.addSource('Constants.groovy', '''
+            class Constants {
+                static final String NAME = Other.NAME
+            }
+        ''')
+        cu.addSource('Other.groovy', '''
+            @groovy.transform.CompileStatic
+            class Other {
+                static final String NAME = javax.xml.XMLConstants.XML_NS_PREFIX
+            }
+        ''')
+        cu.compile(Phases.CLASS_GENERATION)
+
+        def annotation = cu.getClassNode('Annotated').getMethods('m')[0].annotations[0]
+        assert annotation.getMember('value').text == '[xml]'
     }
 
     @Test
