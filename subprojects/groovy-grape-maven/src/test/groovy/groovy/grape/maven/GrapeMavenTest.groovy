@@ -43,18 +43,17 @@ final class GrapeMavenTest {
         }
     }
 
-    private static File writePom(File pomFile, String groupId, String artifactId, String version, List<Map<String, Object>> deps = []) {
+    private static File writePom(File pomFile, String groupId, String artifactId, String version,
+                                 List<Map<String, Object>> deps = [], List<Map<String, Object>> managedDeps = []) {
         pomFile.parentFile.mkdirs()
-        String depsXml = deps.collect { Map<String, Object> dep ->
-            String optionalXml = dep.optional ? '\n      <optional>true</optional>' : ''
-            """\
-    <dependency>
-      <groupId>${dep.groupId}</groupId>
-      <artifactId>${dep.artifactId}</artifactId>
-      <version>${dep.version}</version>
-      <scope>compile</scope>${optionalXml}
-    </dependency>""".stripIndent()
-        }.join('\n')
+        String depsXml = dependenciesXml(deps)
+        String managedXml = managedDeps ? """\
+  <dependencyManagement>
+    <dependencies>
+${dependenciesXml(managedDeps)}
+    </dependencies>
+  </dependencyManagement>
+""" : ''
 
         pomFile.text = (
 """<?xml version="1.0" encoding="UTF-8"?>
@@ -65,7 +64,7 @@ final class GrapeMavenTest {
   <artifactId>${artifactId}</artifactId>
   <version>${version}</version>
   <packaging>jar</packaging>
-  <dependencies>
+${managedXml}  <dependencies>
 ${depsXml}
   </dependencies>
 </project>
@@ -74,10 +73,27 @@ ${depsXml}
         pomFile
     }
 
-    private static void publishArtifact(File repoDir, String groupId, String artifactId, String version, List<Map<String, Object>> deps = []) {
+    private static String dependenciesXml(List<Map<String, Object>> deps) {
+        deps.collect { Map<String, Object> dep ->
+            String optionalXml = dep.optional ? '\n      <optional>true</optional>' : ''
+            if (dep.exclude) {
+                optionalXml += "\n      <exclusions><exclusion><groupId>${dep.groupId}</groupId><artifactId>${dep.exclude}</artifactId></exclusion></exclusions>"
+            }
+            """\
+    <dependency>
+      <groupId>${dep.groupId}</groupId>
+      <artifactId>${dep.artifactId}</artifactId>
+      <version>${dep.version}</version>
+      <scope>compile</scope>${optionalXml}
+    </dependency>""".stripIndent()
+        }.join('\n')
+    }
+
+    private static void publishArtifact(File repoDir, String groupId, String artifactId, String version,
+                                        List<Map<String, Object>> deps = [], List<Map<String, Object>> managedDeps = []) {
         String relPath = groupId.replace('.', '/') + "/${artifactId}/${version}"
         File artifactDir = new File(repoDir, relPath)
-        writePom(new File(artifactDir, "${artifactId}-${version}.pom"), groupId, artifactId, version, deps)
+        writePom(new File(artifactDir, "${artifactId}-${version}.pom"), groupId, artifactId, version, deps, managedDeps)
         writeEmptyJar(new File(artifactDir, "${artifactId}-${version}.jar"))
     }
 
@@ -149,6 +165,120 @@ ${depsXml}
         assert uris.any { it.toString().contains('root-artifact-1.0.0.jar') }
         assert uris.any { it.toString().contains('dep-required-1.0.0.jar') }
         assert !uris.any { it.toString().contains('dep-optional-1.0.0.jar') }
+    }
+
+    /** The names of the jars that {@code root:1.0} brings, from a new repository filled by the body. */
+    private static List<String> resolveRoot(Map resolveArgs = [:], String groupId, Closure publish) {
+        File repoDir = Files.createTempDirectory('grape-maven-conflict-test').toFile()
+        deleteCachedGroup(groupId)
+        try {
+            publish { Map args = [:], String artifactId, String version, Map<String, Object>... deps ->
+                publishArtifact(repoDir, groupId, artifactId, version,
+                    deps.collect { [groupId: groupId] + it }, args.managed.collect { [groupId: groupId] + it })
+            }
+            List<String> jars = null
+            withResolver(groupId, repoDir.toURI().toString()) {
+                jars = resolve(resolveArgs, groupId, 'root', '1.0').collect { it.path.tokenize('/').last() }
+            }
+            return jars
+        } finally {
+            repoDir.deleteDir()
+            deleteCachedGroup(groupId)
+        }
+    }
+
+    @Test
+    void testOneVersionOfEachDependencyIsUsed() {
+        List<String> jars = resolveRoot('dev.grape.conflict') { publish ->
+            publish('shared', '1.0')
+            publish('shared', '2.0')
+            publish('left', '1.0', [artifactId: 'shared', version: '1.0'])
+            publish('right', '1.0', [artifactId: 'shared', version: '2.0'])
+            publish('root', '1.0', [artifactId: 'left', version: '1.0'], [artifactId: 'right', version: '1.0'])
+        }
+
+        // both are as near to the root, so the first declared is used, as in a Maven build
+        assert jars.toSorted() == ['left-1.0.jar', 'right-1.0.jar', 'root-1.0.jar', 'shared-1.0.jar']
+    }
+
+    @Test
+    void testNearestVersionOfADependencyIsUsed() {
+        List<String> jars = resolveRoot('dev.grape.nearest') { publish ->
+            publish('shared', '1.0')
+            publish('shared', '2.0')
+            publish('left', '1.0', [artifactId: 'shared', version: '1.0'])
+            publish('root', '1.0', [artifactId: 'left', version: '1.0'], [artifactId: 'shared', version: '2.0'])
+        }
+
+        assert jars.toSorted() == ['left-1.0.jar', 'root-1.0.jar', 'shared-2.0.jar']
+    }
+
+    @Test
+    void testDependencyUsedTwiceIsReturnedOnce() {
+        List<String> jars = resolveRoot('dev.grape.diamond') { publish ->
+            publish('shared', '1.0')
+            publish('left', '1.0', [artifactId: 'shared', version: '1.0'])
+            publish('right', '1.0', [artifactId: 'shared', version: '1.0'])
+            publish('root', '1.0', [artifactId: 'left', version: '1.0'], [artifactId: 'right', version: '1.0'])
+        }
+
+        assert jars.toSorted() == ['left-1.0.jar', 'right-1.0.jar', 'root-1.0.jar', 'shared-1.0.jar']
+    }
+
+    @Test
+    void testDependencyManagementAppliesToTransitiveDependencies() {
+        List<String> jars = resolveRoot('dev.grape.managed') { publish ->
+            publish('shared', '1.0')
+            publish('shared', '1.1')
+            publish('left', '1.0', [artifactId: 'shared', version: '1.0'])
+            publish('root', '1.0', [artifactId: 'left', version: '1.0'], managed: [[artifactId: 'shared', version: '1.1']])
+        }
+
+        assert jars.toSorted() == ['left-1.0.jar', 'root-1.0.jar', 'shared-1.1.jar']
+    }
+
+    @Test
+    void testExclusionsInPomAreHonoured() {
+        List<String> jars = resolveRoot('dev.grape.pomexclusion') { publish ->
+            publish('unwanted', '1.0')
+            publish('wanted', '1.0')
+            publish('left', '1.0', [artifactId: 'unwanted', version: '1.0'], [artifactId: 'wanted', version: '1.0'])
+            publish('root', '1.0', [artifactId: 'left', version: '1.0', exclude: 'unwanted'])
+        }
+
+        assert jars.toSorted() == ['left-1.0.jar', 'root-1.0.jar', 'wanted-1.0.jar']
+    }
+
+    @Test
+    void testGrabExcludeKeepsDependenciesThatOthersNeed() {
+        String g = 'dev.grape.grabexclude'
+        List<String> jars = resolveRoot(g, excludes: [[group: g, module: 'left']]) { publish ->
+            publish('shared', '1.0')
+            publish('shared', '2.0')
+            publish('left', '1.0', [artifactId: 'shared', version: '1.0'])
+            publish('right', '1.0', [artifactId: 'shared', version: '2.0'])
+            publish('root', '1.0', [artifactId: 'left', version: '1.0'], [artifactId: 'right', version: '1.0'])
+        }
+
+        assert !jars.any { it.startsWith('left-') }
+        assert jars.count { it.startsWith('shared-') } == 1
+    }
+
+    @Test
+    void testTransitiveFalseInGrabCoordinates() {
+        File repoDir = Files.createTempDirectory('grape-maven-nontransitive-test').toFile()
+        String g = 'dev.grape.nontransitive'
+        deleteCachedGroup(g)
+        publishArtifact(repoDir, g, 'shared', '1.0')
+        publishArtifact(repoDir, g, 'root', '1.0', [[groupId: g, artifactId: 'shared', version: '1.0']])
+
+        withResolver(g, repoDir.toURI().toString()) {
+            ['': ['root-1.0.jar', 'shared-1.0.jar'], ';transitive=false': ['root-1.0.jar']].each { suffix, expected ->
+                def loader = new GroovyClassLoader()
+                loader.parseClass("@Grab('$g:root:1.0$suffix') import java.lang.Object")
+                assert jarNames(loader) == expected as Set
+            }
+        }
     }
 
     @Test

@@ -262,6 +262,10 @@ for dependency resolution.
 * *`conf:` parameter*: Treated as a Maven scope; `'default'` is mapped
   to `'compile'`. Multiple configurations in a single grab are not supported.
 * *Version wildcards*: `'*'` resolves to Maven's `LATEST`.
+* *Version conflicts*: When the dependencies of a grabbed artifact need
+  different versions of a library, the one nearest to the grabbed artifact
+  is used, as in a Maven build. Its `dependencyManagement` and `exclusions`
+  are honoured too. GrapeIvy normally uses the newest version instead.
 
 ==== Selecting an implementation
 
