@@ -24,8 +24,11 @@ import org.codehaus.groovy.runtime.typehandling.DefaultTypeTransformation;
 
 import java.io.PrintWriter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.LogManager;
 import java.util.logging.Logger;
@@ -180,15 +183,18 @@ public class StackTraceUtils {
     }
 
     /**
-     * Extracts the root cause of the exception, no matter how nested it is
+     * Extracts the root cause of the exception, no matter how nested it is.
+     * If the causes form a cycle, that's the last one before they repeat.
      *
      * @param t a Throwable
      * @return The deepest cause of the exception that can be found
      */
     public static Throwable extractRootCause(Throwable t) {
+        Set<Throwable> seen = newIdentitySet();
+        seen.add(t);
         Throwable result = t;
-        while (result.getCause() != null) {
-            result = result.getCause();
+        for (Throwable cause = t.getCause(); cause != null && seen.add(cause); cause = cause.getCause()) {
+            result = cause;
         }
         return result;
     }
@@ -214,10 +220,15 @@ public class StackTraceUtils {
      * @return The root cause exception instances, with stack trace modified to filter out groovy runtime classes
      */
     public static Throwable deepSanitize(Throwable t) {
-        Throwable current = t;
-        while (current.getCause() != null) {
-            current = StackTraceUtils.sanitize(current.getCause());
+        Set<Throwable> seen = newIdentitySet(); // an exception can be among its own causes
+        seen.add(t);
+        for (Throwable cause = t.getCause(); cause != null && seen.add(cause); cause = cause.getCause()) {
+            StackTraceUtils.sanitize(cause);
         }
         return StackTraceUtils.sanitize(t);
+    }
+
+    private static Set<Throwable> newIdentitySet() {
+        return Collections.newSetFromMap(new IdentityHashMap<>());
     }
 }

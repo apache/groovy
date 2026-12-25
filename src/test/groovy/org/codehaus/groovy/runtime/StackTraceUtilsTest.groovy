@@ -21,6 +21,7 @@ package org.codehaus.groovy.runtime
 import groovy.lang.Closure
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 
 import static org.junit.jupiter.api.Assertions.*
 
@@ -182,6 +183,31 @@ class StackTraceUtilsTest {
         def result = StackTraceUtils.deepSanitize(single)
 
         assertSame(single, result)
+    }
+
+    // GROOVY-7770
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void testCausesThatFormACycle() {
+        def a = new RuntimeException('a')
+        def b = new RuntimeException('b', a)
+        def c = new RuntimeException('c', b)
+        a.initCause(c)
+        def outside = new RuntimeException('outside', c) // in front of the cycle, not in it
+        [a, b, c, outside].each {
+            it.stackTrace = [
+                    new StackTraceElement('Svc', 'work', 'Svc.groovy', 20),
+                    new StackTraceElement('org.codehaus.groovy.runtime.ScriptBytecodeAdapter', 'unwrap', null, 1),
+            ] as StackTraceElement[]
+        }
+
+        assertSame(b, StackTraceUtils.extractRootCause(a)) // a -> c -> b -> a
+        assertSame(a, StackTraceUtils.extractRootCause(outside))
+        assertSame(a, StackTraceUtils.sanitizeRootCause(outside))
+        assertSame(outside, StackTraceUtils.deepSanitize(outside))
+        [a, b, c, outside].each {
+            assertEquals(['Svc'], it.stackTrace*.className)
+        }
     }
 
     @Test
