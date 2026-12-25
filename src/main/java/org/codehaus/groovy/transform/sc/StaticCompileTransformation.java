@@ -19,11 +19,15 @@
 package org.codehaus.groovy.transform.sc;
 
 import groovy.transform.CompileStatic;
+import groovy.transform.TypeCheckingMode;
 import org.codehaus.groovy.ast.ASTNode;
+import org.codehaus.groovy.ast.AnnotatedNode;
 import org.codehaus.groovy.ast.AnnotationNode;
 import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.MethodNode;
+import org.codehaus.groovy.ast.expr.ConstantExpression;
 import org.codehaus.groovy.ast.expr.Expression;
+import org.codehaus.groovy.ast.expr.PropertyExpression;
 import org.codehaus.groovy.classgen.asm.WriterControllerFactory;
 import org.codehaus.groovy.classgen.asm.sc.StaticTypesWriterControllerFactoryImpl;
 import org.codehaus.groovy.control.CompilePhase;
@@ -33,7 +37,9 @@ import org.codehaus.groovy.transform.StaticTypesTransformation;
 import org.codehaus.groovy.transform.sc.transformers.StaticCompilationTransformer;
 import org.codehaus.groovy.transform.stc.StaticTypeCheckingVisitor;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 import static org.codehaus.groovy.transform.sc.StaticCompilationMetadataKeys.STATIC_COMPILE_NODE;
@@ -64,6 +70,7 @@ public class StaticCompileTransformation extends StaticTypesTransformation {
         if (target instanceof ClassNode classNode) {
             visitor = newVisitor(source, classNode);
             visitor.setCompilationUnit(compilationUnit);
+            addEnclosingTypeCheckingExtensions(visitor, classNode);
             addTypeCheckingExtensions(visitor, extensions);
             classNode.putNodeMetaData(WriterControllerFactory.class, factory);
             classNode.putNodeMetaData(STATIC_COMPILE_NODE, !visitor.isSkipMode(classNode));
@@ -73,6 +80,7 @@ public class StaticCompileTransformation extends StaticTypesTransformation {
             ClassNode declaringClass = methodNode.getDeclaringClass();
             visitor = newVisitor(source, declaringClass);
             visitor.setCompilationUnit(compilationUnit);
+            addEnclosingTypeCheckingExtensions(visitor, methodNode);
             addTypeCheckingExtensions(visitor, extensions);
             methodNode.putNodeMetaData(STATIC_COMPILE_NODE, !visitor.isSkipMode(methodNode));
             if (declaringClass.getNodeMetaData(WriterControllerFactory.class) == null) {
@@ -105,6 +113,73 @@ public class StaticCompileTransformation extends StaticTypesTransformation {
                 }
             });
         }
+    }
+
+    private void addEnclosingTypeCheckingExtensions(final StaticTypeCheckingVisitor visitor, final AnnotatedNode target) {
+        if (visitor.isSkipMode(target)) return;
+        List<Expression> inherited = new ArrayList<>();
+        boolean inheritCompileStatic = true;
+        for (AnnotatedNode current = enclosingNode(target); current != null; current = enclosingNode(current)) {
+            if (hasSkipAnnotation(current, StaticCompilationVisitor.TYPECHECKED_CLASSNODE)) {
+                break;
+            }
+            if (hasSkipAnnotation(current, StaticCompilationVisitor.COMPILESTATIC_CLASSNODE)) {
+                inheritCompileStatic = false;
+            }
+            List<Expression> level = new ArrayList<>();
+            collectExtensions(current, StaticCompilationVisitor.TYPECHECKED_CLASSNODE, level);
+            if (inheritCompileStatic) {
+                collectExtensions(current, StaticCompilationVisitor.COMPILESTATIC_CLASSNODE, level);
+            }
+            if (!level.isEmpty()) {
+                inherited.addAll(0, level);
+            }
+        }
+        for (Expression ext : inherited) {
+            addTypeCheckingExtensions(visitor, ext);
+        }
+    }
+
+    private static AnnotatedNode enclosingNode(final AnnotatedNode node) {
+        if (node instanceof MethodNode methodNode) {
+            return methodNode.getDeclaringClass();
+        }
+        if (node instanceof ClassNode classNode) {
+            MethodNode enclosingMethod = classNode.getEnclosingMethod();
+            return enclosingMethod != null ? enclosingMethod : classNode.getOuterClass();
+        }
+        return null;
+    }
+
+    private static boolean hasSkipAnnotation(final AnnotatedNode node, final ClassNode annotationType) {
+        List<AnnotationNode> annotations = node.getAnnotations(annotationType);
+        if (annotations == null) return false;
+        for (AnnotationNode annotation : annotations) {
+            if (isSkipAnnotation(annotation)) return true;
+        }
+        return false;
+    }
+
+    private static void collectExtensions(final AnnotatedNode node, final ClassNode annotationType, final List<Expression> out) {
+        List<AnnotationNode> annotations = node.getAnnotations(annotationType);
+        if (annotations == null) return;
+        for (AnnotationNode annotation : annotations) {
+            if (isSkipAnnotation(annotation)) continue;
+            Expression extensions = annotation.getMember("extensions");
+            if (extensions != null) {
+                out.add(extensions);
+            }
+        }
+    }
+
+    private static boolean isSkipAnnotation(final AnnotationNode annotation) {
+        Expression value = annotation.getMember("value");
+        if (value instanceof ConstantExpression ce) {
+            return ce.getValue() != null && TypeCheckingMode.SKIP.toString().equals(ce.getValue().toString());
+        } else if (value instanceof PropertyExpression pe) {
+            return TypeCheckingMode.SKIP.toString().equals(pe.getPropertyAsString());
+        }
+        return false;
     }
 
     /**
