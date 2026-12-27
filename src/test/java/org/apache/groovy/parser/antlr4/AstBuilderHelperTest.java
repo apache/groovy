@@ -546,12 +546,15 @@ final class AstBuilderHelperTest {
         builder.appendStatementsToBlockStatement(bs, declList, new ExpressionStatement(new ConstantExpression(2)));
         assertEquals(3, bs.getStatements().size());
         assertEquals(List.of("lbl1"), bs.getStatements().get(0).getStatementLabels());
+        // the label is written once, so only the first declaration carries it
+        assertNull(bs.getStatements().get(1).getStatementLabels());
 
         // Appending again with a second label exercises clearing previously attached child labels
         declList.addStatementLabel("lbl2");
         BlockStatement bs2 = new BlockStatement();
         builder.appendStatementsToBlockStatement(bs2, declList);
         assertEquals(List.of("lbl1", "lbl2"), bs2.getStatements().get(0).getStatementLabels());
+        assertNull(bs2.getStatements().get(1).getStatementLabels());
     }
 
     @Test
