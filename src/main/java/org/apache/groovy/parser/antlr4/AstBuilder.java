@@ -6848,23 +6848,22 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         }
 
         /**
-         * Returns the declaration {@link ExpressionStatement}s. When this statement has labels, each
-         * child's existing labels are cleared and these labels are copied onto the child before the
-         * list is returned.
+         * Returns the declaration {@link ExpressionStatement}s. When this statement has labels, they
+         * are set on the first declaration only: the source labels the list once, so repeating them
+         * on each declaration would read as several labeled statements.
          */
         public List<ExpressionStatement> getDeclarationStatements() {
-            List<String> declarationListStatementLabels = this.getStatementLabels();
+            List<String> labels = this.getStatementLabels();
 
-            this.declarationStatements.forEach(e -> {
-                if (null != declarationListStatementLabels) {
-                    // clear existing statement labels before setting labels
-                    if (null != e.getStatementLabels()) {
-                        e.getStatementLabels().clear();
-                    }
-
-                    declarationListStatementLabels.forEach(e::addStatementLabel);
+            if (null != labels) {
+                ExpressionStatement first = this.declarationStatements.get(0);
+                // clear existing statement labels before setting labels
+                if (null != first.getStatementLabels()) {
+                    first.getStatementLabels().clear();
                 }
-            });
+
+                labels.forEach(first::addStatementLabel);
+            }
 
             return this.declarationStatements;
         }
