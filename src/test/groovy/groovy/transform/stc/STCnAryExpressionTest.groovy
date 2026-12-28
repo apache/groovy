@@ -214,6 +214,53 @@ class STCnAryExpressionTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    @Test
+    void testSpaceshipOperatorWithOperandsOfDifferentTypes() {
+        assertScript '''
+            int integerAndLong(Integer a, Long b) { a <=> b }
+            int integerAndDouble(Integer a, Double b) { a <=> b }
+            int integerAndBigInteger(Integer a, BigInteger b) { a <=> b }
+            int longAndBigDecimal(Long a, BigDecimal b) { a <=> b }
+            int bigDecimalAndInteger(BigDecimal a, Integer b) { a <=> b }
+            int characterAndInteger(Character a, Integer b) { a <=> b }
+            int stringAndGString(String a, GString b) { a <=> b }
+            int gstringAndString(GString a, String b) { a <=> b }
+
+            assert integerAndLong(1, 4294967297L) < 0
+            assert integerAndLong(2, 2L) == 0
+            assert integerAndLong(null, 2L) < 0
+            assert integerAndLong(2, null) > 0
+            assert integerAndLong(null, null) == 0
+            assert integerAndDouble(2, 1.5d) > 0
+            assert integerAndBigInteger(1, 99999999999999999999G) < 0
+            assert longAndBigDecimal(1L, 1.5) < 0
+            assert bigDecimalAndInteger(2.0, 2) == 0
+            assert characterAndInteger((char) 'a', 97) == 0
+            assert stringAndGString('a1', "a${1}") == 0
+            assert gstringAndString("b${1}", 'a1') > 0
+        '''
+        // the operands are evaluated once
+        assertScript '''
+            class C {
+                int i = 0
+                Integer next() { ++i }
+                int test() { next() <=> 1.5 }
+            }
+            def c = new C()
+            assert c.test() < 0
+            assert c.i == 1
+            assert c.test() > 0
+            assert c.i == 2
+        '''
+        // other types still use compareTo
+        assertScript '''
+            int dates(Date a, java.sql.Timestamp b) { a <=> b }
+            int integers(Integer a, Integer b) { a <=> b }
+            assert dates(new Date(1), new java.sql.Timestamp(2)) < 0
+            assert integers(3, 2) > 0
+        '''
+    }
+
     // GROOVY-6137, GROOVY-7473, GROOVY-10909
     @Test
     void testInOperatorImplicitNullSafetyChecks() {
