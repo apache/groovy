@@ -801,4 +801,44 @@ final class CompilationUnitResourceOutputTest {
         outputOnlyUnit.compile()
         assertEquals(1, outputOnlyCount)
     }
+
+    // GROOVY-12925
+    @Test
+    void mergeResourceAfterAddOrPutFoldsStagedBytesAndReplacesDiskOutput(@TempDir Path tempDir) {
+        Path addDisk = tempDir.resolve('META-INF/services/demo.AddThenMerge')
+        Path putDisk = tempDir.resolve('META-INF/services/demo.PutThenMerge')
+        Files.createDirectories(addDisk.parent)
+        Files.writeString(addDisk, 'demo.OnDisk\n', StandardCharsets.UTF_8)
+        Files.writeString(putDisk, 'demo.OnDisk\n', StandardCharsets.UTF_8)
+
+        def config = new CompilerConfiguration()
+        config.setTargetDirectory(tempDir.toFile())
+        def unit = new CompilationUnit(config)
+        unit.addSource('PlainMergeReplace.groovy', 'package demo\nclass PlainMergeReplace {}')
+
+        String addPath = 'META-INF/services/demo.AddThenMerge'
+        unit.addResource(CompilationResource.ofUtf8(addPath, 'demo.First\n', ResourceOrigin.of('demo.First')))
+        unit.mergeResource(
+                CompilationResource.ofUtf8(addPath, 'demo.Second\n', ResourceOrigin.of('demo.Second')),
+                CompilationResource.mergeServiceEntries())
+        assertFalse(unit.isMergedResource(addPath))
+
+        String putPath = 'META-INF/services/demo.PutThenMerge'
+        unit.mergeResource(
+                CompilationResource.ofUtf8(putPath, 'demo.Dropped\n', ResourceOrigin.of('demo.Dropped')),
+                CompilationResource.mergeServiceEntries())
+        unit.putResource(CompilationResource.ofUtf8(putPath, 'demo.Replaced\n', ResourceOrigin.of('demo.Replaced')))
+        unit.mergeResource(
+                CompilationResource.ofUtf8(putPath, 'demo.Appended\n', ResourceOrigin.of('demo.Appended')),
+                CompilationResource.mergeServiceEntries())
+        assertFalse(unit.isMergedResource(putPath))
+
+        unit.compile()
+
+        assertEquals('demo.First\ndemo.Second\n', Files.readString(addDisk, StandardCharsets.UTF_8))
+        assertEquals(ResourceOrigin.of('demo.First', 'demo.Second'), unit.getResource(addPath).origin)
+
+        assertEquals('demo.Replaced\ndemo.Appended\n', Files.readString(putDisk, StandardCharsets.UTF_8))
+        assertEquals(ResourceOrigin.of('demo.Replaced', 'demo.Appended'), unit.getResource(putPath).origin)
+    }
 }
