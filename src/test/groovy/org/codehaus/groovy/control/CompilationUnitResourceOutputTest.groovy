@@ -747,4 +747,58 @@ final class CompilationUnitResourceOutputTest {
         assertEquals('from-groovy\n', new String(writeFailUnit.getResource('META-INF/write-fail-merge.txt').bytes, StandardCharsets.UTF_8))
         assertEquals(ResourceOrigin.of('WriteFailMerge'), writeFailUnit.getResource('META-INF/write-fail-merge.txt').origin)
     }
+
+    // GROOVY-12925
+    @Test
+    void validateResourcesBeforeOutputRunsOnceUnlessResourcesChangeDuringOutput(@TempDir Path tempDir) {
+        def config = new CompilerConfiguration()
+        config.setTargetDirectory(tempDir.toFile())
+
+        // Case 1: staged before OUTPUT only -> validated once
+        int preOnlyCount = 0
+        def preOnlyUnit = new CompilationUnit(config) {
+            @Override
+            protected void validateResourcesBeforeOutput() throws CompilationFailedException {
+                preOnlyCount++
+                super.validateResourcesBeforeOutput()
+            }
+        }
+        preOnlyUnit.addSource('PreOnly.groovy', 'class PreOnly {}')
+        preOnlyUnit.addResource(CompilationResource.ofUtf8('META-INF/pre-only.txt', 'v1'))
+        preOnlyUnit.compile()
+        assertEquals(1, preOnlyCount)
+
+        // Case 2: staged before OUTPUT and another resource added during OUTPUT -> validated twice
+        int bothCount = 0
+        def bothUnit = new CompilationUnit(config) {
+            @Override
+            protected void validateResourcesBeforeOutput() throws CompilationFailedException {
+                bothCount++
+                super.validateResourcesBeforeOutput()
+            }
+        }
+        bothUnit.addSource('BothPhases.groovy', 'class BothPhases {}')
+        bothUnit.addResource(CompilationResource.ofUtf8('META-INF/pre.txt', 'v1'))
+        bothUnit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+            bothUnit.addResource(CompilationResource.ofUtf8('META-INF/in-output.txt', 'v2'))
+        } as CompilationUnit.IPrimaryClassNodeOperation, Phases.OUTPUT)
+        bothUnit.compile()
+        assertEquals(2, bothCount)
+
+        // Case 3: staged only during OUTPUT -> validated once
+        int outputOnlyCount = 0
+        def outputOnlyUnit = new CompilationUnit(config) {
+            @Override
+            protected void validateResourcesBeforeOutput() throws CompilationFailedException {
+                outputOnlyCount++
+                super.validateResourcesBeforeOutput()
+            }
+        }
+        outputOnlyUnit.addSource('OutputOnly.groovy', 'class OutputOnly {}')
+        outputOnlyUnit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+            outputOnlyUnit.addResource(CompilationResource.ofUtf8('META-INF/out-only.txt', 'v1'))
+        } as CompilationUnit.IPrimaryClassNodeOperation, Phases.OUTPUT)
+        outputOnlyUnit.compile()
+        assertEquals(1, outputOnlyCount)
+    }
 }

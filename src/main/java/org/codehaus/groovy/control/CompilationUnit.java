@@ -126,6 +126,9 @@ public class CompilationUnit extends ProcessingUnit {
     /** True once resource output has started in the active {@link #compile(int)} call. */
     private boolean outputResourcesClosed;
 
+    /** True once the current staged resources have passed {@link #validateResourcesBeforeOutput()}. */
+    private boolean resourcesValidated;
+
     /** Guard against re-entrant staging mutations from inside a resource merger callback. */
     private boolean foldingResources;
 
@@ -598,7 +601,8 @@ public class CompilationUnit extends ProcessingUnit {
 
     /**
      * Validates staged resources before class files are written at the start of
-     * {@link Phases#OUTPUT}, and again immediately before resource output begins.
+     * {@link Phases#OUTPUT}, and again immediately before resource output begins if additional
+     * resources were staged or modified during {@link Phases#OUTPUT}.
      * <p>
      * The default implementation is a no-op. Subclasses such as
      * {@code JavaAwareCompilationUnit} override this to detect clashes against resources
@@ -776,6 +780,7 @@ public class CompilationUnit extends ProcessingUnit {
             throw new IllegalStateException("Duplicate generated resource path: " + resource.getPath());
         }
         generatedResources.put(resource.getPath(), StagedResource.direct(resource));
+        resourcesValidated = false;
     }
 
     /**
@@ -810,6 +815,7 @@ public class CompilationUnit extends ProcessingUnit {
         ensureResourcesOpen(resource.getPath());
         retireFlushedResources();
         StagedResource previous = generatedResources.put(resource.getPath(), StagedResource.direct(resource));
+        resourcesValidated = false;
         if (previous == null) {
             return null;
         }
@@ -866,6 +872,7 @@ public class CompilationUnit extends ProcessingUnit {
         } else {
             existing.appendMerge(resource, merger);
         }
+        resourcesValidated = false;
     }
 
     /**
@@ -941,6 +948,7 @@ public class CompilationUnit extends ProcessingUnit {
         if (resourcesFlushed) {
             generatedResources.clear();
             resourcesFlushed = false;
+            resourcesValidated = false;
         }
     }
 
@@ -1229,6 +1237,7 @@ public class CompilationUnit extends ProcessingUnit {
             compiledClasses.clear();
         }
         retireFlushedResources();
+        resourcesValidated = false;
         boolean previousClosed = outputResourcesClosed;
         outputResourcesClosed = false;
         try {
@@ -1245,8 +1254,9 @@ public class CompilationUnit extends ProcessingUnit {
                         sources.values().forEach(SourceUnit::buildAST);
                     }
                 }
-                if (phase == Phases.OUTPUT && !generatedResources.isEmpty()) {
+                if (phase == Phases.OUTPUT && !generatedResources.isEmpty() && !resourcesValidated) {
                     validateResourcesBeforeOutput();
+                    resourcesValidated = true;
                 }
                 try {
                     processPhaseOperations(phase);
@@ -1255,6 +1265,7 @@ public class CompilationUnit extends ProcessingUnit {
                 }
                 if (dequeued()) {
                     outputResourcesClosed = false;
+                    resourcesValidated = false;
                     retireFlushedResources();
                     continue; // bring new sources into phase
                 }
@@ -1301,7 +1312,10 @@ public class CompilationUnit extends ProcessingUnit {
             return;
         }
         getErrorCollector().failIfErrors();
-        validateResourcesBeforeOutput();
+        if (!resourcesValidated) {
+            validateResourcesBeforeOutput();
+            resourcesValidated = true;
+        }
         List<CompilationResource> resolvedToWrite = new ArrayList<>(generatedResources.size());
         for (StagedResource staged : generatedResources.values()) {
             byte[] baseline = null;
