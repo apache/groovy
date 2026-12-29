@@ -31,6 +31,7 @@ import org.codehaus.groovy.control.ResourceOrigin
 import org.codehaus.groovy.control.SourceUnit
 import org.codehaus.groovy.control.messages.SimpleMessage
 import org.codehaus.groovy.tools.GroovyClass
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
@@ -1213,6 +1214,48 @@ final class JavaAwareCompilationUnitResourceTest {
             assertTrue(ex.message.contains("Generated resource 'hdr_NativeSample.h' conflicts with a resource already produced during joint compilation"),
                     "Unexpected error message: ${ex.message}")
             assertTrue(Files.readString(outDir.resolve('hdr_NativeSample.h'), StandardCharsets.UTF_8).contains('Java_hdr_NativeSample_ping'))
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void sourceOutputInsideSymlinkedSubdirectoryStillDetectsClash(@TempDir Path tempDir) {
+        Path srcDir = tempDir.resolve('src')
+        Path outDir = tempDir.resolve('classes')
+        Path externalMetaInf = tempDir.resolve('external-meta-inf')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+        Files.createDirectories(externalMetaInf)
+
+        try {
+            Files.createSymbolicLink(outDir.resolve('META-INF'), externalMetaInf)
+        } catch (UnsupportedOperationException | IOException ignored) {
+            Assumptions.assumeTrue(false, 'Symbolic links are not supported in this environment')
+        }
+
+        Path procClasses = compileSourceOutputProcessor(
+                tempDir.resolve('symlink-srcout-proc'), 'META-INF/from-symlink-src-out.txt', 'from-javac')
+        Path javaFile = srcDir.resolve('JavaImpl.java')
+        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
+        Files.writeString(javaFile, 'package sym;\n@Deprecated\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyFile, 'package sym\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
+
+        def cfg = new CompilerConfiguration()
+        cfg.setTargetDirectory(outDir.toFile())
+        cfg.jointCompilationOptions = [
+                (CompilerConfiguration.MEM_STUB): true,
+                namedValues                     : ['processorpath', procClasses.toAbsolutePath().toString(),
+                                                   'processor', 'testproc.SourceOutputProcessor'] as String[]
+        ]
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(cfg, loader)
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addResource(CompilationResource.ofUtf8('META-INF/from-symlink-src-out.txt', 'from-groovy'))
+
+            def ex = assertThrows(CompilationFailedException) { unit.compile() }
+            assertTrue(ex.message.contains("Generated resource 'META-INF/from-symlink-src-out.txt' conflicts with a resource already produced during joint compilation"),
+                    "Unexpected error message: ${ex.message}")
+            assertEquals('from-javac', Files.readString(externalMetaInf.resolve('from-symlink-src-out.txt'), StandardCharsets.UTF_8))
         }
     }
 
