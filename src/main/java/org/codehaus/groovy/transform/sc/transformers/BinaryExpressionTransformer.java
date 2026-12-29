@@ -679,7 +679,7 @@ public class BinaryExpressionTransformer {
 
         if (leftType.implementsInterface(ClassHelper.COMPARABLE_TYPE)
                 && rightType.implementsInterface(ClassHelper.COMPARABLE_TYPE)
-                && !isComparedAcrossTypes(leftType, rightType)) {
+                && !needsDynamicComparison(leftType, rightType)) {
             // GROOVY-5644, GROOVY-6137, GROOVY-7473, GROOVY-10394: null safety and one-time evaluation
             Expression left = transformRepeatedReference(staticCompilationTransformer.transform(leftExpression));
             Expression right = transformRepeatedReference(staticCompilationTransformer.transform(rightExpression));
@@ -715,7 +715,7 @@ public class BinaryExpressionTransformer {
      * of the left type accepts its own type only. A number type that is not one of the
      * standard ones is left out: its {@code compareTo} may accept more.
      */
-    private static boolean isComparedAcrossTypes(final ClassNode leftType, final ClassNode rightType) {
+    private static boolean needsDynamicComparison(final ClassNode leftType, final ClassNode rightType) {
         return !leftType.equals(rightType)
             && (WideningCategories.isDoubleCategory(ClassHelper.getUnwrapper(leftType))
                 || leftType.equals(ClassHelper.STRING_TYPE));
