@@ -653,7 +653,7 @@ final class JavaAwareCompilationUnitResourceTest {
 
     // GROOVY-12925
     @Test
-    void customJavaCompilerFallbackDetectsSameSizeContentRewriteAndSupportsMerge(@TempDir Path tempDir) {
+    void customJavaCompilerFallbackDetectsMetadataChangedResourceAndSupportsMerge(@TempDir Path tempDir) {
         Path srcDir = tempDir.resolve('src')
         Path outDir = tempDir.resolve('out')
         Files.createDirectories(srcDir)
@@ -663,6 +663,7 @@ final class JavaAwareCompilationUnitResourceTest {
         Files.createDirectories(existing.parent)
         Files.writeString(existing, 'custom.OldA\n', StandardCharsets.UTF_8)
         FileTime originalMtime = Files.getLastModifiedTime(existing)
+        FileTime updatedMtime = FileTime.fromMillis(originalMtime.toMillis() + 5000L)
 
         Path javaFile = srcDir.resolve('Dummy.java')
         Path groovyFile = srcDir.resolve('GroovyPeer.groovy')
@@ -676,13 +677,13 @@ final class JavaAwareCompilationUnitResourceTest {
             cfg
         }
 
-        // Custom JavaCompiler rewrites same-size different content with identical timestamp -> still caught as clash
+        // Custom JavaCompiler rewrites existing resource with updated timestamp -> caught as clash
         try (def loader = new GroovyClassLoader(this.class.classLoader)) {
             def unit = new JavaAwareCompilationUnit(makeConfig(), loader)
             unit.compilerFactory = { CompilerConfiguration cfg ->
                 { List<String> files, CompilationUnit cu ->
                     Files.writeString(existing, 'custom.NewB\n', StandardCharsets.UTF_8)
-                    Files.setLastModifiedTime(existing, originalMtime)
+                    Files.setLastModifiedTime(existing, updatedMtime)
                 } as JavaCompiler
             } as JavaCompilerFactory
             unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
@@ -695,7 +696,26 @@ final class JavaAwareCompilationUnitResourceTest {
             assertEquals('custom.NewB\n', Files.readString(existing, StandardCharsets.UTF_8))
         }
 
-        // With mergeResource, same custom JavaCompiler rewrite merges cleanly
+        // Custom JavaCompiler creates a brand-new resource -> caught as clash without mergeResource
+        Path freshFile = outDir.resolve('META-INF/services/custom.FreshSpi')
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(makeConfig(), loader)
+            unit.compilerFactory = { CompilerConfiguration cfg ->
+                { List<String> files, CompilationUnit cu ->
+                    Files.writeString(freshFile, 'custom.FreshJava\n', StandardCharsets.UTF_8)
+                } as JavaCompiler
+            } as JavaCompilerFactory
+            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                unit.addResource(CompilationResource.ofUtf8('META-INF/services/custom.FreshSpi', 'custom.GroovyPeer\n'))
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CLASS_GENERATION)
+
+            def thrown = assertThrows(CompilationFailedException) { unit.compile() }
+            assertTrue(thrown.message.contains('META-INF/services/custom.FreshSpi'))
+            assertEquals('custom.FreshJava\n', Files.readString(freshFile, StandardCharsets.UTF_8))
+        }
+
+        // With mergeResource, custom JavaCompiler rewrite merges cleanly
         Files.writeString(existing, 'custom.OldA\n', StandardCharsets.UTF_8)
         Files.setLastModifiedTime(existing, originalMtime)
         try (def loader = new GroovyClassLoader(this.class.classLoader)) {
@@ -703,7 +723,7 @@ final class JavaAwareCompilationUnitResourceTest {
             unit.compilerFactory = { CompilerConfiguration cfg ->
                 { List<String> files, CompilationUnit cu ->
                     Files.writeString(existing, 'custom.NewB\n', StandardCharsets.UTF_8)
-                    Files.setLastModifiedTime(existing, originalMtime)
+                    Files.setLastModifiedTime(existing, updatedMtime)
                 } as JavaCompiler
             } as JavaCompilerFactory
             unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])

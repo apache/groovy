@@ -47,7 +47,6 @@ import org.codehaus.groovy.transform.ASTTransformationVisitor;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.file.Files;
@@ -56,10 +55,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -410,11 +406,11 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     /**
      * Records a non-class resource path written into the class output by a custom
      * {@link JavaCompiler} during joint compilation so {@link #validateResourcesBeforeOutput()}
-     * can detect conflicts with Groovy-staged resources (even when a processor rewrites an
-     * existing file with identical content and unchanged metadata).
+     * can detect conflicts with Groovy-staged resources (including when a processor rewrites an
+     * existing file with the same size and unchanged timestamp/file key).
      * <p>
-     * Recorded paths supplement the best-effort target-directory diffing performed for custom
-     * {@link JavaCompiler} implementations. Inside {@link JavaCompiler#compile}, callers can
+     * Recorded paths supplement the best-effort metadata target-directory diffing performed for
+     * custom {@link JavaCompiler} implementations. Inside {@link JavaCompiler#compile}, callers can
      * check {@code cu instanceof JavaAwareCompilationUnit} before invoking this method, and
      * must finish all recordings before {@code JavaCompiler#compile} returns. Must be called
      * at or after {@link Phases#SEMANTIC_ANALYSIS} and before {@link Phases#OUTPUT} validation
@@ -501,8 +497,9 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
      * {@link JavacJavaCompiler} records emitted resources directly through its
      * {@code JavaFileManager}; custom {@link JavaCompiler} implementations may call
      * {@link #recordJavaGeneratedResource(String)} to supplement the best-effort
-     * target-directory diffing (which cannot detect a processor rewriting a file
-     * with identical content and unchanged metadata).
+     * metadata target-directory diffing (which compares size, last-modified time,
+     * and file key and therefore cannot detect a same-size rewrite with unchanged
+     * metadata).
      *
      * @throws CompilationFailedException if any staged resource clashes with a resource produced
      *                                    during joint compilation or aliases another staged file
@@ -786,10 +783,8 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         try (Stream<Path> paths = Files.walk(root)) {
             paths.filter(Files::isRegularFile).forEach(path -> {
                 String relative = root.relativize(path).toString().replace(File.separatorChar, '/');
-                boolean isClassFile = relative.length() >= 6
-                        && relative.regionMatches(true, relative.length() - 6, ".class", 0, 6);
                 try {
-                    stamps.put(relative, FileStamp.of(path, !isClassFile));
+                    stamps.put(relative, FileStamp.of(path));
                 } catch (NoSuchFileException ignored) {
                     // Ignore transient files removed concurrently during directory walk
                 } catch (IOException e) {
@@ -810,73 +805,34 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     }
 
     /**
-     * Identity of a file used by the best-effort fallback scanner for custom {@link JavaCompiler}
-     * implementations that write directly to the target directory without using
-     * {@link JavacJavaCompiler}'s recording file manager. Non-class files also include a content
-     * digest so same-size rewrites within one filesystem timestamp tick are detected.
+     * Metadata identity of a file used by the best-effort fallback scanner for custom
+     * {@link JavaCompiler} implementations that write directly to the target directory without
+     * using {@link JavacJavaCompiler}'s recording file manager.
      */
     private static final class FileStamp {
         private final long size;
         private final FileTime lastModified;
         private final Object fileKey;
-        private final byte[] contentDigest;
-        private final boolean hashFailed;
 
-        private FileStamp(final long size, final FileTime lastModified, final Object fileKey,
-                final byte[] contentDigest, final boolean hashFailed) {
+        private FileStamp(final long size, final FileTime lastModified, final Object fileKey) {
             this.size = size;
             this.lastModified = lastModified;
             this.fileKey = fileKey;
-            this.contentDigest = contentDigest;
-            this.hashFailed = hashFailed;
         }
 
-        static FileStamp of(final Path path, final boolean hashContent) throws IOException {
+        static FileStamp of(final Path path) throws IOException {
             BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
-            byte[] digest = null;
-            boolean failed = false;
-            if (hashContent) {
-                try {
-                    digest = sha256(path);
-                } catch (NoSuchFileException e) {
-                    throw e;
-                } catch (IOException ignored) {
-                    // Best-effort scan: avoid aborting compilation on an unreadable file, but
-                    // mark verification indeterminate so sameAs conservatively treats it as changed.
-                    failed = true;
-                }
-            }
-            return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey(), digest, failed);
-        }
-
-        private static byte[] sha256(final Path path) throws IOException {
-            MessageDigest md;
-            try {
-                md = MessageDigest.getInstance("SHA-256");
-            } catch (NoSuchAlgorithmException e) {
-                throw new IllegalStateException("SHA-256 algorithm unavailable", e);
-            }
-            byte[] buffer = new byte[8192];
-            try (InputStream in = Files.newInputStream(path)) {
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    md.update(buffer, 0, read);
-                }
-            }
-            return md.digest();
+            return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey());
         }
 
         boolean sameAs(final FileStamp other) {
-            if (hashFailed || other.hashFailed) {
-                return false;
-            }
             if (size != other.size || !lastModified.equals(other.lastModified)) {
                 return false;
             }
-            if (fileKey != null && other.fileKey != null && !fileKey.equals(other.fileKey)) {
-                return false;
+            if (fileKey != null && other.fileKey != null) {
+                return fileKey.equals(other.fileKey);
             }
-            return Arrays.equals(contentDigest, other.contentDigest);
+            return true;
         }
     }
 
