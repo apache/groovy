@@ -524,7 +524,7 @@ public class JavacJavaCompiler implements JavaCompiler {
             return name.length() >= 6 && name.regionMatches(true, name.length() - 6, ".class", 0, 6);
         }
 
-        private static String normalizeResourcePath(final String packageName, final String relativeName) {
+        static String normalizeResourcePath(final String packageName, final String relativeName) {
             String relative = relativeName.replace('\\', '/');
             String combined = (packageName == null || packageName.isEmpty())
                     ? relative

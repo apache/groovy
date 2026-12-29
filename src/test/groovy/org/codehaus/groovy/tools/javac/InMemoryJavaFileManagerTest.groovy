@@ -541,6 +541,40 @@ final class InMemoryJavaFileManagerTest {
         }
     }
 
+    // GROOVY-12925
+    @Test
+    void testNonClassResourceKeyNormalizationAndEmptyResource() {
+        def compiler = ToolProvider.systemJavaCompiler
+        assert compiler != null
+        def standard = compiler.getStandardFileManager(null, Locale.ENGLISH, Charset.forName('UTF-8'))
+        def sink = new LinkedHashMap<String, byte[]>()
+        def mem = new InMemoryJavaFileManager(standard, sink)
+        def recording = new JavacJavaCompiler.RecordingJavaFileManager(mem, Set.of(), null, Set.of(), false)
+        try {
+            def normalized = recording.getFileForOutput(StandardLocation.CLASS_OUTPUT, '', './META-INF//services/demo.Spi', null)
+            normalized.openWriter().withCloseable { it.write('demo.JavaImpl\n') }
+            assert recording.recordedResources().contains('META-INF/services/demo.Spi')
+            assert sink['META-INF/services/demo.Spi'] == 'demo.JavaImpl\n'.bytes
+            assert mem.getFileForInput(StandardLocation.CLASS_OUTPUT, '', 'META-INF/services/demo.Spi')
+                    .openInputStream().bytes == 'demo.JavaImpl\n'.bytes
+
+            def pkgNormalized = recording.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.pkg', './sub//note.txt', null)
+            pkgNormalized.openWriter().withCloseable { it.write('ok') }
+            assert recording.recordedResources().contains('demo/pkg/sub/note.txt')
+            assert sink['demo/pkg/sub/note.txt'] == 'ok'.bytes
+
+            def emptyMarker = recording.getFileForOutput(StandardLocation.CLASS_OUTPUT, '', 'META-INF/empty.marker', null)
+            emptyMarker.openWriter().close()
+            assert recording.recordedResources().contains('META-INF/empty.marker')
+            assert sink.containsKey('META-INF/empty.marker')
+            assert sink['META-INF/empty.marker'].length == 0
+            assert mem.getFileForInput(StandardLocation.CLASS_OUTPUT, '', 'META-INF/empty.marker')
+                    .openInputStream().bytes.length == 0
+        } finally {
+            standard.close()
+        }
+    }
+
     private static List<String> names(InMemoryJavaFileManager manager, String packageName, boolean recurse) {
         manager.list(StandardLocation.CLASS_PATH, packageName, EnumSet.of(JavaFileObject.Kind.CLASS), recurse)
                 .collect { manager.inferBinaryName(StandardLocation.CLASS_PATH, it) }

@@ -42,6 +42,7 @@ final class MemClassFileObject extends SimpleJavaFileObject {
     private final Map<String, byte[]> resourceSink;
     private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
     private boolean dirty;
+    private boolean written;
 
     /**
      * Creates an in-memory class file for {@code binaryName}.
@@ -80,6 +81,7 @@ final class MemClassFileObject extends SimpleJavaFileObject {
     static MemClassFileObject forReading(final String binaryName, final String resourceName, final Kind kind, final byte[] bytes) {
         MemClassFileObject file = new MemClassFileObject(binaryName, resourceName, null, kind);
         file.buffer.writeBytes(bytes);
+        file.written = true;
         return file;
     }
 
@@ -161,7 +163,7 @@ final class MemClassFileObject extends SimpleJavaFileObject {
     @Override
     public InputStream openInputStream() throws IOException {
         byte[] bytes = buffer.toByteArray();
-        if (bytes.length == 0) {
+        if (bytes.length == 0 && (getKind() == Kind.CLASS || !written)) {
             throw new IOException("No class bytes for " + binaryName);
         }
         return new ByteArrayInputStream(bytes);
@@ -175,6 +177,8 @@ final class MemClassFileObject extends SimpleJavaFileObject {
     @Override
     public boolean delete() {
         buffer.reset();
+        dirty = false;
+        written = false;
         if (resourceSink != null) {
             resourceSink.remove(resourceName);
         }
@@ -189,14 +193,15 @@ final class MemClassFileObject extends SimpleJavaFileObject {
             return;
         }
         dirty = false;
+        written = true;
         if (resourceSink == null) {
             return;
         }
-        byte[] written = buffer.toByteArray();
-        if (written.length == 0) {
+        byte[] bytes = buffer.toByteArray();
+        if (bytes.length == 0 && getKind() == Kind.CLASS) {
             resourceSink.remove(resourceName);
         } else {
-            resourceSink.put(resourceName, written);
+            resourceSink.put(resourceName, bytes);
         }
     }
 
