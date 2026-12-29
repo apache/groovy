@@ -473,14 +473,15 @@ public class CompilationUnit extends ProcessingUnit {
 
     /**
      * Writes one generated non-class resource under {@link CompilerConfiguration#getTargetDirectory()}.
-     * Called during {@link Phases#OUTPUT} for each staged resource, after {@link #writeClassFile(GroovyClass)}
-     * and after all {@code OUTPUT} phase operations have run.
+     * Called during {@link Phases#OUTPUT} for each staged resource (after any deferred
+     * {@link #mergeResource(CompilationResource, BinaryOperator)} folding completes), after
+     * {@link #writeClassFile(GroovyClass)} and after all {@code OUTPUT} phase operations have run.
      * <p>
      * Matching {@link #writeClassFile(GroovyClass)}, writing a resource creates parent directories
      * as needed, follows existing symbolic links, and replaces any file already at that path in
-     * the target directory (including output from an earlier build or a separate {@code javac} step).
-     * Does nothing when {@link CompilerConfiguration#getTargetDirectory()} is {@code null}. Joint
-     * compilation overrides this to keep outputs in memory when
+     * the target directory with {@code resource}'s final bytes. Does nothing when
+     * {@link CompilerConfiguration#getTargetDirectory()} is {@code null}. Joint compilation
+     * overrides this to keep outputs in memory when
      * {@link CompilerConfiguration#isMemClassOutput()} is enabled.
      *
      * @param resource the generated resource
@@ -841,9 +842,12 @@ public class CompilationUnit extends ProcessingUnit {
      * Mergers must be pure, idempotent, and must not mutate staged resources, because on
      * non-clean builds the baseline read from disk may already contain output from a previous
      * build (merging preserves existing contributions and performs no automatic stale-entry
-     * removal). Merging over an external baseline produces {@link ResourceOrigin#unknown()};
-     * staged-only merges union originating class sets internally (remaining {@code unknown()} if
-     * any contributor is unknown).
+     * removal). Merging over an external baseline conservatively sets the flushed resource's
+     * origin to {@link ResourceOrigin#unknown()} (discarding staged Groovy originating class
+     * names so downstream build tools do not mistake a shared external-and-Groovy file for a
+     * Groovy-only isolating output before an explicit isolating/aggregating provenance model
+     * exists); staged-only merges union originating class sets internally (remaining
+     * {@code unknown()} if any contributor is unknown).
      * <p>
      * Calling {@link #addResource(CompilationResource)} after {@code mergeResource} on the same
      * path throws {@link IllegalStateException}. Calling {@link #putResource(CompilationResource)}
