@@ -31,7 +31,6 @@ import org.codehaus.groovy.control.ResourceOrigin
 import org.codehaus.groovy.control.SourceUnit
 import org.codehaus.groovy.control.messages.SimpleMessage
 import org.codehaus.groovy.tools.GroovyClass
-import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
@@ -59,7 +58,6 @@ final class JavaAwareCompilationUnitResourceTest {
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('writeResource', CompilationResource).isAnnotationPresent(Incubating))
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('readExistingResourceBytes', String).isAnnotationPresent(Incubating))
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('recordJavaGeneratedResource', String).isAnnotationPresent(Incubating))
-        assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('isDiskResourceOutput').isAnnotationPresent(Incubating))
         assertTrue(JavaAwareCompilationUnit.getDeclaredMethod('validateResourcesBeforeOutput').isAnnotationPresent(Incubating))
     }
 
@@ -603,51 +601,6 @@ final class JavaAwareCompilationUnitResourceTest {
             assertTrue(thrown.message.contains(spiPath))
             assertTrue(thrown.message.contains('mergeResource'))
             assertEquals('joint.JavaImpl\n', Files.readString(outDir.resolve(spiPath), StandardCharsets.UTF_8))
-        }
-    }
-
-    // GROOVY-12925
-    @Test
-    void jointCompilationRejectsCaseInsensitiveAliasEvenWithMergeResource(@TempDir Path tempDir) {
-        Path probeLower = tempDir.resolve('case-probe.txt')
-        Files.writeString(probeLower, 'probe', StandardCharsets.UTF_8)
-        Path probeUpper = tempDir.resolve('CASE-PROBE.TXT')
-        boolean caseInsensitive = Files.exists(probeUpper) && Files.isSameFile(probeLower, probeUpper)
-        Assumptions.assumeTrue(caseInsensitive, 'Filesystem is case-sensitive')
-
-        Path procClasses = compileServiceWritingProcessor(tempDir.resolve('proc'), 'META-INF/config.txt', 'from-javac\n')
-        Path srcDir = tempDir.resolve('src')
-        Path outDir = tempDir.resolve('out')
-        Files.createDirectories(srcDir)
-        Files.createDirectories(outDir)
-
-        Path javaFile = srcDir.resolve('JavaImpl.java')
-        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
-        Files.writeString(javaFile, 'package joint;\n@Deprecated\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
-        Files.writeString(groovyFile, 'package joint\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
-
-        def config = new CompilerConfiguration()
-        config.setTargetDirectory(outDir.toFile())
-        config.jointCompilationOptions = [
-                (CompilerConfiguration.MEM_STUB): true,
-                namedValues                     : ['processorpath', procClasses.toAbsolutePath().toString(),
-                                                   'processor', 'testproc.ServiceWritingProcessor'] as String[]
-        ]
-
-        // Mismatched casing alias is rejected even when using mergeResource, naming both spellings
-        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
-            def unit = new JavaAwareCompilationUnit(config, loader)
-            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
-            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
-                if (cn.name == 'joint.GroovyImpl') {
-                    unit.mergeResource(CompilationResource.ofUtf8('META-INF/Config.txt', 'from-groovy\n'), CompilationResource.mergeServiceEntries())
-                }
-            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
-
-            def thrown = assertThrows(CompilationFailedException) { unit.compile() }
-            assertTrue(thrown.message.contains('META-INF/Config.txt'))
-            assertTrue(thrown.message.contains('META-INF/config.txt'))
-            assertEquals('from-javac\n', Files.readString(outDir.resolve('META-INF/config.txt'), StandardCharsets.UTF_8))
         }
     }
 
@@ -1260,162 +1213,6 @@ final class JavaAwareCompilationUnitResourceTest {
             assertTrue(ex.message.contains("Generated resource 'hdr_NativeSample.h' conflicts with a resource already produced during joint compilation"),
                     "Unexpected error message: ${ex.message}")
             assertTrue(Files.readString(outDir.resolve('hdr_NativeSample.h'), StandardCharsets.UTF_8).contains('Java_hdr_NativeSample_ping'))
-        }
-    }
-
-    // GROOVY-12925
-    @Test
-    void customJavaCompilerExactMergeStillDetectsMismatchedCaseAlias(@TempDir Path tempDir) {
-        Path probeLower = tempDir.resolve('alias-probe.txt')
-        Files.writeString(probeLower, 'probe', StandardCharsets.UTF_8)
-        Path probeUpper = tempDir.resolve('ALIAS-PROBE.TXT')
-        Assumptions.assumeTrue(Files.exists(probeUpper) && Files.isSameFile(probeLower, probeUpper),
-                'Filesystem is case-sensitive')
-
-        Path srcDir = tempDir.resolve('src')
-        Path outDir = tempDir.resolve('classes')
-        Files.createDirectories(srcDir)
-        Files.createDirectories(outDir)
-
-        Path javaFile = srcDir.resolve('JavaImpl.java')
-        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
-        Files.writeString(javaFile, 'package alias;\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
-        Files.writeString(groovyFile, 'package alias\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
-
-        Path existingFile = outDir.resolve('META-INF/Config.txt')
-        Files.createDirectories(existingFile.parent)
-        Files.writeString(existingFile, 'java-entry\n', StandardCharsets.UTF_8)
-
-        def cfg = new CompilerConfiguration()
-        cfg.setTargetDirectory(outDir.toFile())
-        cfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
-        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
-            def unit = new JavaAwareCompilationUnit(cfg, loader)
-            unit.setCompilerFactory({ CompilerConfiguration c ->
-                { List<String> files, CompilationUnit cu ->
-                    if (cu instanceof JavaAwareCompilationUnit) {
-                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource('META-INF/config.txt')
-                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource('META-INF/Config.txt')
-                    }
-                } as JavaCompiler
-            } as JavaCompilerFactory)
-            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
-            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
-                if (cn.name == 'alias.GroovyImpl') {
-                    unit.mergeResource(
-                            CompilationResource.ofUtf8('META-INF/config.txt', 'groovy-entry\n', ResourceOrigin.ofClassNodes(cn)),
-                            CompilationResource.mergeServiceEntries())
-                }
-            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
-
-            def ex = assertThrows(CompilationFailedException) { unit.compile() }
-            assertTrue(ex.message.contains("Generated resource 'META-INF/config.txt' conflicts with resource 'META-INF/Config.txt'"),
-                    "Unexpected error message: ${ex.message}")
-            assertEquals('java-entry\n', Files.readString(existingFile, StandardCharsets.UTF_8))
-        }
-    }
-
-    // GROOVY-12925
-    @Test
-    void customJavaCompilerExactMergeStillDetectsHardLinkAlias(@TempDir Path tempDir) {
-        Path srcDir = tempDir.resolve('src')
-        Path outDir = tempDir.resolve('classes')
-        Files.createDirectories(srcDir)
-        Files.createDirectories(outDir)
-
-        Path primary = outDir.resolve('META-INF/primary.txt')
-        Path aliasLink = outDir.resolve('META-INF/alias-link.txt')
-        Files.createDirectories(primary.parent)
-        Files.writeString(primary, 'java-entry\n', StandardCharsets.UTF_8)
-        try {
-            Files.createLink(aliasLink, primary)
-        } catch (UnsupportedOperationException | IOException e) {
-            Assumptions.assumeTrue(false, "Hard links unavailable: ${e.message}")
-        }
-
-        Path javaFile = srcDir.resolve('JavaImpl.java')
-        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
-        Files.writeString(javaFile, 'package link;\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
-        Files.writeString(groovyFile, 'package link\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
-
-        def cfg = new CompilerConfiguration()
-        cfg.setTargetDirectory(outDir.toFile())
-        cfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
-        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
-            def unit = new JavaAwareCompilationUnit(cfg, loader)
-            unit.setCompilerFactory({ CompilerConfiguration c ->
-                { List<String> files, CompilationUnit cu ->
-                    if (cu instanceof JavaAwareCompilationUnit) {
-                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource('META-INF/primary.txt')
-                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource('META-INF/alias-link.txt')
-                    }
-                } as JavaCompiler
-            } as JavaCompilerFactory)
-            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
-            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
-                if (cn.name == 'link.GroovyImpl') {
-                    unit.mergeResource(
-                            CompilationResource.ofUtf8('META-INF/primary.txt', 'groovy-entry\n', ResourceOrigin.ofClassNodes(cn)),
-                            CompilationResource.mergeServiceEntries())
-                }
-            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
-
-            def ex = assertThrows(CompilationFailedException) { unit.compile() }
-            assertTrue(ex.message.contains("Generated resource 'META-INF/primary.txt' conflicts with resource 'META-INF/alias-link.txt'"),
-                    "Unexpected error message: ${ex.message}")
-            assertEquals('java-entry\n', Files.readString(primary, StandardCharsets.UTF_8))
-        }
-    }
-
-    // GROOVY-12925
-    @Test
-    void customJavaCompilerExplicitRecordingDoesNotConflictWithPreexistingDifferentCaseOnDisk(@TempDir Path tempDir) {
-        Path probeLower = tempDir.resolve('rename-probe.txt')
-        Files.writeString(probeLower, 'probe', StandardCharsets.UTF_8)
-        Path probeUpper = tempDir.resolve('RENAME-PROBE.TXT')
-        Assumptions.assumeTrue(Files.exists(probeUpper) && Files.isSameFile(probeLower, probeUpper),
-                'Filesystem is case-sensitive')
-
-        Path srcDir = tempDir.resolve('src')
-        Path outDir = tempDir.resolve('classes')
-        Files.createDirectories(srcDir)
-        Files.createDirectories(outDir)
-
-        Path javaFile = srcDir.resolve('JavaImpl.java')
-        Path groovyFile = srcDir.resolve('GroovyImpl.groovy')
-        Files.writeString(javaFile, 'package rename;\npublic class JavaImpl {}\n', StandardCharsets.UTF_8)
-        Files.writeString(groovyFile, 'package rename\nclass GroovyImpl {}\n', StandardCharsets.UTF_8)
-
-        // Pre-existing file from a previous build with older casing on a case-insensitive filesystem
-        Path existingFile = outDir.resolve('META-INF/Config.txt')
-        Files.createDirectories(existingFile.parent)
-        Files.writeString(existingFile, 'old-java-entry\n', StandardCharsets.UTF_8)
-
-        def cfg = new CompilerConfiguration()
-        cfg.setTargetDirectory(outDir.toFile())
-        cfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
-        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
-            def unit = new JavaAwareCompilationUnit(cfg, loader)
-            unit.setCompilerFactory({ CompilerConfiguration c ->
-                { List<String> files, CompilationUnit cu ->
-                    // Custom compiler writes logical lowercase spelling onto the existing uppercase disk entry
-                    Files.writeString(outDir.resolve('META-INF/config.txt'), 'rename.JavaImpl\n', StandardCharsets.UTF_8)
-                    if (cu instanceof JavaAwareCompilationUnit) {
-                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource('META-INF/config.txt')
-                    }
-                } as JavaCompiler
-            } as JavaCompilerFactory)
-            unit.addSources([javaFile.toFile(), groovyFile.toFile()] as File[])
-            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
-                if (cn.name == 'rename.GroovyImpl') {
-                    unit.mergeResource(
-                            CompilationResource.ofUtf8('META-INF/config.txt', 'rename.GroovyImpl\n', ResourceOrigin.ofClassNodes(cn)),
-                            CompilationResource.mergeServiceEntries())
-                }
-            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
-
-            unit.compile()
-            assertEquals('rename.JavaImpl\nrename.GroovyImpl\n', Files.readString(existingFile, StandardCharsets.UTF_8))
         }
     }
 

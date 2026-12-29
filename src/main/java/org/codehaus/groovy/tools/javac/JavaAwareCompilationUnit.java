@@ -50,7 +50,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -59,7 +58,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -98,7 +96,6 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     private MemClassOutputClasspath.Store memOutput;
     private Map<String, byte[]> memClassBytes;
     private final Set<String> javacWrittenResources = new LinkedHashSet<>();
-    private final Set<String> explicitJavaResources = new LinkedHashSet<>();
     private boolean javacResourcesSealed;
 
     /**
@@ -263,7 +260,6 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         if (getPhase() < Phases.SEMANTIC_ANALYSIS || getPhase() > Phases.OUTPUT || getErrorCollector().hasErrors()) {
             synchronized (javacWrittenResources) {
                 javacWrittenResources.clear();
-                explicitJavaResources.clear();
                 javacResourcesSealed = false;
             }
         }
@@ -444,7 +440,6 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
                                 + "' after output resource validation has begun");
             }
             javacWrittenResources.add(validated);
-            explicitJavaResources.add(validated);
         }
     }
 
@@ -477,23 +472,11 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     }
 
     /**
-     * {@inheritDoc}
-     *
-     * @since 7.0.0
-     */
-    @Override
-    @Incubating
-    protected boolean isDiskResourceOutput() {
-        return !getConfiguration().isMemClassOutput() && super.isDiskResourceOutput();
-    }
-
-    /**
-     * Checks staged resources for disk alias collisions and clashes against non-class resources
-     * written by the Java compiler during this compilation.
+     * Checks staged resources for clashes against non-class resources written by the Java
+     * compiler during this compilation.
      * <p>
      * An exact path match is permitted only when every staged contribution for that path opted
      * into {@link #mergeResource}.
-     * Case-insensitive disk aliases with mismatched path spellings are always rejected.
      * {@link JavacJavaCompiler} records emitted resources directly through its
      * {@code JavaFileManager}; custom {@link JavaCompiler} implementations may call
      * {@link #recordJavaGeneratedResource(String)} to supplement the best-effort
@@ -502,7 +485,7 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
      * metadata).
      *
      * @throws CompilationFailedException if any staged resource clashes with a resource produced
-     *                                    during joint compilation or aliases another staged file
+     *                                    during joint compilation
      * @since 7.0.0
      */
     @Override
@@ -517,8 +500,6 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
             }
             writtenResources = new LinkedHashSet<>(javacWrittenResources);
         }
-        Path targetRoot = diskResourceRoot();
-        ExistingJavacFiles existingJavacFiles = resolveExistingJavacDiskFiles(targetRoot, writtenResources);
         boolean hasConflict = false;
         for (String stagedPath : getStagedResourcePaths()) {
             if (writtenResources.contains(stagedPath) && !isMergedResource(stagedPath)) {
@@ -528,144 +509,10 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
                                 + "' conflicts with a resource already produced during joint compilation"
                                 + "; use mergeResource to combine them",
                         this));
-                continue;
-            }
-            String aliasedJavacPath = findAliasedJavacResource(stagedPath, targetRoot, existingJavacFiles);
-            if (aliasedJavacPath != null) {
-                hasConflict = true;
-                getErrorCollector().addErrorAndContinue(Message.create(
-                        "Generated resource '" + stagedPath + "' conflicts with resource '" + aliasedJavacPath
-                                + "' already produced during joint compilation",
-                        this));
             }
         }
         if (hasConflict) {
             throw new MultipleCompilationErrorsException(getErrorCollector());
-        }
-    }
-
-    private Path diskResourceRoot() {
-        if (getConfiguration().isMemClassOutput()) {
-            return null;
-        }
-        File targetDir = getConfiguration().getTargetDirectory();
-        if (targetDir == null) {
-            return null;
-        }
-        return JavacJavaCompiler.canonicalPathThroughExistingAncestor(targetDir.toPath());
-    }
-
-    private ExistingJavacFiles resolveExistingJavacDiskFiles(final Path targetRoot, final Set<String> writtenResources) {
-        if (targetRoot == null) {
-            return ExistingJavacFiles.EMPTY;
-        }
-        Map<Object, List<String>> byFileKey = new LinkedHashMap<>();
-        List<Map.Entry<String, Path>> withoutFileKey = null;
-        List<Map.Entry<String, Path>> allFiles = null;
-        for (String javacPath : writtenResources) {
-            try {
-                Path resolved = targetRoot.resolve(javacPath).normalize();
-                if (resolved.startsWith(targetRoot)) {
-                    BasicFileAttributes attrs = readAttributesIfExists(resolved);
-                    if (attrs != null) {
-                        if (allFiles == null) {
-                            allFiles = new ArrayList<>();
-                        }
-                        allFiles.add(Map.entry(javacPath, resolved));
-                        Object fileKey = attrs.fileKey();
-                        if (fileKey != null) {
-                            byFileKey.computeIfAbsent(fileKey, k -> new ArrayList<>(1)).add(javacPath);
-                        } else {
-                            if (withoutFileKey == null) {
-                                withoutFileKey = new ArrayList<>();
-                            }
-                            withoutFileKey.add(Map.entry(javacPath, resolved));
-                        }
-                    }
-                }
-            } catch (InvalidPathException ignored) {
-                // Ignore non-filesystem paths
-            }
-        }
-        if (allFiles == null) {
-            return ExistingJavacFiles.EMPTY;
-        }
-        return new ExistingJavacFiles(byFileKey, withoutFileKey == null ? List.of() : withoutFileKey, allFiles);
-    }
-
-    private static String findAliasedJavacResource(final String stagedPath, final Path targetRoot,
-            final ExistingJavacFiles existingJavacFiles) {
-        if (targetRoot == null || existingJavacFiles.isEmpty()) {
-            return null;
-        }
-        Path candidate;
-        try {
-            candidate = targetRoot.resolve(stagedPath).normalize();
-        } catch (InvalidPathException e) {
-            return null;
-        }
-        if (!candidate.startsWith(targetRoot)) {
-            return null;
-        }
-        BasicFileAttributes attrs = readAttributesIfExists(candidate);
-        if (attrs == null) {
-            return null;
-        }
-        Object fileKey = attrs.fileKey();
-        List<Map.Entry<String, Path>> fallback;
-        if (fileKey != null) {
-            List<String> matchingPaths = existingJavacFiles.byFileKey.get(fileKey);
-            if (matchingPaths != null) {
-                for (String recordedPath : matchingPaths) {
-                    if (!recordedPath.equals(stagedPath)) {
-                        return recordedPath;
-                    }
-                }
-            }
-            fallback = existingJavacFiles.withoutFileKey;
-        } else {
-            fallback = existingJavacFiles.allFiles;
-        }
-        for (Map.Entry<String, Path> entry : fallback) {
-            if (entry.getKey().equals(stagedPath)) {
-                continue;
-            }
-            try {
-                if (Files.isSameFile(candidate, entry.getValue())) {
-                    return entry.getKey();
-                }
-            } catch (IOException ignored) {
-                // Ignore incomparable paths
-            }
-        }
-        return null;
-    }
-
-    private static BasicFileAttributes readAttributesIfExists(final Path path) {
-        try {
-            return Files.readAttributes(path, BasicFileAttributes.class);
-        } catch (IOException ignored) {
-            return null;
-        }
-    }
-
-    private static final class ExistingJavacFiles {
-        private static final ExistingJavacFiles EMPTY = new ExistingJavacFiles(Map.of(), List.of(), List.of());
-
-        private final Map<Object, List<String>> byFileKey;
-        private final List<Map.Entry<String, Path>> withoutFileKey;
-        private final List<Map.Entry<String, Path>> allFiles;
-
-        private ExistingJavacFiles(final Map<Object, List<String>> byFileKey,
-                final List<Map.Entry<String, Path>> withoutFileKey,
-                final List<Map.Entry<String, Path>> allFiles) {
-            this.byFileKey = byFileKey;
-            this.withoutFileKey = withoutFileKey;
-            this.allFiles = allFiles;
-        }
-
-        private boolean isEmpty() {
-            return allFiles.isEmpty();
         }
     }
 
@@ -744,14 +591,6 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         }
         boolean indexClasses = getCompiledClasses().isEmpty();
         CompiledClassIndex index = getCompiledClasses();
-        Set<String> explicitSnapshot;
-        synchronized (javacWrittenResources) {
-            explicitSnapshot = explicitJavaResources.isEmpty() ? Set.of() : new LinkedHashSet<>(explicitJavaResources);
-        }
-        Path targetRoot = explicitSnapshot.isEmpty() ? null : diskResourceRoot();
-        ExistingJavacFiles explicitDiskFiles = explicitSnapshot.isEmpty()
-                ? ExistingJavacFiles.EMPTY
-                : resolveExistingJavacDiskFiles(targetRoot, explicitSnapshot);
         for (Map.Entry<String, FileStamp> entry : after.entrySet()) {
             String relative = entry.getKey();
             FileStamp previous = before.get(relative);
@@ -761,13 +600,6 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
                         index.add(relative.substring(0, relative.length() - 6).replace('/', '.'));
                     }
                 } else if (!(relative.length() >= 6 && relative.regionMatches(true, relative.length() - 6, ".class", 0, 6))) {
-                    // If the custom compiler already explicitly recorded this exact disk file under
-                    // its logical spelling, avoid adding a duplicate stale-case disk spelling from the scan.
-                    if (explicitSnapshot.contains(relative)
-                            || (!explicitDiskFiles.isEmpty()
-                                    && findAliasedJavacResource(relative, targetRoot, explicitDiskFiles) != null)) {
-                        continue;
-                    }
                     recordJavacResource(relative);
                 }
             }

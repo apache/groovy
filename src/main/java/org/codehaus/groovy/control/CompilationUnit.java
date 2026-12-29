@@ -68,14 +68,11 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.CodeSource;
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -87,12 +84,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BinaryOperator;
 
@@ -574,19 +569,6 @@ public class CompilationUnit extends ProcessingUnit {
     }
 
     /**
-     * Reports whether staged resources are written to {@link CompilerConfiguration#getTargetDirectory()}
-     * on disk rather than an in-memory store. Subclasses that redirect resource output away from
-     * disk override this to return {@code false}.
-     *
-     * @return {@code true} when resource output targets the filesystem
-     * @since 7.0.0
-     */
-    @Incubating
-    protected boolean isDiskResourceOutput() {
-        return getConfiguration().getTargetDirectory() != null;
-    }
-
-    /**
      * Reports whether every staged contribution currently registered for {@code path} opted into
      * merging via {@link #mergeResource(CompilationResource, BinaryOperator)}.
      *
@@ -618,17 +600,16 @@ public class CompilationUnit extends ProcessingUnit {
      * Validates staged resources before class files are written at the start of
      * {@link Phases#OUTPUT}, and again immediately before resource output begins.
      * <p>
-     * The default implementation rejects case-insensitive filesystem alias collisions between
-     * distinct staged resource paths when writing to disk. Subclasses such as
-     * {@code JavaAwareCompilationUnit} override this (calling {@code super}) to detect clashes
-     * against resources written by an external Java compiler during the same compilation.
+     * The default implementation is a no-op. Subclasses such as
+     * {@code JavaAwareCompilationUnit} override this to detect clashes against resources
+     * written by an external Java compiler during the same compilation.
      *
      * @throws CompilationFailedException if a resource conflict is detected
      * @since 7.0.0
      */
     @Incubating
     protected void validateResourcesBeforeOutput() throws CompilationFailedException {
-        checkStagedDiskAliases();
+        // Default no-op; subclasses may validate against external outputs
     }
 
     private static Path resolveTargetResourcePath(final File targetDir, final String resourcePath) throws IOException {
@@ -1346,35 +1327,13 @@ public class CompilationUnit extends ProcessingUnit {
             }
         }
         getErrorCollector().failIfErrors();
-        File targetDir = isDiskResourceOutput() ? getConfiguration().getTargetDirectory() : null;
-        WrittenDiskIndex writtenDiskIndex = targetDir != null ? new WrittenDiskIndex() : null;
         for (CompilationResource resource : resolvedToWrite) {
-            Path diskDestination = null;
-            if (writtenDiskIndex != null) {
-                try {
-                    diskDestination = resolveTargetResourcePath(targetDir, resource.getPath());
-                    String aliased = writtenDiskIndex.findAlias(diskDestination);
-                    if (aliased != null) {
-                        getErrorCollector().addError(Message.create(
-                                "Generated resource '" + resource.getPath() + "' conflicts with staged resource '" + aliased
-                                        + "' targeting the same file", this));
-                        continue;
-                    }
-                } catch (IOException e) {
-                    getErrorCollector().addError(Message.create(
-                            "Failed to write generated resource '" + resource.getPath() + "': " + e, this));
-                    continue;
-                }
-            }
             try {
                 writeResource(resource);
                 StagedResource staged = generatedResources.get(resource.getPath());
                 if (staged != null) {
                     staged.flushed = resource;
                     staged.stagedPreview = resource;
-                }
-                if (writtenDiskIndex != null && diskDestination != null && Files.exists(diskDestination)) {
-                    writtenDiskIndex.record(resource.getPath(), diskDestination);
                 }
             } catch (IOException e) {
                 getErrorCollector().addError(Message.create(
@@ -1383,208 +1342,6 @@ public class CompilationUnit extends ProcessingUnit {
         }
         getErrorCollector().failIfErrors();
         resourcesFlushed = true;
-    }
-
-    private static final class WrittenDiskIndex {
-        private final Map<Object, String> byFileKey = new HashMap<>();
-        private final List<Map.Entry<String, Path>> allPaths = new ArrayList<>();
-        private List<Map.Entry<String, Path>> withoutFileKey;
-
-        void record(final String resourcePath, final Path diskPath) {
-            allPaths.add(Map.entry(resourcePath, diskPath));
-            BasicFileAttributes attrs = readAttributesIfExists(diskPath);
-            Object fileKey = attrs == null ? null : attrs.fileKey();
-            if (fileKey != null) {
-                byFileKey.putIfAbsent(fileKey, resourcePath);
-            } else {
-                if (withoutFileKey == null) {
-                    withoutFileKey = new ArrayList<>();
-                }
-                withoutFileKey.add(Map.entry(resourcePath, diskPath));
-            }
-        }
-
-        String findAlias(final Path candidate) {
-            BasicFileAttributes attrs = readAttributesIfExists(candidate);
-            if (attrs == null) {
-                return null;
-            }
-            Object fileKey = attrs.fileKey();
-            List<Map.Entry<String, Path>> fallback;
-            if (fileKey != null) {
-                String existing = byFileKey.get(fileKey);
-                if (existing != null) {
-                    return existing;
-                }
-                fallback = withoutFileKey;
-            } else {
-                fallback = allPaths;
-            }
-            if (fallback != null) {
-                for (Map.Entry<String, Path> written : fallback) {
-                    try {
-                        if (Files.isSameFile(candidate, written.getValue())) {
-                            return written.getKey();
-                        }
-                    } catch (IOException ignored) {
-                        // Ignore incomparable paths
-                    }
-                }
-            }
-            return null;
-        }
-
-        private static BasicFileAttributes readAttributesIfExists(final Path path) {
-            try {
-                return Files.readAttributes(path, BasicFileAttributes.class);
-            } catch (IOException ignored) {
-                return null;
-            }
-        }
-    }
-
-    private void checkStagedDiskAliases() throws CompilationFailedException {
-        File targetDir = getConfiguration().getTargetDirectory();
-        if (targetDir == null || !isDiskResourceOutput() || generatedResources.size() < 2) {
-            return;
-        }
-        Map<String, String> byFoldedKey = new HashMap<>(generatedResources.size());
-        List<String[]> collisions = null;
-        for (String path : generatedResources.keySet()) {
-            String key = Normalizer.normalize(path, Normalizer.Form.NFD).toLowerCase(Locale.ROOT);
-            String existing = byFoldedKey.putIfAbsent(key, path);
-            if (existing != null) {
-                if (collisions == null) {
-                    collisions = new ArrayList<>();
-                }
-                collisions.add(new String[]{existing, path});
-            }
-        }
-        if (collisions == null) {
-            return;
-        }
-        Map<Path, Boolean> normCache = new HashMap<>();
-        for (String[] pair : collisions) {
-            if (pathsAliasOnDisk(targetDir, pair[0], pair[1], normCache)) {
-                getErrorCollector().addErrorAndContinue(Message.create(
-                        "Generated resource '" + pair[1] + "' conflicts with staged resource '" + pair[0]
-                                + "' targeting the same file on a case-insensitive filesystem",
-                        this));
-            }
-        }
-        getErrorCollector().failIfErrors();
-    }
-
-    private static boolean pathsAliasOnDisk(final File targetDir, final String firstPath, final String secondPath,
-            final Map<Path, Boolean> normCache) {
-        try {
-            Path p1 = resolveTargetResourcePath(targetDir, firstPath);
-            Path p2 = resolveTargetResourcePath(targetDir, secondPath);
-            if (Files.exists(p1) && Files.exists(p2)) {
-                return Files.isSameFile(p1, p2);
-            }
-            Path existing = deepestExistingAncestor(p1.getParent());
-            if (existing == null) {
-                return false;
-            }
-            String nfd1 = Normalizer.normalize(firstPath, Normalizer.Form.NFD);
-            String nfd2 = Normalizer.normalize(secondPath, Normalizer.Form.NFD);
-            if (nfd1.equals(nfd2)) {
-                return isNormalizationInsensitiveDirectory(existing, targetDir.toPath(), normCache);
-            }
-            if (firstPath.equalsIgnoreCase(secondPath)) {
-                return isCaseInsensitiveDirectory(existing);
-            }
-            return isCaseInsensitiveDirectory(existing)
-                    && isNormalizationInsensitiveDirectory(existing, targetDir.toPath(), normCache);
-        } catch (IOException ignored) {
-            return false;
-        }
-    }
-
-    private static boolean isNormalizationInsensitiveDirectory(final Path existingDir, final Path targetRoot,
-            final Map<Path, Boolean> normCache) {
-        Path normalizedDir = existingDir.toAbsolutePath().normalize();
-        Boolean cached = normCache.get(normalizedDir);
-        if (cached != null) {
-            return cached;
-        }
-        boolean result = probeNormalizationInsensitive(normalizedDir, targetRoot.toAbsolutePath().normalize());
-        normCache.put(normalizedDir, result);
-        return result;
-    }
-
-    private static boolean probeNormalizationInsensitive(final Path existingDir, final Path targetRoot) {
-        if (!existingDir.startsWith(targetRoot) || !Files.isDirectory(existingDir) || !Files.isWritable(existingDir)) {
-            return false;
-        }
-        String token = ".groovy-norm-" + UUID.randomUUID();
-        Path nfc = null;
-        boolean created = false;
-        try {
-            nfc = existingDir.resolve(token + "-caf\u00e9");
-            Path nfd = existingDir.resolve(token + "-cafe\u0301");
-            Files.createFile(nfc);
-            created = true;
-            return Files.exists(nfd) && Files.isSameFile(nfc, nfd);
-        } catch (IOException | InvalidPathException ignored) {
-            return false;
-        } finally {
-            if (created) {
-                try {
-                    Files.deleteIfExists(nfc);
-                } catch (IOException ignored) {
-                    // Best-effort cleanup of probe file
-                }
-            }
-        }
-    }
-
-    private static Path deepestExistingAncestor(final Path start) {
-        Path current = start;
-        while (current != null && !Files.exists(current)) {
-            current = current.getParent();
-        }
-        return current;
-    }
-
-    private static boolean isCaseInsensitiveDirectory(final Path existingDir) {
-        try {
-            Path real = existingDir.toRealPath();
-            FileStore rootStore = Files.getFileStore(real);
-            Path current = real;
-            while (current != null && Files.exists(current)) {
-                Path parent = current.getParent();
-                if (parent == null || !Files.getFileStore(parent).equals(rootStore)) {
-                    break;
-                }
-                Path fileName = current.getFileName();
-                if (fileName != null) {
-                    String toggled = toggleFirstAsciiLetter(fileName.toString());
-                    if (toggled != null) {
-                        Path candidate = parent.resolve(toggled);
-                        return Files.exists(candidate) && Files.isSameFile(current, candidate);
-                    }
-                }
-                current = parent;
-            }
-        } catch (IOException ignored) {
-            // Fall through conservatively
-        }
-        return false;
-    }
-
-    private static String toggleFirstAsciiLetter(final String name) {
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c >= 'a' && c <= 'z') {
-                return name.substring(0, i) + Character.toUpperCase(c) + name.substring(i + 1);
-            }
-            if (c >= 'A' && c <= 'Z') {
-                return name.substring(0, i) + Character.toLowerCase(c) + name.substring(i + 1);
-            }
-        }
-        return null;
     }
 
     private static final class ResourceContribution {
