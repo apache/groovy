@@ -214,6 +214,7 @@ class STCnAryExpressionTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12933
     @Test
     void testSpaceshipOperatorWithOperandsOfDifferentTypes() {
         assertScript '''
