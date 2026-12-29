@@ -285,6 +285,17 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         }
     }
 
+    @Override
+    protected boolean dequeued() throws CompilationFailedException {
+        boolean dequeued = super.dequeued();
+        if (dequeued) {
+            synchronized (javacWrittenResources) {
+                javacResourcesSealed = false;
+            }
+        }
+        return dequeued;
+    }
+
     private void rejectMemClassOutputWithoutMemStub() throws CompilationFailedException {
         Map<String, Object> options = getConfiguration().getJointCompilationOptions();
         if (options != null

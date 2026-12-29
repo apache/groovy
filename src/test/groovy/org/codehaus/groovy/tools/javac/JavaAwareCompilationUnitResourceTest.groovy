@@ -1259,6 +1259,64 @@ final class JavaAwareCompilationUnitResourceTest {
         }
     }
 
+    // GROOVY-12925
+    @Test
+    void lateQueuedJavaSourceDuringFinalizationReopensRecordJavaGeneratedResource(@TempDir Path tempDir) {
+        Path srcDir = tempDir.resolve('src')
+        Path outDir = tempDir.resolve('classes')
+        Files.createDirectories(srcDir)
+        Files.createDirectories(outDir)
+
+        Path javaOne = srcDir.resolve('JavaOne.java')
+        Path javaTwo = srcDir.resolve('JavaTwo.java')
+        Path groovyOne = srcDir.resolve('GroovyOne.groovy')
+        Path groovyTwo = srcDir.resolve('GroovyTwo.groovy')
+        Files.writeString(javaOne, 'package rewind;\npublic class JavaOne {}\n', StandardCharsets.UTF_8)
+        Files.writeString(javaTwo, 'package rewind;\npublic class JavaTwo {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyOne, 'package rewind\nclass GroovyOne {}\n', StandardCharsets.UTF_8)
+        Files.writeString(groovyTwo, 'package rewind\nclass GroovyTwo {}\n', StandardCharsets.UTF_8)
+
+        def cfg = new CompilerConfiguration()
+        cfg.setTargetDirectory(outDir.toFile())
+        cfg.jointCompilationOptions = [(CompilerConfiguration.MEM_STUB): true]
+
+        int javaRuns = 0
+        try (def loader = new GroovyClassLoader(this.class.classLoader)) {
+            def unit = new JavaAwareCompilationUnit(cfg, loader)
+            unit.setCompilerFactory({ CompilerConfiguration c ->
+                { List<String> files, CompilationUnit cu ->
+                    javaRuns++
+                    if (cu instanceof JavaAwareCompilationUnit) {
+                        ((JavaAwareCompilationUnit) cu).recordJavaGeneratedResource(
+                                javaRuns == 1 ? 'META-INF/pass1.txt' : 'META-INF/pass2.txt')
+                    }
+                } as JavaCompiler
+            } as JavaCompilerFactory)
+            unit.addSources([javaOne.toFile(), groovyOne.toFile()] as File[])
+            boolean queuedSecond = false
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (cn.name == 'rewind.GroovyOne') {
+                    unit.mergeResource(
+                            CompilationResource.ofUtf8('META-INF/pass1.txt', 'g1\n'),
+                            CompilationResource.mergeServiceEntries())
+                } else if (cn.name == 'rewind.GroovyTwo') {
+                    unit.addResource(CompilationResource.ofUtf8('META-INF/pass2.txt', 'g2\n'))
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.CANONICALIZATION)
+            unit.addPhaseOperation({ SourceUnit s, GeneratorContext c, ClassNode cn ->
+                if (!queuedSecond && cn.name == 'rewind.GroovyOne') {
+                    queuedSecond = true
+                    unit.addSources([javaTwo.toFile(), groovyTwo.toFile()] as File[])
+                }
+            } as CompilationUnit.IPrimaryClassNodeOperation, Phases.FINALIZATION)
+
+            def ex = assertThrows(CompilationFailedException) { unit.compile() }
+            assertEquals(2, javaRuns)
+            assertTrue(ex.message.contains("Generated resource 'META-INF/pass2.txt' conflicts with a resource already produced during joint compilation"),
+                    "Unexpected error message: ${ex.message}")
+        }
+    }
+
     private static Path compileGeneratedJavaSourceProcessor(Path workDir, String className) {
         Path srcDir = workDir.resolve('src/testproc')
         Path outDir = workDir.resolve('classes')
