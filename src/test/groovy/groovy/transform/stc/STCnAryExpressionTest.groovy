@@ -240,6 +240,18 @@ class STCnAryExpressionTest extends StaticTypeCheckingTestCase {
             assert stringAndGString('a1', "a${1}") == 0
             assert gstringAndString("b${1}", 'a1') > 0
         '''
+        // the common type of two number types
+        assertScript '''
+            int conditional(boolean flag, Integer a, Long b, Integer c) { (flag ? a : b) <=> c }
+            int elvis(Integer a, BigDecimal b, Integer c) { (a ?: b) <=> c }
+            int variable(boolean flag, Integer a, Long b, Long c) { def v = flag ? a : b; v <=> c }
+
+            assert conditional(true, 1, 2L, 3) < 0
+            assert conditional(false, 1, 2L, 3) < 0
+            assert conditional(false, 1, null, 3) < 0
+            assert elvis(null, 2.5, 2) > 0
+            assert variable(true, 2, 1L, 2L) == 0
+        '''
         // the operands are evaluated once
         assertScript '''
             class C {

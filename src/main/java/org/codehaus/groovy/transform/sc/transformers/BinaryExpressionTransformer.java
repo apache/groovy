@@ -712,10 +712,15 @@ public class BinaryExpressionTransformer {
     /**
      * Tells if a number, character or string is compared with a value of another type.
      * These compare by value, as in {@code 1 <=> 1.5}, but the {@code compareTo} method
-     * of the left type accepts its own type only. A number type that is not one of the
-     * standard ones is left out: its {@code compareTo} may accept more.
+     * of the left type accepts its own type only. The common type of two number types, as in
+     * {@code (flag ? 1 : 2L) <=> 3}, does not tell which {@code compareTo} is called. Any other
+     * number type is left out: its {@code compareTo} may accept more.
      */
     private static boolean needsDynamicComparison(final ClassNode leftType, final ClassNode rightType) {
+        if (leftType instanceof WideningCategories.LowestUpperBoundClassNode
+                && leftType.isDerivedFrom(ClassHelper.Number_TYPE)) {
+            return true;
+        }
         return !leftType.equals(rightType)
             && (WideningCategories.isDoubleCategory(ClassHelper.getUnwrapper(leftType))
                 || leftType.equals(ClassHelper.STRING_TYPE));
