@@ -1737,7 +1737,7 @@ def cfg = new ConfigSlurper().parse("""
 
     // GROOVY-7770: StackTraceUtils.deepSanitize will spin indefinitely on circular exceptions
     @Timeout(value = 8, unit = TimeUnit.SECONDS)
-    @NotYetImplemented @Test
+    @Test
     void testGroovy7770() {
         def e1 = new Exception('e1')
         def e2 = new Exception(e1)
