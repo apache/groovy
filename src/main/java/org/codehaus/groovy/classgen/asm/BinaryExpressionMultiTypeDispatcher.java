@@ -298,8 +298,6 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
 
         Expression leftExp = binExp.getLeftExpression();
         ClassNode leftType = controller.getTypeChooser().resolveType(leftExp, current);
-        Expression rightExp = binExp.getRightExpression();
-        ClassNode rightType = controller.getTypeChooser().resolveType(rightExp, current);
 
         int operationType = getOperandType(leftType);
         BinaryExpressionWriter bew = binExpWriter[operationType];
@@ -346,14 +344,16 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         // complete rhs: load b, call operation [load sub, call arraySet]
         binExp.getRightExpression().visit(acg);
         if (! (bew instanceof BinaryObjectExpressionHelper)) {
-            // in primopts we convert to the left type for supported binary operations
-            operandStack.doGroovyCast(leftType);
+            // in primopts we convert to the left type for supported binary operations;
+            // the distance of a shift is always an int
+            operandStack.doGroovyCast(isShiftOperation(operation) ? int_TYPE : leftType);
         }
         bew.write(operation, false);
 
-        // let us save that value for the return
+        // let us save that value for the return; it has the type of the array element
+        operandStack.doGroovyCast(leftType);
         operandStack.dup();
-        int resultValueId = compileStack.defineTemporaryVariable("$result", rightType, true);
+        int resultValueId = compileStack.defineTemporaryVariable("$result", leftType, true);
 
         // array set: load sub, call arraySet []
         operandStack.load(int_TYPE, subscriptValueId);
@@ -362,11 +362,11 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         operandStack.remove(3); // 3 operands, the array, the index and the value!
 
         // load return value
-        operandStack.load(rightType, resultValueId);
+        operandStack.load(leftType, resultValueId);
 
         // The subscript slot is an int. Clear a reference result now that its
         // value has been reloaded; a primitive result keeps no heap object.
-        releaseTemporary(rightType, resultValueId);
+        releaseTemporary(leftType, resultValueId);
         releaseTemporary(int_TYPE, subscriptValueId);
         return true;
     }
