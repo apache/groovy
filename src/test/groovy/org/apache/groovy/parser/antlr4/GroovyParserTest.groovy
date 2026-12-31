@@ -509,6 +509,16 @@ final class GroovyParserTest extends GroovyTestCase {
         doTest('bugs/BUG-GROOVY-9511.groovy', [MethodNode])
     }
 
+    // the source is read in blocks of 4096 chars, which may split a surrogate pair
+    void "test surrogate pair at any offset of the source"() {
+        def emoji = new String(Character.toChars(0x1F600))
+        def shell = TestUtils.createAntlr4Shell()
+
+        for (n in (4088..4100) + (8184..8196)) {
+            assert shell.evaluate(' ' * n + "'" + emoji + "'") == emoji: "$n spaces before the literal"
+        }
+    }
+
     void "test groovy core - GROOVY-9507"() {
         doTest('bugs/BUG-GROOVY-9507.groovy')
     }
