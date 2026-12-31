@@ -197,6 +197,12 @@ public class WideningCategories {
      * if there are equal. For example, Double and Float would return Number,
      * while Set and String would return Object.
      * <p>
+     * If at least one of the types is primitive and both are primitive number
+     * types or their wrappers, the wider type is returned: int and Long give
+     * Long. This suits a value that is converted to the result, such as that of
+     * a conditional expression. For values that are only boxed, such as the
+     * elements of a list, pass the wrapper types.
+     * <p>
      * This method is not guaranteed to return a class node which corresponds to a
      * real type. For example, if two types have more than one interface in common
      * and are not in the same hierarchy branch, then the returned type will be a

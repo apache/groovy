@@ -488,6 +488,20 @@ final class TypeCheckingTest extends StaticTypeCheckingTestCase {
         assertScript '''
         @ASTTest(phase=INSTRUCTION_SELECTION,value={
              def type = node.getNodeMetaData(INFERRED_TYPE)
+             assert type == make(ArrayList)
+             def elementType = type.genericsTypes[0].type
+             assert elementType.isDerivedFrom(Number_TYPE)
+             assert elementType.implementsInterface(COMPARABLE_TYPE)
+             assert elementType != Long_TYPE
+        })
+        // tag::list_literal_inference_numbers[]
+        def list = [1, 2L]
+        // end::list_literal_inference_numbers[]
+        assert list*.getClass() == [Integer, Long]
+        '''
+        assertScript '''
+        @ASTTest(phase=INSTRUCTION_SELECTION,value={
+             def type = node.getNodeMetaData(INFERRED_TYPE)
              assert type == make(LinkedHashMap)
         })
         // tag::empty_map_literal_inference[]
