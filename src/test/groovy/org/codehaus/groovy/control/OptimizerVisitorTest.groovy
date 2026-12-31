@@ -128,6 +128,55 @@ class OptimizerVisitorTest {
         assert warnings.any { it.contains('shared between classes') && it.contains('$const$') }
     }
 
+    private static final String CONSTANT_SOURCE = '''
+        class C {
+            long l() { long x = 5L; x }
+            float f() { float x = 2.5f; x }
+            byte b() { byte x = 5; x }
+            short s() { short x = 300; x }
+            Long boxedLong() { Long x = 12L; x }
+            Float boxedFloat() { Float x = 12.5f; x }
+            BigDecimal bd() { 2.5 }
+            BigInteger bi() { 5G }
+        }
+    '''
+
+    private static List<Class> constFieldTypes(Class clazz) {
+        clazz.declaredFields.findAll { it.name.startsWith('$const$') }*.type
+    }
+
+    private static void assertConstantValues(Class clazz) {
+        def c = clazz.getDeclaredConstructor().newInstance()
+        assert c.l() == 5L
+        assert c.f() == 2.5f
+        assert c.b() == (byte) 5
+        assert c.s() == (short) 300
+        assert c.boxedLong() == 12L
+        assert c.boxedFloat() == 12.5f
+        assert c.bd() == 2.5G
+        assert c.bi() == 5G
+    }
+
+    @Test
+    void primitiveConstantsAreNotCachedInFields() {
+        def clazz = new GroovyClassLoader().parseClass(CONSTANT_SOURCE)
+
+        def types = constFieldTypes(clazz)
+        assert !types.any { it.primitive }
+        assert BigDecimal in types
+        assert BigInteger in types
+        assertConstantValues(clazz)
+    }
+
+    @Test
+    void primitiveConstantsAreNotCachedInFieldsUnderCompileStatic() {
+        def clazz = new GroovyClassLoader().parseClass('@groovy.transform.CompileStatic ' + CONSTANT_SOURCE.trim())
+
+        // boxed Long/Float constants are still cached, as are BigDecimal/BigInteger
+        assert constFieldTypes(clazz) as Set == [Long, Float, BigDecimal, BigInteger] as Set
+        assertConstantValues(clazz)
+    }
+
     private static ConstantExpression findConstant(ClassNode cn, value) {
         ConstantExpression result = null
         def finder = new CodeVisitorSupport() {

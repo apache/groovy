@@ -29,7 +29,7 @@ final class HotSwapTest extends AbstractBytecodeTestCase {
     void testHotSwapMethodExistsAndCallsGetCallSiteArray() {
         assumeFalse(config.indyEnabled)
         assert compile(method: '__$swapInit', '''
-            Long d = 123456L
+            BigInteger d = 123456G
         ''').hasSequence([
                 'ACONST_NULL',
                 'PUTSTATIC script.$callSiteArray : Ljava/lang/ref/SoftReference;'
@@ -39,7 +39,7 @@ final class HotSwapTest extends AbstractBytecodeTestCase {
     @Test
     void testClinitCallingHotSwapMethod() {
         assert compile(method: '<clinit>', '''
-             Long d = 123456L
+             BigInteger d = 123456G
         ''').hasSequence([
                 'INVOKESTATIC script.__$swapInit ()V'
         ])
