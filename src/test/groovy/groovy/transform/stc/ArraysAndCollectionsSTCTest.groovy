@@ -1642,6 +1642,38 @@ class ArraysAndCollectionsSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12933, GROOVY-12934
+    @Test
+    void testCompareElementOfLiteralWithMixedNumberTypes() {
+        assertScript '''
+            Long three = 3L
+            def list = [1, 2L]
+            assert (list[0] <=> three) == -1
+            assert (list[1] <=> three) == -1
+            def map = [a: 1, b: 2L]
+            assert (map.a <=> three) == -1
+            def (int first, *rest) = [0, 1, 2L]
+            assert (rest[0] <=> three) == -1
+        '''
+    }
+
+    // GROOVY-12934
+    @Test
+    void testRangeWithMixedNumberTypes() {
+        assertScript '''
+            int one = 1
+            long three = 3L
+            @ASTTest(phase=INSTRUCTION_SELECTION, value={
+                def type = node.getNodeMetaData(INFERRED_TYPE).genericsTypes[0].type
+                assert type != Long_TYPE
+                assert type.isDerivedFrom(Number_TYPE)
+                assert type.implementsInterface(COMPARABLE_TYPE)
+            })
+            def range = one..three
+            assert range.collect { it.longValue() } == [1L, 2L, 3L]
+        '''
+    }
+
     // GROOVY-12934
     @Test
     void testConditionalExpressionWithMixedNumberTypes() {
