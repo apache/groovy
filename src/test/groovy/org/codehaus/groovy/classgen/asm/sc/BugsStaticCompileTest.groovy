@@ -360,6 +360,34 @@ final class BugsStaticCompileTest extends BugsSTCTest implements StaticCompilati
         '''
     }
 
+    // GROOVY-12936
+    @Test
+    void testIncAndDecOfPrimitiveByteAndShort() {
+        assertScript '''
+            byte b = 127
+            assert b++ == 127
+            assert b == -128
+            int i = b
+            assert i == -128
+            assert --b == 127
+            assert ++b == -128
+            i = b--
+            assert i == -128
+            assert b == 127
+
+            short s = 32767
+            s++
+            i = s
+            assert i == -32768
+            i = --s
+            assert i == 32767
+
+            byte[] array = [127]
+            assert ++array[0] == -128
+            assert array[0] == -128
+        '''
+    }
+
     @Test
     void testPostfixIncInteger() {
         assertScript '''
