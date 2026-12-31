@@ -26,7 +26,7 @@ import static groovy.test.GroovyAssert.shouldFail
 
 /**
  * GROOVY-12130: constants the compiler caches in per-class synthetic {@code $const$} fields
- * (BigDecimal, BigInteger, {@code Long} other than 0/1 — but not int/double) were misread in
+ * (BigDecimal, BigInteger, boxed {@code Long} other than 0/1 — but not primitives) were misread in
  * inline-mode postconditions. The contract closure class and the inline assertion block were
  * built from the same expression nodes, and {@code OptimizerVisitor} <em>mutates</em> each
  * {@code ConstantExpression} with a per-class field name — so the class optimized last renamed

@@ -40,7 +40,7 @@ import static org.codehaus.groovy.ast.ClassHelper.isGroovyObjectType;
 /**
  * Visitor to produce several optimizations:
  * <ul>
- * <li>to replace numbered constants with references to static fields</li>
+ * <li>to replace non-primitive numeric constants with references to static fields</li>
  * <li>remove superfluous references to GroovyObject interface</li>
  * </ul>
  */
@@ -48,9 +48,7 @@ public class OptimizerVisitor extends ClassCodeExpressionTransformer {
     private ClassNode currentClass;
     private SourceUnit source;
 
-    // TODO make @CS lookup smarter so that we don't need both these maps
     private final Map<Object, FieldNode> const2Objects = new HashMap<Object, FieldNode>();
-    private final Map<Object, FieldNode> const2Prims = new HashMap<Object, FieldNode>();
     private int index;
     private final List<FieldNode> missingFields = new LinkedList<FieldNode>();
 
@@ -72,7 +70,6 @@ public class OptimizerVisitor extends ClassCodeExpressionTransformer {
         this.currentClass = node;
         this.source = source;
         const2Objects.clear();
-        const2Prims.clear();
         missingFields.clear();
         index = 0;
         super.visitClass(node);
@@ -116,8 +113,9 @@ public class OptimizerVisitor extends ClassCodeExpressionTransformer {
         if (n instanceof Integer || n instanceof Double) return;
         if (n instanceof Long && (0L == (Long) n || 1L == (Long) n)) return; // LCONST_0, LCONST_1
 
-        boolean isPrimitive = isPrimitiveType(constantExpression.getType());
-        FieldNode field = isPrimitive ? const2Prims.get(n) : const2Objects.get(n);
+        if (isPrimitiveType(constantExpression.getType())) return; // loaded directly: LDC, BIPUSH, etc.
+
+        FieldNode field = const2Objects.get(n);
         if (field != null) {
             stampConstantName(constantExpression, field.getName());
             return;
@@ -135,11 +133,7 @@ public class OptimizerVisitor extends ClassCodeExpressionTransformer {
         field.setSynthetic(true);
         missingFields.add(field);
         stampConstantName(constantExpression, field.getName());
-        if (isPrimitive) {
-            const2Prims.put(n, field);
-        } else {
-            const2Objects.put(n, field);
-        }
+        const2Objects.put(n, field);
     }
 
     /**

@@ -374,7 +374,7 @@ public class AnnotationClosureVisitor extends BaseVisitor implements ASTNodeMeta
      * Rebuilds the boolean expressions with fresh {@link ConstantExpression} leaves so the inline
      * assertion block shares no constant nodes with the generated closure class (GROOVY-12130).
      * The compiler's {@code OptimizerVisitor} caches eligible constants (e.g. {@code BigDecimal},
-     * {@code BigInteger}, most {@code Long}s) in per-class synthetic {@code $const$} fields by
+     * {@code BigInteger}, most boxed {@code Long}s) in per-class synthetic {@code $const$} fields by
      * <em>mutating</em> each {@code ConstantExpression} with the assigned field name — a node
      * reachable from two classes keeps whichever class's field name was assigned last, making the
      * other class read the wrong constant at runtime (e.g. {@code result &lt; 0.0} evaluated as
