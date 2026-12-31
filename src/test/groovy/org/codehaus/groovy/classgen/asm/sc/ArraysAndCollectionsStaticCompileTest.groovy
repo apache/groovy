@@ -183,6 +183,49 @@ final class ArraysAndCollectionsStaticCompileTest extends ArraysAndCollectionsST
         assert !out.contains('INVOKEDYNAMIC cast(Ljava/util/List;)') : 'dynamic cast should have been replaced by direct method call'
     }
 
+    // GROOVY-12937
+    @Test
+    void testCompoundAssignmentToArrayElementReturnsResult() {
+        assertScript '''
+            long[] a = [40000000000L]
+            int i = 3
+            assert (a[0] -= i) == 39999999997L
+            assert (a[0] += i) == 40000000000L
+            assert (a[0] ^= i) == 40000000003L
+            assert a[0] == 40000000003L
+
+            int[] b = [2000000000]
+            short s = 2
+            assert (b[0] -= s) == 1999999998
+            assert (b[0] >>= s) == 499999999
+            assert b[0] == 499999999
+
+            float[] f = [7.5f]
+            assert (f[0] += i) == 10.5f
+            assert f[0] == 10.5f
+
+            short[] h = [64]
+            assert (h[0] >>= s).intValue() == 16
+            assert (h[0] <<= i).toString() == '128'
+            assert h[0] == 128
+        '''
+    }
+
+    // GROOVY-12937
+    @Test
+    void testCompoundShiftOfLongArrayElement() {
+        assertScript '''
+            long[] a = [40000000000L, -8L]
+            int i = 3
+            a[0] >>= i
+            assert a[0] == 5000000000L
+            a[0] <<= 1L
+            assert a[0] == 10000000000L
+            assert (a[1] >>>= 1) == 9223372036854775804L
+            assert a[1] == 9223372036854775804L
+        '''
+    }
+
     @Test
     void testCollectionToObjectAssignmentSC() {
         assertScript '''
