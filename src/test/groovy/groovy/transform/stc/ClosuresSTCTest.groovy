@@ -1900,6 +1900,67 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 c()
             }
         ''', 'Cannot assign value of type java.lang.String to variable of type capture-of ? extends '
+
+        // mixed collection implementations project onto their common generic supertype recursively
+        shouldFailWithMessages '''
+            class Base {}
+            class A extends Base { int onlyA() { 1 } }
+            class B extends Base {}
+            def t(List<List<A>> a, ArrayList<List<B>> b) {
+                def x = a
+                def write = { -> x.add([new B()]) }
+                write()
+                x = b
+                a[0][0].onlyA()
+            }
+        ''', 'Cannot call java.util.List#add('
+
+        shouldFailWithMessages '''
+            interface I1<T> { void put(T t) }
+            interface I2<T> { T get() }
+            class Impl1<T> implements I1<T>, I2<T> { T v; void put(T t) { v = t }; T get() { v } }
+            class Impl2<T> implements I1<T>, I2<T> { T v; void put(T t) { v = t }; T get() { v } }
+            class Base {}
+            class A extends Base {}
+            class B extends Base {}
+            def t(Impl1<List<A>> a, Impl2<List<B>> b) {
+                def x = a
+                def write = { -> x.put([new B()]) }
+                write()
+                x = b
+            }
+        ''', 'Cannot call '
+
+        // default parameter expressions participate in closure shared variable rechecking
+        shouldFailWithMessages '''
+            class Base {}
+            class A extends Base { String onlyA() { 'a' } }
+            class B extends Base {}
+            def t(Closure f = { ->
+                Base x = new A()
+                def read = { -> x }
+                x = new B()
+                read().onlyA()
+            }) { f() }
+            t()
+        ''', 'Cannot find matching method Base#onlyA()'
+
+        // prefix/postfix mutation rejects incompatible next()/previous() return type against declared variable type
+        for (mutation in ['x++', '++x', 'x--', '--x']) {
+            shouldFailWithMessages """
+                class Base {
+                    Base next() { new Base() }
+                    Base previous() { new Base() }
+                }
+                class Sub extends Base { int onlySub() { 1 } }
+                def t() {
+                    Sub x = new Sub()
+                    def read = { -> x }
+                    $mutation
+                    read().onlySub()
+                }
+            """, 'Cannot assign value of type Base to variable of type Sub'
+        }
     }
 
     // GROOVY-12821
@@ -2089,6 +2150,38 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 readX()
             }
             assert t() == '2a2b'
+        '''
+
+        // provisional overload results on an earlier pass do not contaminate later passes once dependencies stabilize
+        assertScript '''
+            class Base {}
+            class A extends Base {}
+            class B extends Base {}
+            class Pick {
+                static Integer value(A a) { 42 }
+                static String value(Base b) { 'ok' }
+            }
+            def t() {
+                Base x = new A()
+                def y = 'initial'
+                def readY = { -> y }
+                def assign = { -> y = Pick.value(x) }
+                x = new B()
+                assign()
+                readY().toUpperCase()
+            }
+            assert t() == 'OK'
+        '''
+
+        // mixed collection implementations preserve lower-bounded wildcard writability
+        assertScript '''
+            def t(List<String> initial, ArrayList<? super String> next) {
+                def x = initial
+                def write = { -> x.add('ok'); x }
+                x = next
+                write()
+            }
+            assert t(['a'], new ArrayList<CharSequence>(['b'])) == ['b', 'ok']
         '''
     }
 
