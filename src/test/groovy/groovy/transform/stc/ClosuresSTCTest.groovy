@@ -2032,6 +2032,27 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 read()
             }
         ''', 'Cannot find matching method '
+
+        // equal-sized intersections (Queue & R vs Deque & R) still widen in both assignment orders
+        for (order in [
+            ['flag ? new Q1() : new Q2()', 'flag ? new D1() : new D2()'],
+            ['flag ? new D1() : new D2()', 'flag ? new Q1() : new Q2()']
+        ]) {
+            shouldFailWithMessages """
+                interface R { void run() }
+                class Q1 implements Queue<String>, R { @Delegate Queue<String> q = new LinkedList<String>(); void run() {} }
+                class Q2 implements Queue<String>, R { @Delegate Queue<String> q = new LinkedList<String>(); void run() {} }
+                class D1 implements Deque<String>, R { @Delegate Deque<String> d = new ArrayDeque<String>(); void run() {} }
+                class D2 implements Deque<String>, R { @Delegate Deque<String> d = new ArrayDeque<String>(); void run() {} }
+                def t(boolean flag) {
+                    def x = ${order[0]}
+                    x = ${order[1]}
+                    def read = { -> x }
+                    x = ${order[0]}
+                    read().peekLast()
+                }
+            """, 'Cannot find matching method '
+        }
     }
 
     // GROOVY-12821
@@ -2362,6 +2383,31 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 read()
             }
             assert t(true) == 'C'
+        '''
+
+        // interfaces inherited through an intersection superclass stay visible in both assignment orders
+        assertScript '''
+            interface R { void run() }
+            interface C { void mark() }
+            class BaseQueue implements Queue<String> { @Delegate Queue<String> q = new LinkedList<String>(['hi']) }
+            class B1 extends BaseQueue implements R { void run() {} }
+            class B2 extends BaseQueue implements R { void run() {} }
+            class C1 implements Queue<String>, C { @Delegate Queue<String> q = new LinkedList<String>(['ok']); void mark() {} }
+            class C2 implements Queue<String>, C { @Delegate Queue<String> q = new LinkedList<String>(['up']); void mark() {} }
+            def t1(boolean flag) {
+                def x = flag ? new B1() : new B2()
+                def read = { -> x.peek().toUpperCase() }
+                x = flag ? new C1() : new C2()
+                read()
+            }
+            def t2(boolean flag) {
+                def x = flag ? new C1() : new C2()
+                def read = { -> x.peek().toUpperCase() }
+                x = flag ? new B1() : new B2()
+                read()
+            }
+            assert t1(true) == 'OK'
+            assert t2(true) == 'HI'
         '''
     }
 
