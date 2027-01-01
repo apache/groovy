@@ -1522,6 +1522,109 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 r
             }
         ''', 'Cannot call ', '#set('
+
+        // wildcard property and field writes on maps and generic beans
+        for (type in ['Map<String, ? extends CharSequence>', 'Map<String, StringBuilder>', 'Map<String, ? super String>', 'Map']) {
+            shouldFailWithMessages """
+                def t(Map<String, String> initial, $type next) {
+                    def map = initial
+                    def c = { -> map.foo = new StringBuilder('zz'); map }
+                    def r = c()
+                    map = next
+                    r
+                }
+            """, 'Cannot assign value of type '
+        }
+
+        for (write in ["box.value = new StringBuilder('zz')", "box.@value = new StringBuilder('zz')"]) {
+            shouldFailWithMessages """
+                class Box<T> {
+                    T value
+                }
+                def t(Box<String> initial, Box<? extends CharSequence> next) {
+                    def box = initial
+                    def c = { -> $write; box }
+                    def r = c()
+                    box = next
+                    r
+                }
+            """, 'Cannot assign value of type '
+        }
+
+        shouldFailWithMessages '''
+            class Box<T> {
+                T value
+                void setValue(T v) { value = v }
+            }
+            def t(Box<String> initial, Box<? extends CharSequence> next) {
+                def box = initial
+                def c = { -> box.value = new StringBuilder('zz'); box }
+                def r = c()
+                box = next
+                r
+            }
+        ''', 'Cannot assign value of type '
+
+        shouldFailWithMessages '''
+            def t(Map<String, String> initial, Map<String, ? extends CharSequence> next) {
+                def map = initial
+                def c = { -> map.with { foo = new StringBuilder('zz') }; map }
+                def r = c()
+                map = next
+                r
+            }
+        ''', 'Cannot assign value of type '
+
+        shouldFailWithMessages '''
+            class Box<T> {
+                List<T> items
+            }
+            def t(Box<String> initial, Box<? extends CharSequence> next) {
+                def box = initial
+                def c = { -> box.items = [new StringBuilder('zz')]; box }
+                def r = c()
+                box = next
+                r
+            }
+        ''', 'Cannot assign value of type '
+
+        // chained closure-shared variables propagating across more than 3 passes
+        shouldFailWithMessages '''
+            class Base { }
+            class A extends Base { String onlyA() { 'a' } }
+            class B extends Base { }
+            def t() {
+                def a = new A(), b = new A(), d = new A()
+                def ca = { -> a }
+                def cb = { -> b }
+                def cd = { -> d }
+                a = new B()
+                b = ca()
+                d = cb()
+                cd().onlyA()
+            }
+        ''', 'Cannot find matching method Base#onlyA()'
+
+        // generic placeholder alongside differing concrete type argument
+        shouldFailWithMessages '''
+            class A { }
+            class B { }
+            static <K> void t(K key, Map<K, A> initial, Map<K, B> next) {
+                def m = initial
+                def c = { -> m.put(key, new A()); null }
+                m = next
+                c()
+            }
+        ''', 'Cannot call ', '#put('
+
+        shouldFailWithMessages '''
+            static <T> void t(List<T> initial, List<String> next) {
+                def list = initial
+                def c = { -> list << 'ok'; null }
+                list = next
+                c()
+            }
+        ''', 'Cannot call ', 'leftShift'
     }
 
     // GROOVY-12821
@@ -1554,13 +1657,42 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             }
             assert t3(['a'], new ArrayList<Object>()) == ['ok']
 
+            // lower-bound inference is independent of assignment order
+            def t3b(List<? super CharSequence> a, List<? super Comparable<String>> b, List<String> d) {
+                def list = a
+                def c = { -> list << 'ok'; list }
+                list = b
+                list = d
+                c()
+            }
+            assert t3b(new ArrayList<Object>(), new ArrayList<Object>(), ['x']) == ['x', 'ok']
+
             def t4(Map<String, String> initial, Map<String, ? super String> next) {
                 def map = initial
-                def c = { -> map['a'] = 'x'; map.put('b', 'y'); map }
+                def c = { -> map['a'] = 'x'; map.put('b', 'y'); map.c = 'z'; map }
                 map = next
                 c()
             }
-            assert t4([a: '1'], new LinkedHashMap<String, CharSequence>()) == [a: 'x', b: 'y']
+            assert t4([a: '1'], new LinkedHashMap<String, CharSequence>()) == [a: 'x', b: 'y', c: 'z']
+
+            def t4b(Map<String, String> initial, Map<String, ? extends CharSequence> next) {
+                def map = initial
+                def c = { -> map.foo = null; map }
+                map = next
+                c()
+            }
+            assert t4b([a: '1'], [a: new StringBuilder('2')]) == [a: new StringBuilder('2'), foo: null]
+
+            class Box<T> {
+                T value
+            }
+            def t4c(Box<String> initial, Box<? super String> next) {
+                def box = initial
+                def c = { -> box.value = 'ok'; box.value }
+                box = next
+                c()
+            }
+            assert t4c(new Box<String>(value: 'a'), new Box<CharSequence>(value: new StringBuilder('b'))) == 'ok'
 
             def t5(List<String> initial, List<? extends CharSequence> next) {
                 def list = initial
