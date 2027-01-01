@@ -68,6 +68,7 @@ import static org.codehaus.groovy.ast.ClassHelper.GROOVY_INTERCEPTABLE_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.OBJECT_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.boolean_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.double_TYPE;
+import static org.codehaus.groovy.ast.ClassHelper.float_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.int_TYPE;
 import static org.codehaus.groovy.ast.ClassHelper.isPrimitiveType;
 import static org.codehaus.groovy.ast.ClassHelper.long_TYPE;
@@ -81,6 +82,7 @@ import static org.codehaus.groovy.classgen.asm.BinaryExpressionMultiTypeDispatch
 import static org.codehaus.groovy.classgen.asm.BinaryExpressionMultiTypeDispatcher.typeMapKeyNames;
 import static org.codehaus.groovy.ast.ClassHelper.isBigDecimalType;
 import static org.codehaus.groovy.ast.ClassHelper.isPrimitiveBoolean;
+import static org.codehaus.groovy.transform.stc.StaticTypesMarker.FLOAT_MATH;
 import static org.objectweb.asm.Opcodes.ACC_FINAL;
 import static org.objectweb.asm.Opcodes.GETSTATIC;
 import static org.objectweb.asm.Opcodes.GOTO;
@@ -817,6 +819,10 @@ public class OptimizingStatementWriter extends StatementWriter {
                             opt.chainShouldOptimize(true);
                         }
                 }
+            }
+
+            if (resultType == double_TYPE && expression.getNodeMetaData(FLOAT_MATH) != null) {
+                resultType = float_TYPE;
             }
 
             if (resultType != null) {
