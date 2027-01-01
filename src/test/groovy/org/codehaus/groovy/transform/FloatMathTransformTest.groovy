@@ -28,7 +28,7 @@ import static groovy.test.GroovyAssert.assertScript
 import static groovy.test.GroovyAssert.shouldFail
 
 /**
- * Tests for the {@link groovy.transform.FloatMath} annotation.
+ * Tests for the {@code @FloatMath} annotation.
  */
 final class FloatMathTransformTest extends AbstractBytecodeTestCase {
 

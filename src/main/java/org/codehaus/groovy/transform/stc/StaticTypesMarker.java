@@ -76,6 +76,6 @@ public enum StaticTypesMarker {
     SWITCH_EXHAUSTIVE,
     /** GROOVY-12511: on a method call, an operator or a method pointer or reference whose selected method is not a member of the receiver but one of an enclosing instance of it, the receiver type that the method was selected for: the method is called on, or the reference made to, that enclosing instance, as dynamic Groovy does */
     ENCLOSING_INSTANCE_OF_RECEIVER,
-    /** marks a {@code BinaryExpression} whose primitive operands are converted to {@code float}, as in Java, see {@link groovy.transform.FloatMath} */
+    /** marks a {@code BinaryExpression} whose primitive operands are converted to {@code float}, as in Java, see {@code @FloatMath} */
     FLOAT_MATH
 }
