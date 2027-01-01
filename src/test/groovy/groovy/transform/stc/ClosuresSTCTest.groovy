@@ -1363,6 +1363,238 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
         '''
     }
 
+    // GROOVY-12821
+    @Test
+    void testClosureSharedVariable26() {
+        [
+            "list << new StringBuilder('zz')": 'leftShift',
+            "list.add(new StringBuilder('zz'))": '#add(',
+            "list[0] = new StringBuilder('zz')": 'putAt',
+            "list << 'ok'": 'leftShift',
+        ].each { write, member ->
+            shouldFailWithMessages """
+                def t(List<String> initial, List<? extends CharSequence> next) {
+                    def list = initial
+                    def c = { -> $write; list }
+                    def r = c()
+                    list = next
+                    r
+                }
+            """, "Cannot call ", member
+        }
+
+        shouldFailWithMessages '''
+            def t(List<? extends CharSequence> initial, List<CharSequence> next) {
+                def list = initial
+                list = next
+                def c = { -> list << new StringBuilder('zz'); list }
+                list = initial
+                c()
+            }
+        ''', 'Cannot call ', 'leftShift'
+
+        for (type in ['List', 'List<?>', 'ArrayList', 'ArrayList<?>']) {
+            [
+                'list << 42': 'leftShift',
+                'list.add(42)': '#add(',
+                'list[0] = 42': 'putAt',
+                "list << 'ok'": 'leftShift',
+            ].each { write, member ->
+                shouldFailWithMessages """
+                    def t(List<String> initial, $type next) {
+                        def list = initial
+                        def c = { -> $write; list }
+                        def r = c()
+                        list = next
+                        r
+                    }
+                """, 'Cannot call ', member
+            }
+        }
+
+        shouldFailWithMessages '''
+            def t(List initial, List<String> next) {
+                def list = initial
+                def c = { -> list << 42; list }
+                list = next
+                c()
+            }
+        ''', 'Cannot call ', 'leftShift'
+
+        [
+            'list << 42': 'leftShift',
+            'list.add(42)': '#add(',
+            'list[0] = 42': 'putAt',
+            "list << new StringBuilder('zz')": 'leftShift',
+        ].each { write, member ->
+            shouldFailWithMessages """
+                def t(List<String> initial, List<? super String> next) {
+                    def list = initial
+                    def c = { -> $write; list }
+                    def r = c()
+                    list = next
+                    r
+                }
+            """, 'Cannot call ', member
+        }
+
+        for (write in ["list << 'ok'", 'list << 42']) {
+            shouldFailWithMessages """
+                def t(List<String> initial, List<? super Integer> next) {
+                    def list = initial
+                    def c = { -> $write; list }
+                    def r = c()
+                    list = next
+                    r
+                }
+            """, 'Cannot call ', 'leftShift'
+        }
+
+        for (write in ["list << new StringBuilder('zz')", "list << 'ok'"]) {
+            shouldFailWithMessages """
+                def t(List<String> initial, List<StringBuilder> next) {
+                    def list = initial
+                    def c = { -> $write; list }
+                    def r = c()
+                    list = next
+                    r
+                }
+            """, 'Cannot call ', 'leftShift'
+        }
+
+        for (type in ['Map<String, ? extends CharSequence>', 'Map<String, StringBuilder>', 'Map<String, Object>', 'Map']) {
+            [
+                "map['a'] = new StringBuilder('zz')": 'putAt',
+                "map.put('a', new StringBuilder('zz'))": '#put(',
+            ].each { write, member ->
+                shouldFailWithMessages """
+                    def t(Map<String, String> initial, $type next) {
+                        def map = initial
+                        def c = { -> $write; map }
+                        def r = c()
+                        map = next
+                        r
+                    }
+                """, 'Cannot call ', member
+            }
+        }
+
+        shouldFailWithMessages '''
+            def t(List<List<String>> initial, List<List<? extends CharSequence>> next) {
+                def nested = initial
+                def c = { -> nested[0] << new StringBuilder('zz'); nested }
+                def r = c()
+                nested = next
+                r
+            }
+        ''', 'Cannot call ', 'leftShift'
+
+        shouldFailWithMessages '''
+            def t(List<List<String>> initial, List<List> next) {
+                def nested = initial
+                def c = { -> nested[0] << 42; nested }
+                def r = c()
+                nested = next
+                r
+            }
+        ''', 'Cannot call ', 'leftShift'
+
+        shouldFailWithMessages '''
+            def t() {
+                def list = []
+                def c = { -> list << 'bad'; list }
+                def r = c()
+                list = [2]
+                r
+            }
+        ''', 'Cannot call ', 'leftShift'
+
+        shouldFailWithMessages '''
+            class Box<T> {
+                T value
+                void set(T v) { value = v }
+            }
+            def t(Box<String> initial, Box<? extends CharSequence> next) {
+                def box = initial
+                def c = { -> box.set(new StringBuilder('zz')); box }
+                def r = c()
+                box = next
+                r
+            }
+        ''', 'Cannot call ', '#set('
+    }
+
+    // GROOVY-12821
+    @Test
+    void testClosureSharedVariable27() {
+        assertScript '''
+            def t1(List<String> initial, List<? super String> next) {
+                def list = initial
+                def c = { -> list << 'a'; list.add('b'); list[0] = 'c'; list }
+                def r1 = c()
+                list = next
+                def r2 = c()
+                [r1, r2]
+            }
+            assert t1(['x'], new ArrayList<CharSequence>(['y'])) == [['c', 'a', 'b'], ['c', 'a', 'b']]
+
+            def t2(List<CharSequence> initial, List<? super String> next) {
+                def list = initial
+                def c = { -> list << 'ok'; list }
+                list = next
+                c()
+            }
+            assert t2([new StringBuilder('a')], new ArrayList<Object>()) == ['ok']
+
+            def t3(List<String> initial, List<? super CharSequence> next) {
+                def list = initial
+                def c = { -> list << 'ok'; list }
+                list = next
+                c()
+            }
+            assert t3(['a'], new ArrayList<Object>()) == ['ok']
+
+            def t4(Map<String, String> initial, Map<String, ? super String> next) {
+                def map = initial
+                def c = { -> map['a'] = 'x'; map.put('b', 'y'); map }
+                map = next
+                c()
+            }
+            assert t4([a: '1'], new LinkedHashMap<String, CharSequence>()) == [a: 'x', b: 'y']
+
+            def t5(List<String> initial, List<? extends CharSequence> next) {
+                def list = initial
+                def c = { -> [list[0].length(), list.get(0).length(), list*.length(), list.collect { it.length() }] }
+                list = next
+                c()
+            }
+            assert t5(['a'], [new StringBuilder('abc')]) == [3, 3, [3], [3]]
+
+            def t6(List<List<String>> initial, List<List<? extends CharSequence>> next) {
+                def nested = initial
+                def c = { -> nested[0][0].length() }
+                nested = next
+                c()
+            }
+            assert t6([['a']], [[new StringBuilder('abcd')]]) == 4
+        '''
+
+        assertScript '''
+            package test
+
+            interface Labelled { String label() }
+            class First implements Labelled { String label() { 'first' } }
+            class Second implements Labelled { String label() { 'second' } }
+            def t() {
+                def list = [new First()]
+                def c = { -> [list.get(0).label(), list*.label(), list.collect { it.label() }] }
+                list = [new Second()]
+                c()
+            }
+            assert t() == ['second', ['second'], ['second']]
+        '''
+    }
+
     // GROOVY-10052
     @Test
     void testNotClosureSharedVariable() {

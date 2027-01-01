@@ -269,6 +269,7 @@ import static org.codehaus.groovy.ast.ClassHelper.isWrapperInteger;
 import static org.codehaus.groovy.ast.ClassHelper.isWrapperLong;
 import static org.codehaus.groovy.ast.ClassHelper.isWrapperShort;
 import static org.codehaus.groovy.ast.ClassHelper.long_TYPE;
+import static org.codehaus.groovy.ast.ClassHelper.makeWithoutCaching;
 import static org.codehaus.groovy.ast.ClassHelper.short_TYPE;
 import static org.codehaus.groovy.ast.tools.ClosureUtils.getParametersSafe;
 import static org.codehaus.groovy.ast.tools.ClosureUtils.getResolveStrategyName;
@@ -385,6 +386,7 @@ import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isPara
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isPowerOperator;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isShiftOperation;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isTraitSelf;
+import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isUnboundedWildcard;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isUsingGenericsOrIsArrayUsingGenerics;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.isWildcardLeftHandSide;
 import static org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport.missesGenericsTypes;
@@ -5524,7 +5526,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         private static final Object[] RESULTS = {INFERRED_TYPE, DECLARATION_INFERRED_TYPE, INFERRED_RETURN_TYPE, READONLY_PROPERTY,
             DIRECT_METHOD_CALL_TARGET, IMPLICIT_RECEIVER, PV_FIELDS_ACCESS, PV_FIELDS_MUTATION, DYNAMIC_RESOLUTION, SUPER_MOP_METHOD_REQUIRED,
             PARAMETER_TYPE, COMPOUND_ASSIGN_TARGET, ENCLOSING_INSTANCE_OF_RECEIVER, StaticCompilationMetadataKeys.BINARY_EXP_TARGET,
-            StaticCompilationMetadataKeys.PROPERTY_OWNER, StaticCompilationMetadataKeys.RECEIVER_OF_DYNAMIC_PROPERTY, StaticCompilationMetadataKeys.COMPONENT_TYPE};
+            StaticCompilationMetadataKeys.PROPERTY_OWNER, StaticCompilationMetadataKeys.RECEIVER_OF_DYNAMIC_PROPERTY,
+            StaticCompilationMetadataKeys.COMPONENT_TYPE, StaticCompilationMetadataKeys.EXTENSION_PROPERTY_GETTER};
 
         private static void remove(final ASTNode node) {
             if (node instanceof MethodCallExpression call && call.getMethodTarget() != null
@@ -5545,7 +5548,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         @Override public void visitMethodCallExpression(final MethodCallExpression e) { remove(e); super.visitMethodCallExpression(e); }
         @Override public void visitStaticMethodCallExpression(final StaticMethodCallExpression e) { remove(e); super.visitStaticMethodCallExpression(e); }
         @Override public void visitConstructorCallExpression(final ConstructorCallExpression e) { remove(e); super.visitConstructorCallExpression(e); }
-        @Override public void visitBinaryExpression(final BinaryExpression e) { remove(e); super.visitBinaryExpression(e); }
+        @Override public void visitBinaryExpression(final BinaryExpression e) {
+            while (e.getRightExpression() instanceof CastExpression cast && cast.getNodeMetaData(MAP_VALUE_CONVERSION) != null) {
+                e.setRightExpression(cast.getExpression());
+            }
+            remove(e);
+            super.visitBinaryExpression(e);
+        }
         @Override public void visitTernaryExpression(final TernaryExpression e) { remove(e); super.visitTernaryExpression(e); }
         @Override public void visitShortTernaryExpression(final ElvisOperatorExpression e) { remove(e); super.visitShortTernaryExpression(e); }
         @Override public void visitPostfixExpression(final PostfixExpression e) { remove(e); super.visitPostfixExpression(e); }
@@ -5647,6 +5656,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private static boolean sameSharedType(final ClassNode a, final ClassNode b) {
         if (a == b) return true;
         if (b == null) return false;
+        if (a.isArray() || b.isArray()) {
+            return a.isArray() && b.isArray() && sameSharedType(a.getComponentType(), b.getComponentType());
+        }
         if (a instanceof WideningCategories.LowestUpperBoundClassNode) {
             if (!(b instanceof WideningCategories.LowestUpperBoundClassNode)
                     || !sameSharedType(a.getUnresolvedSuperClass(), b.getUnresolvedSuperClass())) return false;
@@ -5657,55 +5669,198 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             }
             return true;
         }
-        if (a.redirect() != b.redirect() || a.isGenericsPlaceHolder() || b.isGenericsPlaceHolder()
-                || a.getOuterClassType() != b.getOuterClassType()) return false;
+        if (a.redirect() != b.redirect() || a.isGenericsPlaceHolder() || b.isGenericsPlaceHolder()) return false;
+        if (a.getOuterClassType() != b.getOuterClassType()
+                && (a.getOuterClassType() == null || !sameSharedType(a.getOuterClassType(), b.getOuterClassType()))) return false;
         GenericsType[] x = a.getGenericsTypes(), y = b.getGenericsTypes();
         if (x == y) return true;
         if (x == null || y == null || x.length != y.length) return false;
         for (int i = 0; i < x.length; i += 1) {
-            if (x[i] == y[i]) continue;
-            if (x[i].isWildcard() || y[i].isWildcard() || x[i].isPlaceholder() || y[i].isPlaceholder()
-                    || !sameSharedType(x[i].getType(), y[i].getType())) return false;
+            if (!sameSharedGenericsType(x[i], y[i])) return false;
+        }
+        return true;
+    }
+
+    private static boolean sameSharedGenericsType(final GenericsType a, final GenericsType b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.isPlaceholder() || b.isPlaceholder()) return false;
+        if (a.isWildcard() != b.isWildcard()) return false;
+        if (!a.isWildcard()) return sameSharedType(a.getType(), b.getType());
+        ClassNode al = a.getLowerBound(), bl = b.getLowerBound();
+        if ((al == null) != (bl == null)) return false;
+        if (al != null) return sameSharedType(al, bl);
+        boolean aUnbounded = isUnboundedWildcard(a), bUnbounded = isUnboundedWildcard(b);
+        if (aUnbounded || bUnbounded) return aUnbounded && bUnbounded;
+        ClassNode[] au = a.getUpperBounds(), bu = b.getUpperBounds();
+        if (au == null || bu == null || au.length != bu.length) return false;
+        for (int i = 0; i < au.length; i += 1) {
+            if (!sameSharedType(au[i], bu[i])) return false;
         }
         return true;
     }
 
     /**
      * Returns the common type of the types of the values assigned to a variable, or {@code null} if they
-     * are one type. Types of one class whose type arguments differ give that class with, for each type
-     * argument, the common type of those arguments: {@code ArrayList<Sub1>} and {@code ArrayList<Sub2>}
-     * give {@code ArrayList<Base>}, which the values the variable holds may be read as.
+     * are one type. Types of one class whose type arguments differ give that class with wildcard type
+     * arguments that preserve readable or writable bounds without allowing unsound writes: e.g.
+     * {@code ArrayList<Sub1>} and {@code ArrayList<Sub2>} give {@code ArrayList<? extends Base>},
+     * {@code List<String>} and {@code List<? super String>} give {@code List<? super String>}, and
+     * mixing a parameterized type with a raw type gives unbounded wildcards {@code List<?>}.
      */
     private static ClassNode commonTypeOfAssignments(final List<ClassNode> types) {
-        if (types.stream().distinct().count() > 1) return lowestUpperBound(types);
+        if (types.stream().distinct().count() > 1) {
+            ClassNode lub = lowestUpperBound(types);
+            return types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments) ? wildcardRawType(lub) : lub;
+        }
         ClassNode first = types.get(0);
         GenericsType[] generics = first.getGenericsTypes();
         if (generics == null || generics.length == 0) {
-            return types.stream().anyMatch(t -> t.getGenericsTypes() != null && t.getGenericsTypes().length > 0)
-                    ? first.getPlainNodeReference() : null;
+            return types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments)
+                    ? wildcardRawType(first) : null;
         }
         GenericsType[] common = new GenericsType[generics.length];
         boolean differ = false;
         for (int i = 0; i < generics.length; i += 1) {
-            List<ClassNode> arguments = new ArrayList<>(types.size());
+            List<GenericsType> typeArguments = new ArrayList<>(types.size());
             for (ClassNode type : types) {
-                GenericsType[] typeArguments = type.getGenericsTypes();
-                if (typeArguments == null || typeArguments.length == 0) return first.getPlainNodeReference();
-                if (typeArguments.length != generics.length || typeArguments[i].isPlaceholder()) return null;
-                arguments.add(getCombinedBoundType(typeArguments[i]));
+                GenericsType[] args = type.getGenericsTypes();
+                if (args == null || args.length == 0) {
+                    return types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments)
+                            ? wildcardRawType(first.getPlainNodeReference()) : null;
+                }
+                if (args.length != generics.length || args[i].isPlaceholder()) return null;
+                typeArguments.add(args[i]);
             }
-            ClassNode argument = commonTypeOfAssignments(arguments);
-            if (argument == null) {
-                argument = arguments.get(0);
-            } else {
-                differ = true;
+            GenericsType argument = commonTypeArgument(typeArguments);
+            for (GenericsType original : typeArguments) {
+                if (!sameSharedGenericsType(original, argument)) {
+                    differ = true;
+                    break;
+                }
             }
-            common[i] = new GenericsType(argument);
+            common[i] = argument;
         }
         if (!differ) return null;
         ClassNode type = first.getPlainNodeReference();
         type.setGenericsTypes(common);
         return type;
+    }
+
+    private static GenericsType commonTypeArgument(final List<GenericsType> typeArguments) {
+        boolean anyWildcard = false;
+        boolean anyLowerBound = false;
+        boolean anyUpperOnlyWildcard = false;
+        for (GenericsType gt : typeArguments) {
+            if (gt.isWildcard()) {
+                anyWildcard = true;
+                if (gt.getLowerBound() != null) {
+                    anyLowerBound = true;
+                } else {
+                    anyUpperOnlyWildcard = true;
+                }
+            }
+        }
+        if (anyLowerBound) {
+            if (anyUpperOnlyWildcard) return GenericsUtils.buildWildcardType(OBJECT_TYPE);
+            ClassNode lower = commonLowerBound(typeArguments);
+            return lower != null ? lowerBoundedWildcard(lower) : GenericsUtils.buildWildcardType(OBJECT_TYPE);
+        }
+        List<ClassNode> upperBounds = new ArrayList<>(typeArguments.size());
+        for (GenericsType gt : typeArguments) {
+            upperBounds.add(readableBound(gt));
+        }
+        ClassNode common = commonTypeOfAssignments(upperBounds);
+        if (common == null) {
+            return anyWildcard ? GenericsUtils.buildWildcardType(upperBounds.get(0)) : typeArguments.get(0);
+        }
+        if (!anyUpperOnlyWildcard && isObjectType(common)) {
+            ClassNode lower = commonLowerBound(typeArguments);
+            if (lower != null && !isObjectType(lower)) return lowerBoundedWildcard(lower);
+        }
+        return GenericsUtils.buildWildcardType(common);
+    }
+
+    private static ClassNode commonLowerBound(final List<GenericsType> typeArguments) {
+        ClassNode lower = null;
+        for (GenericsType gt : typeArguments) {
+            ClassNode bound = gt.isWildcard() ? gt.getLowerBound() : gt.getType();
+            if (lower == null) {
+                lower = bound;
+            } else if (isSubtypeForLowerBound(lower, bound)) {
+                // lower is already a subtype of bound
+            } else if (isSubtypeForLowerBound(bound, lower)) {
+                lower = bound;
+            } else {
+                return null;
+            }
+        }
+        return lower;
+    }
+
+    private static GenericsType lowerBoundedWildcard(final ClassNode lower) {
+        GenericsType wildcard = new GenericsType(makeWithoutCaching("?"), null, lower);
+        wildcard.getType().setRedirect(OBJECT_TYPE);
+        wildcard.setWildcard(true);
+        return wildcard;
+    }
+
+    private static ClassNode readableBound(final GenericsType gt) {
+        if (gt.isWildcard()) {
+            if (gt.getLowerBound() != null || isUnboundedWildcard(gt)) return OBJECT_TYPE;
+            return getCombinedBoundType(gt);
+        }
+        return gt.getType();
+    }
+
+    private static boolean isSubtypeForLowerBound(final ClassNode sub, final ClassNode sup) {
+        if (sameSharedType(sub, sup)) return true;
+        if (sub == null || sup == null || !implementsInterfaceOrIsSubclassOf(sub, sup)) return false;
+        GenericsType[] supArgs = sup.getGenericsTypes();
+        if (supArgs != null && supArgs.length > 0) {
+            ClassNode viewed = sub.equals(sup) ? sub : GenericsUtils.parameterizeType(sub, sup);
+            GenericsType[] subArgs = viewed.getGenericsTypes();
+            if (subArgs == null || subArgs.length != supArgs.length) return false;
+            return GenericsUtils.buildWildcardType(sup).isCompatibleWith(viewed)
+                    && !hasIncompatibleGenerics(sup, viewed);
+        }
+        return true;
+    }
+
+    private static boolean hasConcreteTypeArguments(final ClassNode type) {
+        GenericsType[] gts = type.getGenericsTypes();
+        if (gts == null || gts.length == 0) return false;
+        for (GenericsType gt : gts) {
+            if (!gt.isPlaceholder()) return true;
+        }
+        return false;
+    }
+
+    private static ClassNode wildcardRawType(final ClassNode type) {
+        if (type == null || type.isArray() || type.isGenericsPlaceHolder()) return type;
+        if (type instanceof WideningCategories.LowestUpperBoundClassNode) {
+            ClassNode superClass = wildcardRawType(type.getUnresolvedSuperClass());
+            ClassNode[] interfaces = type.getInterfaces();
+            ClassNode[] updated = null;
+            for (int i = 0; i < interfaces.length; i += 1) {
+                ClassNode next = wildcardRawType(interfaces[i]);
+                if (next != interfaces[i]) {
+                    if (updated == null) updated = interfaces.clone();
+                    updated[i] = next;
+                }
+            }
+            if (superClass == type.getUnresolvedSuperClass() && updated == null) return type;
+            return new WideningCategories.LowestUpperBoundClassNode(type.getUnresolvedName(), superClass, updated != null ? updated : interfaces);
+        }
+        if (hasConcreteTypeArguments(type)) return type;
+        GenericsType[] declared = type.redirect().getGenericsTypes();
+        if (declared == null || declared.length == 0) return type;
+        GenericsType[] wildcards = new GenericsType[declared.length];
+        for (int i = 0; i < declared.length; i += 1) {
+            wildcards[i] = GenericsUtils.buildWildcardType(OBJECT_TYPE);
+        }
+        ClassNode parameterized = type.getPlainNodeReference();
+        parameterized.setGenericsTypes(wildcards);
+        return parameterized;
     }
 
     /**
