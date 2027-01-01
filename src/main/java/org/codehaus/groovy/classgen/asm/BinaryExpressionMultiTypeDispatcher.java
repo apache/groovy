@@ -49,6 +49,7 @@ import static org.codehaus.groovy.syntax.TokenUtil.removeAssignment;
 import static org.codehaus.groovy.syntax.Types.DIVIDE;
 import static org.codehaus.groovy.syntax.Types.LEFT_SHIFT;
 import static org.codehaus.groovy.syntax.Types.LEFT_SQUARE_BRACKET;
+import static org.codehaus.groovy.syntax.Types.REMAINDER;
 import static org.codehaus.groovy.syntax.Types.RIGHT_SHIFT;
 import static org.codehaus.groovy.syntax.Types.RIGHT_SHIFT_UNSIGNED;
 
@@ -307,6 +308,17 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         simulationSuccess = simulationSuccess && bew.arraySet(true);
         if (!simulationSuccess) return false;
 
+        ClassNode operandType = leftType;
+        if (operation == REMAINDER) {
+            // narrowing the right operand first could change the remainder
+            ClassNode rightType = controller.getTypeChooser().resolveType(binExp.getRightExpression(), current);
+            operandType = bew.getNormalOpResultType();
+            if (!leftType.equals(rightType)
+                    && !operandType.equals(binExpWriter[getOperandConversionType(leftType, rightType)].getNormalOpResultType())) {
+                return false;
+            }
+        }
+
         AsmClassGenerator acg = controller.getAcg();
         OperandStack operandStack = controller.getOperandStack();
         CompileStack compileStack = controller.getCompileStack();
@@ -346,7 +358,7 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         if (! (bew instanceof BinaryObjectExpressionHelper)) {
             // in primopts we convert to the left type for supported binary operations;
             // the distance of a shift is always an int
-            operandStack.doGroovyCast(isShiftOperation(operation) ? int_TYPE : leftType);
+            operandStack.doGroovyCast(isShiftOperation(operation) ? int_TYPE : operandType);
         }
         bew.write(operation, false);
 
