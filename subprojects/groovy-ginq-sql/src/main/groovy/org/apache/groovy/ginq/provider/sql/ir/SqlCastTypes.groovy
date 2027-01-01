@@ -21,8 +21,6 @@ package org.apache.groovy.ginq.provider.sql.ir
 import groovy.transform.CompileStatic
 import org.apache.groovy.lang.annotation.Incubating
 
-import java.util.Locale
-
 /**
  * Whitelist of SQL types accepted by {@code cast(expr, 'TYPE')}.
  * The canonical form is safe to splice into SQL text: letters, digits,

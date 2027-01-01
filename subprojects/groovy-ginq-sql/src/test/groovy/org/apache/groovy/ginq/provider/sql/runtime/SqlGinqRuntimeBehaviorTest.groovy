@@ -20,8 +20,8 @@ package org.apache.groovy.ginq.provider.sql.runtime
 
 import groovy.sql.Sql
 import org.apache.groovy.ginq.provider.collection.runtime.Queryable
-import org.h2.jdbcx.JdbcDataSource
 import org.apache.groovy.ginq.provider.sql.GinqSqlTestSupport
+import org.h2.jdbcx.JdbcDataSource
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test

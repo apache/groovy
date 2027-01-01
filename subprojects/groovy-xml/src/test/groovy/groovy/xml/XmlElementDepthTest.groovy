@@ -21,6 +21,8 @@ package groovy.xml
 import org.junit.jupiter.api.Test
 import org.xml.sax.SAXException
 
+import javax.xml.stream.XMLStreamException
+
 import static groovy.test.GroovyAssert.shouldFail
 import static org.junit.jupiter.api.Assertions.assertEquals
 import static org.junit.jupiter.api.Assertions.assertTrue
@@ -106,6 +108,42 @@ class XmlElementDepthTest {
     void testPropertyValueOfZeroRestoresUnlimitedDepth() {
         withLimit(0) {
             assertEquals('', new XmlSlurper().parseText(nested(DEFAULT + 500)).text())
+        }
+    }
+
+    private static List streamed(String xml) {
+        XmlUtil.streamElements(new StringReader(xml), 'a').withCloseable { it.toList() }
+    }
+
+    private static int eventCount(String xml) {
+        XmlUtil.events(new StringReader(xml)).withCloseable { it.count() as int }
+    }
+
+    // GROOVY-12910
+    @Test
+    void testStreamElementsAcceptsADocumentAtTheDefaultBound() {
+        assertEquals(1, streamed(nested(DEFAULT)).size())
+        assertEquals(DEFAULT * 2 + 2, eventCount(nested(DEFAULT)))
+    }
+
+    // GROOVY-12910
+    @Test
+    void testStreamElementsRejectsADocumentPastTheBound() {
+        def e = shouldFail(XMLStreamException) { streamed(nested(DEFAULT + 1)) }
+        assertTrue(e.message.contains('maxElementDepth'), e.message)
+        e = shouldFail(XMLStreamException) { eventCount(nested(DEFAULT + 1)) }
+        assertTrue(e.message.contains('maxElementDepth'), e.message)
+    }
+
+    // GROOVY-12910
+    @Test
+    void testStreamElementsBoundIsConfigurableByTheStandardJaxpProperty() {
+        withLimit(10) {
+            assertEquals(1, streamed(nested(10)).size())
+            shouldFail(XMLStreamException) { streamed(nested(11)) }
+        }
+        withLimit(0) {
+            assertEquals(1, streamed(nested(DEFAULT + 500)).size())
         }
     }
 

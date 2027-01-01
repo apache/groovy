@@ -32,6 +32,30 @@ the most basic, simple code execution to the most complete, integrating caching 
 TIP: All the examples written in this section are using Groovy, but the same integration mechanisms can be used from
 Java.
 
+`Eval`, `GroovyShell`, `GroovyClassLoader` and `GroovyScriptEngine`, described first below, are built on one another.
+The questions in the following figure, drawn from what this section says about each, point to the one that suits a task:
+
+.Choosing between Eval, GroovyShell, GroovyClassLoader and GroovyScriptEngine
+[plantuml, IntegrationChoice, svg, opts=inline, alt="A flowchart. To evaluate a short expression with at most three bound values, use Eval, which is built on GroovyShell. Otherwise, to reload scripts when they or the scripts they use change, use GroovyScriptEngine, which is built on GroovyClassLoader. Otherwise, to load classes rather than run scripts, use GroovyClassLoader. Otherwise use GroovyShell, which runs scripts and shares data with them through a Binding, and is built on GroovyClassLoader."]
+....
+!pragma layout smetana
+!pragma useVerticalIf on
+start
+if (a short expression, with at\nmost three bound values?) then (yes)
+  :**Eval**\nbuilt on GroovyShell; <<good>>
+  detach
+elseif (reload scripts when they or\nthe scripts they use change?) then (yes)
+  :**GroovyScriptEngine**\nbuilt on GroovyClassLoader; <<good>>
+  detach
+elseif (load classes, rather\nthan run scripts?) then (yes)
+  :**GroovyClassLoader**; <<good>>
+  detach
+else (no)
+endif
+:**GroovyShell**\nruns scripts, sharing data\nthrough a Binding;\nbuilt on GroovyClassLoader; <<good>>
+detach
+....
+
 [[integ-eval]]
 === Eval
 

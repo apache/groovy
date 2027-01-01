@@ -28,7 +28,6 @@ import org.codehaus.groovy.ast.expr.ClosureExpression
 import org.codehaus.groovy.ast.expr.Expression
 import org.codehaus.groovy.ast.stmt.Statement
 
-import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.isGenerated
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX
 import static org.codehaus.groovy.ast.tools.GeneralUtils.classX
 
@@ -105,8 +104,9 @@ class ThreadInterruptibleASTTransformation extends AbstractInterruptibleASTTrans
      */
     @Override
     void visitMethod(MethodNode method) {
+        if (isDisabled(method, TYPE)) return
         if (checkOnMethodStart && !method.isAbstract() && !method.isSynthetic()
-                && !(method.getDeclaringClass().isRecord() && isGenerated(method))) {
+                && !isUncheckedRecordMethod(method)) {
             Statement code = method.code
             method.code = wrapBlock(code)
         }

@@ -39,6 +39,7 @@ import org.apache.groovy.mcp.McpServerConfig;
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -72,6 +73,13 @@ public final class EngineBridge {
     private final GroovyLanguageEngine engine;
     private final McpServerConfig config;
     private final PathPolicy paths;
+    /** Buffers opened from a {@code path}, which follow the file on disk. */
+    private final Set<URI> files = new LinkedHashSet<>();
+    /** Whether {@link #SNIPPET} is open for a {@code text} that came without a {@code uri}. */
+    private boolean unnamedSnippet;
+    /** The length of each open buffer, for the caps on open buffers. */
+    private final Map<URI, Integer> lengths = new LinkedHashMap<>();
+    private long openChars;
 
     /**
      * @param engine session owned by the server
@@ -352,18 +360,55 @@ public final class EngineBridge {
     }
 
     /**
-     * Drops a buffer. Does not delete a file.
+     * Drops a buffer, or every buffer. Does not delete a file. A file that
+     * is gone from disk can still be closed by the URI it was reported under.
      *
      * @param args tool arguments
      * @return whether a buffer was open
      */
     public Map<String, Object> close(final ArgumentMap args) {
-        URI uri = existingUri(args.requiredString("uri"));
+        boolean all = args.optionalBoolean("all", false);
+        if (all && args.has("uri")) {
+            throw new ToolFailure("pass uri or all, not both");
+        }
+        if (all) {
+            boolean open = !lengths.isEmpty();
+            for (URI uri : List.copyOf(lengths.keySet())) {
+                engine.dropBuffer(uri);
+                dropped(uri);
+            }
+            files.clear();
+            unnamedSnippet = false;
+            engine.compileNow();
+            return ordered("closed", open);
+        }
+        if (!args.has("uri")) {
+            throw new ToolFailure("uri or all is required");
+        }
+        String text = args.requiredString("uri");
+        URI given = parseUri(text);
+        URI uri = files.contains(given) ? given : existingUri(text);
         boolean open = engine.isOpen(uri);
         if (open) {
+            files.remove(uri);
             engine.closeBuffer(uri);
+            dropped(uri);
         }
         return ordered("closed", open);
+    }
+
+    /**
+     * @return how many buffers are open
+     */
+    public int openBuffers() {
+        return lengths.size();
+    }
+
+    /**
+     * @return the UTF-16 length of all open buffers together
+     */
+    public long openChars() {
+        return openChars;
     }
 
     private List<Map<String, Object>> siteMaps(final List<Site> sites) {
@@ -386,6 +431,10 @@ public final class EngineBridge {
         return page("changes", maps, EDIT_CAP);
     }
 
+    /**
+     * Opens the source a call gives, and brings the other buffers up to
+     * date before the compile they share.
+     */
     private URI openForQuery(final ArgumentMap args, final boolean required) {
         boolean text = args.has("text");
         boolean path = args.has("path");
@@ -402,24 +451,124 @@ public final class EngineBridge {
                 throw new ToolFailure("text exceeds the source limit");
             }
             URI id = uri ? bufferUri(args.requiredString("uri")) : SNIPPET;
-            return engine.openBuffer(id, "groovy", source);
+            reloadFiles(null);
+            leaveSnippet(id);
+            admit(id, source.length());
+            unnamedSnippet = !uri;
+            return opened(id, "groovy", source);
         }
         if (path) {
             PathPolicy.SourceFile file = paths.readFile(args.requiredString("path"), config.maxSourceChars());
             String language = Uris.isJavaFileName(file.path().getFileName().toString()) ? "java" : "groovy";
-            return engine.openBuffer(file.path().toUri(), language, file.text());
+            URI id = Uris.normalize(file.path().toUri());
+            reloadFiles(id);
+            leaveSnippet(id);
+            if (!files.contains(id)) {
+                admit(id, file.text().length());
+            }
+            files.add(id);
+            return opened(id, language, file.text());
         }
         if (uri) {
             URI id = existingUri(args.requiredString("uri"));
+            reloadFiles(null);
             if (!engine.isOpen(id)) {
                 throw new ToolFailure("uri is not open");
             }
+            leaveSnippet(id);
+            engine.compileNow();
             return id;
         }
         if (!required) {
+            reloadFiles(null);
+            engine.compileNow();
             return null;
         }
         throw new ToolFailure("text, path, or uri is required");
+    }
+
+    /**
+     * Reads the files that are open again, so a query does not answer from
+     * text that is no longer on disk. A file that can no longer be read
+     * under the rules for {@code path} is dropped.
+     *
+     * @param current a file the caller has just read, or {@code null}
+     */
+    private void reloadFiles(final URI current) {
+        for (Iterator<URI> it = files.iterator(); it.hasNext(); ) {
+            URI uri = it.next();
+            if (uri.equals(current)) {
+                continue;
+            }
+            String text = textOnDisk(uri);
+            if (text == null) {
+                it.remove();
+                engine.dropBuffer(uri);
+                dropped(uri);
+            } else {
+                engine.updateBuffer(uri, text);
+                track(uri, text.length());
+            }
+        }
+    }
+
+    /**
+     * Refuses a buffer that would pass a cap on open buffers. A buffer that
+     * is already open counts as replaced. Nothing is evicted: a buffer the
+     * client thinks is open would otherwise go missing from the compile.
+     */
+    private void admit(final URI uri, final int length) {
+        Integer current = lengths.get(uri);
+        if (current == null && lengths.size() >= config.maxOpenBuffers()) {
+            throw new ToolFailure("too many open buffers (limit " + config.maxOpenBuffers()
+                    + "); close some with groovy_close");
+        }
+        long total = openChars - (current == null ? 0 : current) + length;
+        if (total > config.maxOpenChars()) {
+            throw new ToolFailure("open buffers would pass " + config.maxOpenChars()
+                    + " characters; close some with groovy_close");
+        }
+    }
+
+    private URI opened(final URI uri, final String language, final String text) {
+        URI result = engine.openBuffer(uri, language, text);
+        track(uri, text.length());
+        return result;
+    }
+
+    private void track(final URI uri, final int length) {
+        Integer previous = lengths.put(uri, length);
+        openChars += length - (previous == null ? 0 : previous);
+    }
+
+    private void dropped(final URI uri) {
+        Integer previous = lengths.remove(uri);
+        if (previous != null) {
+            openChars -= previous;
+        }
+    }
+
+    private String textOnDisk(final URI uri) {
+        try {
+            PathPolicy.SourceFile file = paths.readFile(Uris.toPath(uri).toString(), config.maxSourceChars());
+            // a symlink put in its place leads to another file
+            return uri.equals(Uris.normalize(file.path().toUri())) ? file.text() : null;
+        } catch (ToolFailure ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Drops the snippet a {@code text} without a {@code uri} opened once a
+     * call uses another source. The client gave it no name to keep it by,
+     * and its classes would clash with the file it was a draft of.
+     */
+    private void leaveSnippet(final URI next) {
+        if (unnamedSnippet && !SNIPPET.equals(next)) {
+            unnamedSnippet = false;
+            engine.dropBuffer(SNIPPET);
+            dropped(SNIPPET);
+        }
     }
 
     /**

@@ -539,6 +539,16 @@ contributing code, please treat documentation as part of the change:
   When you add an example, make it executable the same way — see any
   existing `.adoc` file under `subprojects/*/src/spec/doc/` for the
   pattern.
+- **Diagrams are PlantUML, inlined as SVG.** Write a diagram in the
+  AsciiDoc itself, as a `[plantuml, Name, svg, opts=inline, alt="..."]`
+  block, so it follows the reader's light or dark theme. Keep
+  PlantUML's default colours. For emphasis, give an element one of the
+  stereotypes `<<info>>`, `<<good>>`, `<<bad>>` or `<<accent>>`; the
+  comment in `src/spec/doc/assets/diagram/groovy.puml` says what each
+  is for. A new colour needs a matching rule in
+  `src/spec/doc/assets/css/theme.css`, or it will not change with the
+  theme. Give the alt text in words, since a screen reader reads it in
+  place of the picture.
 - **Documentation changes ship with the code.** If a pull request adds,
   changes, or removes user-visible behaviour, the relevant AsciiDoc and
   test examples should change in the same pull request. Reviewers will

@@ -28,6 +28,7 @@ import org.codehaus.groovy.ast.ClassNode;
 import org.codehaus.groovy.ast.FieldNode;
 import org.codehaus.groovy.ast.MethodNode;
 import org.codehaus.groovy.ast.ModuleNode;
+import org.codehaus.groovy.ast.PropertyNode;
 import org.codehaus.groovy.ast.expr.ClassExpression;
 import org.codehaus.groovy.ast.expr.ConstantExpression;
 import org.codehaus.groovy.ast.expr.DeclarationExpression;
@@ -45,6 +46,8 @@ import org.objectweb.asm.Opcodes;
 import java.util.Arrays;
 import java.util.List;
 
+import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.hasAnnotation;
+import static org.apache.groovy.ast.tools.AnnotatedNodeUtils.isGenerated;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX;
@@ -65,6 +68,7 @@ public abstract class AbstractInterruptibleASTTransformation extends ClassCodeVi
     protected static final String CHECK_METHOD_START_MEMBER = "checkOnMethodStart";
     private static final String APPLY_TO_ALL_CLASSES = "applyToAllClasses";
     private static final String APPLY_TO_ALL_MEMBERS = "applyToAllMembers";
+    private static final String ENABLED = "enabled";
     /**
      * Name of the annotation member that names the exception to throw.
      */
@@ -153,6 +157,9 @@ public abstract class AbstractInterruptibleASTTransformation extends ClassCodeVi
             internalError("Transformation called from wrong annotation: " + node.getClassNode().getName());
         }
 
+        // an annotation with enabled=false only marks its node to be left out
+        if (!getBooleanAnnotationParameter(node, ENABLED, true)) return;
+
         setupTransform(node);
 
         // should be limited to the current SourceUnit or propagated to the whole CompilationUnit
@@ -162,32 +169,71 @@ public abstract class AbstractInterruptibleASTTransformation extends ClassCodeVi
             if (tree != null) {
                 final List<ClassNode> classes = tree.getClasses();
                 for (ClassNode classNode : classes) {
-                    visitClass(classNode);
+                    visitClassUnlessDisabled(classNode);
                 }
             }
         } else if (annotatedNode instanceof ClassNode) {
             // only guard this particular class
-            this.visitClass((ClassNode) annotatedNode);
+            visitClassUnlessDisabled((ClassNode) annotatedNode);
         } else if (!applyToAllMembers && annotatedNode instanceof MethodNode) {
             this.visitMethod((MethodNode) annotatedNode);
-            this.visitClass(annotatedNode.getDeclaringClass());
+            visitClassUnlessDisabled(annotatedNode.getDeclaringClass());
         } else if (!applyToAllMembers && annotatedNode instanceof FieldNode) {
             this.visitField((FieldNode) annotatedNode);
-            this.visitClass(annotatedNode.getDeclaringClass());
+            visitClassUnlessDisabled(annotatedNode.getDeclaringClass());
         } else if (!applyToAllMembers && annotatedNode instanceof DeclarationExpression) {
             this.visitDeclarationExpression((DeclarationExpression) annotatedNode);
-            this.visitClass(annotatedNode.getDeclaringClass());
+            visitClassUnlessDisabled(annotatedNode.getDeclaringClass());
         } else {
             // only guard the script class
             if (tree != null) {
                 final List<ClassNode> classes = tree.getClasses();
                 for (ClassNode classNode : classes) {
                     if (classNode.isScript()) {
-                        visitClass(classNode);
+                        visitClassUnlessDisabled(classNode);
                     }
                 }
             }
         }
+    }
+
+    private void visitClassUnlessDisabled(final ClassNode node) {
+        if (!isDisabled(node, type())) visitClass(node);
+    }
+
+    /**
+     * Skips a field whose own annotation turns this transformation off.
+     */
+    @Override
+    public void visitField(final FieldNode node) {
+        if (!isDisabled(node, type())) super.visitField(node);
+    }
+
+    /**
+     * Skips a property whose own annotation turns this transformation off.
+     */
+    @Override
+    public void visitProperty(final PropertyNode node) {
+        if (!isDisabled(node, type())) super.visitProperty(node);
+    }
+
+    /**
+     * Skips a declaration whose own annotation turns this transformation off.
+     */
+    @Override
+    public void visitDeclarationExpression(final DeclarationExpression expression) {
+        if (!isDisabled(expression, type())) super.visitDeclarationExpression(expression);
+    }
+
+    /**
+     * Whether {@code node} carries an annotation of {@code type} with {@code enabled=false},
+     * which leaves the node out of the checks that another annotation of that type adds.
+     */
+    static boolean isDisabled(final AnnotatedNode node, final ClassNode type) {
+        for (AnnotationNode annotation : node.getAnnotations(type)) {
+            if (!getBooleanAnnotationParameter(annotation, ENABLED, true)) return true;
+        }
+        return false;
     }
 
     /**
@@ -303,5 +349,19 @@ public abstract class AbstractInterruptibleASTTransformation extends ClassCodeVi
     public final void visitWhileLoop(WhileStatement whileStatement) {
         visitLoop(whileStatement);
         super.visitWhileLoop(whileStatement);
+    }
+
+    /**
+     * Whether a method of a record goes without the check at its start. A native record's
+     * generated methods can be written as bytecode that ends the method, so nothing can go
+     * before it. A record's generated {@code copyWith}, like its constructors and accessors,
+     * only builds a value from the components, so it goes without the check in an emulated
+     * record too.
+     */
+    static boolean isUncheckedRecordMethod(final MethodNode method) {
+        if (!isGenerated(method)) return false;
+        ClassNode type = method.getDeclaringClass();
+        return type.isRecord() || (RecordTypeASTTransformation.COPY_WITH.equals(method.getName())
+                && hasAnnotation(type, RecordTypeASTTransformation.MY_TYPE));
     }
 }

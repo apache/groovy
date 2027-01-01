@@ -543,7 +543,7 @@ public class FileSystemCompiler {
         private boolean jointCompilation;
 
         @Option(names = {"-s", "--stubDirectory"}, description = "The directory into which the Java source stub files should be generated")
-        private String stubDirectory;
+        private File stubDirectory;
 
         @Option(names = {"-ks", "--keepStubs"}, description = "Whether to keep the generated stubs rather than deleting them")
         private boolean keepStubs;

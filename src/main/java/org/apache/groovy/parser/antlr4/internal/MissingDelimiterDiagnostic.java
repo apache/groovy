@@ -74,7 +74,7 @@ import static org.apache.groovy.parser.antlr4.GroovyParser.VOID;
  *       ({@code RPAREN} / {@code RBRACK} / {@code RBRACE})</li>
  *   <li>Cast / parenthesised-type pattern:
  *       {@code '(' type <expr-start>} without the closing {@code ')'}, in a
- *       group the parser had not already closed before the failure</li>
+ *       group the parser had reached and not already closed before the failure</li>
  *   <li>Unclosed or mismatched {@code (} / {@code [} / {@code ?[} / {@code \{}
  *       on a delimiter stack (innermost first)</li>
  * </ol>
@@ -122,7 +122,7 @@ final class MissingDelimiterDiagnostic {
         }
 
         // (2) Cast form: (type <expr>  — ')' of the cast is missing
-        Hit fromCast = fromCastPattern(defaultChannel, failureStart(e));
+        Hit fromCast = fromCastPattern(defaultChannel, failureStart(e), failureEnd(e, defaultChannel));
         if (fromCast != null) {
             return fromCast;
         }
@@ -295,7 +295,8 @@ final class MissingDelimiterDiagnostic {
      * <ul>
      *   <li>type is a built-in primitive / {@code void} (e.g. {@code (int 123)}), or</li>
      *   <li>the token after the type is a literal or {@code '('}
-     *       (e.g. {@code (Foo)1}, {@code (Foo)(x)})</li>
+     *       (e.g. {@code (Foo)1}, {@code (Foo)(x)}), where a {@code '('} only
+     *       counts in a group that is never closed: {@code (foo(x))} is a call</li>
      * </ul>
      * A {@code (} whose {@code )} precedes {@code failureStart} is skipped: the
      * parser accepted that group before anything went wrong, so it is
@@ -304,16 +305,20 @@ final class MissingDelimiterDiagnostic {
      * parenthesised call {@code (Math.max(1, 2))} — and reporting it would
      * move the caret to an unrelated earlier line.
      * <p>
+     * A {@code (} after {@code failureEnd} is skipped as well: the parser never
+     * got to it, so it cannot be what went wrong.  Ordinary code looks like an
+     * unclosed cast there too — a nested call {@code println(foo(1))}, a method
+     * header {@code void m(int a)} — and reporting it would move the caret to
+     * an unrelated later line.
+     * <p>
      * Among the remaining sites the earliest is reported: with
      * {@link BailErrorStrategy} the parser stops at the first recognition
-     * failure, so the first incomplete cast at or after it is the relevant
-     * one.  In a multi-error buffer the caret could theoretically point at
-     * a later cast-like fragment than the failure ANTLR reported; that
-     * trade-off is accepted to keep the scan linear.
+     * failure, so the first incomplete cast the failure involves is the
+     * relevant one.
      */
-    private static Hit fromCastPattern(final List<Token> tokens, final int failureStart) {
+    private static Hit fromCastPattern(final List<Token> tokens, final int failureStart, final int failureEnd) {
         final int n = tokens.size();
-        final boolean[] castOpener = castOpeners(tokens, failureStart);
+        final boolean[] castOpener = castOpeners(tokens, failureStart, failureEnd);
         for (int i = 0; i < n; i++) {
             if (!castOpener[i]) {
                 continue;
@@ -340,6 +345,9 @@ final class MissingDelimiterDiagnostic {
             // the Groovy 4 {@code ?[} opener, the same family as {@code [}.
             if (nt == DOT || nt == LT || nt == LBRACK || nt == SAFE_INDEX) {
                 continue;
+            }
+            if (!primitiveType && nt == LPAREN && skipBalanced(tokens, i, LPAREN, RPAREN) > 0) {
+                continue; // a call in closed parens: (bar(1))
             }
             if (primitiveType || isHighConfidenceCastOperand(nt)) {
                 return new Hit(MSG_RPAREN, next);
@@ -377,15 +385,59 @@ final class MissingDelimiterDiagnostic {
     }
 
     /**
-     * Flags each {@code (} that may open an unclosed cast: every {@code (}
-     * except those whose matching {@code )} precedes {@code failureStart}.
+     * Token index of the last token the failure involves: the offending token
+     * or, when that opens a group that lacks a closer, the end of the group.
+     * The parser names the opener of a group whose content it cannot accept, so
+     * in {@code println ((int 123)} the offending token is the first {@code (}
+     * and the unclosed cast is inside it.  When every group in there is closed,
+     * as in {@code println ((1 +* 2) + foo(bar(1)))}, no closer is missing, so
+     * neither the offending token nor what follows it is at fault: the index
+     * before the offending token.  That rules out the opener itself, which
+     * reads as a cast in {@code for (int i = 0; ...)} too.
+     * {@link Integer#MAX_VALUE} when the exception does not say or the group is
+     * never closed, so that nothing is ruled out.
+     */
+    private static int failureEnd(final RecognitionException e, final List<Token> tokens) {
+        Token offending = e == null ? null : e.getOffendingToken();
+        if (offending == null || offending.getTokenIndex() < 0) {
+            return Integer.MAX_VALUE;
+        }
+        if (!isOpenDelimiter(offending.getType())) {
+            return offending.getTokenIndex();
+        }
+        Deque<Integer> open = new ArrayDeque<>();
+        boolean closerMissing = false;
+        for (Token t : tokens) {
+            if (t.getTokenIndex() < offending.getTokenIndex()) {
+                continue;
+            }
+            int type = t.getType();
+            if (isOpenDelimiter(type)) {
+                open.push(type);
+            } else if (isCloseDelimiter(type)) {
+                // a closer of another kind ends the groups that lack theirs
+                while (!open.isEmpty() && !closes(open.pop(), type)) {
+                    closerMissing = true;
+                }
+                if (open.isEmpty()) {
+                    return closerMissing ? t.getTokenIndex() : offending.getTokenIndex() - 1;
+                }
+            }
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * Flags each {@code (} that may open an unclosed cast: every {@code (} up
+     * to {@code failureEnd} except those whose matching {@code )} precedes
+     * {@code failureStart}.
      * Mismatched closers are left to {@link #fromDelimiterStack}.
      */
-    private static boolean[] castOpeners(final List<Token> tokens, final int failureStart) {
+    private static boolean[] castOpeners(final List<Token> tokens, final int failureStart, final int failureEnd) {
         final int n = tokens.size();
         boolean[] opener = new boolean[n];
         for (int i = 0; i < n; i++) {
-            opener[i] = tokens.get(i).getType() == LPAREN;
+            opener[i] = tokens.get(i).getType() == LPAREN && tokens.get(i).getTokenIndex() <= failureEnd;
         }
         if (failureStart == Integer.MAX_VALUE) {
             return opener;

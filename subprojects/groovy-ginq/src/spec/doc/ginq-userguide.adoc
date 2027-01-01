@@ -50,6 +50,32 @@ A GINQ expression can include the following clauses:
 
 * **`union`**, **`unionall`**, **`intersect`**, **`minus`** — set operations that combine two complete `from...select` expressions.
 
+The clauses run in the order they are written, and each becomes a call on the result of the one before it. Unlike in
+SQL, `select` comes last, after `orderby` and `limit`:
+
+.GINQ clauses in the order they are written and run, with the Queryable call each becomes
+[plantuml, GinqClauseOrder, svg, opts=inline, alt="A pipeline of the clauses in order: from, the data source, required, becoming from; join with on, any number, becoming innerJoin, leftJoin and the like; where, becoming where; groupby with having, becoming groupBy or groupByInto; orderby, becoming orderBy; limit, becoming limit; and select, required, becoming select."]
+....
+!pragma layout smetana
+hide stereotype
+left to right direction
+skinparam nodesep 20
+skinparam ranksep 22
+rectangle "**from**\nrequired\n//from//" as f <<info>>
+rectangle "**join** ... **on**\nany number\n//innerJoin, leftJoin, ...//" as j
+rectangle "**where**\n\n//where//" as w
+rectangle "**groupby**\n... **having**\n//groupBy, groupByInto//" as g
+rectangle "**orderby**\n\n//orderBy//" as o
+rectangle "**limit**\n\n//limit//" as l
+rectangle "**select**\nrequired\n//select//" as s <<info>>
+f --> j
+j --> w
+w --> g
+g --> o
+o --> l
+l --> s
+....
+
 GINQ also supports window functions and nested subqueries — see <<Advanced Topics>> for details.
 
 ****

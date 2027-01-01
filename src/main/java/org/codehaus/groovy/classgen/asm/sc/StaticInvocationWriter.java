@@ -18,6 +18,9 @@
  */
 package org.codehaus.groovy.classgen.asm.sc;
 
+import groovy.transform.Internal;
+import groovy.transform.stc.POJO;
+import org.codehaus.groovy.GroovyBugError;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.ClassHelper;
 import org.codehaus.groovy.ast.ClassNode;
@@ -87,6 +90,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.apache.groovy.ast.tools.ClassNodeUtils.formatTypeName;
+import static org.apache.groovy.ast.tools.ClassNodeUtils.hasNoEnclosingInstance;
 import static org.apache.groovy.ast.tools.ClassNodeUtils.isSubtype;
 import static org.apache.groovy.ast.tools.ClassNodeUtils.samePackageName;
 import static org.apache.groovy.ast.tools.ExpressionUtils.isNullConstant;
@@ -98,6 +102,7 @@ import static org.codehaus.groovy.ast.tools.GeneralUtils.args;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.attrX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.bytecodeX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.callX;
+import static org.codehaus.groovy.ast.tools.GeneralUtils.castX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.classX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.constX;
 import static org.codehaus.groovy.ast.tools.GeneralUtils.ctorX;
@@ -290,33 +295,99 @@ public class StaticInvocationWriter extends InvocationWriter {
 
     private static final Set<String> PRINT_METHODS = Set.of("print", "printf", "println", "sprintf");
 
+    /**
+     * Returns the expression for the instance of {@code target} that code in {@code source} uses, which
+     * may be an enclosing instance of a subclass of {@code target}, see {@link #thisObjectExpression(ClassNode, ClassNode, boolean)}.
+     */
     private Expression thisObjectExpression(final ClassNode source, final ClassNode target) {
+        return thisObjectExpression(source, target, false);
+    }
+
+    /**
+     * Returns the expression for the instance of {@code target} that code in
+     * {@code source} uses: "this", or an enclosing instance. With {@code exact},
+     * the enclosing instance must be of {@code target} itself, not a subclass.
+     */
+    private Expression thisObjectExpression(final ClassNode source, final ClassNode target, final boolean exact) {
         ClassNode thisType = source;
         while (ClassHelper.isGeneratedFunction(thisType)) {
             thisType = thisType.getOuterClass();
         }
         Expression thisExpr;
         if (isTrait(thisType.getOuterClass())) {
-            thisExpr = varX("thisObject"); // GROOVY-7242, GROOVY-8127
+            thisExpr = closureThisObject(ClassHelper.OBJECT_TYPE); // GROOVY-7242, GROOVY-8127
         } else if (controller.isStaticContext()) {
-            thisExpr = varX("thisObject", makeClassSafe0(ClassHelper.CLASS_Type, thisType.asGenericsType()));
+            thisExpr = closureThisObject(makeClassSafe0(ClassHelper.CLASS_Type, thisType.asGenericsType()));
         } else {
-            thisExpr = varX("thisObject", thisType);
+            thisExpr = closureThisObject(thisType);
             // adjust for multiple levels of nesting
-            while (!isSubtype(target, thisType)) {
-                FieldNode thisZero = thisType.getDeclaredField("this$0");
-                if (thisZero != null) {
-                    thisExpr = attrX(thisExpr, "this$0");
-                    thisExpr.setType(thisZero.getType());
-                    thisType = thisType.getOuterClass();
-                    if (thisType != null) continue;
-                }
-                break;
+            while (exact ? !thisType.equals(target) : !isSubtype(target, thisType)) {
+                Expression outer = enclosingInstanceOf(thisExpr, thisType);
+                if (outer == null) break;
+                thisExpr = outer;
+                thisType = thisType.getOuterClass();
+                if (thisType == null) break;
             }
         }
         return thisExpr;
     }
 
+    /**
+     * The this object of the closure being generated, read with {@code getThisObject()}: never a local
+     * variable, parameter or captured variable of the closure that happens to be named
+     * {@code thisObject}. The operand stack holds it as the {@code Object} it is, since a rehydrated
+     * closure's this object may be of another type, which {@link ThisObjectOwnerOrClosureExpression}
+     * must see uncast; {@code type} is its inferred type, which the receiver and argument writers
+     * resolve and cast to where the value is used.
+     */
+    private static Expression closureThisObject(final ClassNode type) {
+        Expression thisObject = bytecodeX(ClassHelper.OBJECT_TYPE, mv -> {
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "groovy/lang/Closure", "getThisObject", "()Ljava/lang/Object;", false);
+        });
+        thisObject.putNodeMetaData(StaticTypesMarker.INFERRED_TYPE, type);
+        return thisObject;
+    }
+
+
+    /**
+     * Returns the expression for the enclosing instance of {@code receiver} that
+     * has {@code method}: the chain of {@code this$0} fields from the receiver's
+     * class out to that outer class. {@code receiverType} is the type that the
+     * receiver is written with here, {@code selectedType} the type that the type
+     * checker selected the method for, which a safe or spread call writes as a
+     * wider type. The method reference writer uses it for a reference too.
+     */
+    static Expression enclosingInstanceExpression(final Expression receiver, final ClassNode receiverType, final ClassNode selectedType, final MethodNode method) {
+        ClassNode outer = StaticTypeCheckingSupport.findEnclosingInstanceTypeWithMethod(selectedType, method);
+        if (outer == null) throw new GroovyBugError("no enclosing instance with " + method.getTypeDescriptor() + " for " + selectedType.getName());
+        Expression expr = receiverType.equals(selectedType) ? receiver : castX(selectedType, receiver);
+        for (ClassNode type = selectedType; !type.equals(outer); type = type.getOuterClass()) {
+            expr = enclosingInstanceOf(expr, type);
+            if (expr == null) throw new GroovyBugError("no enclosing instance of " + outer.getName() + " for " + selectedType.getName());
+        }
+        return expr;
+    }
+
+    /**
+     * Returns the expression for the enclosing instance of {@code expr}, an instance
+     * of {@code type}: its {@code this$0} field or, for a class created in a closure,
+     * the this object of that closure, as for {@code Outer.this}; or {@code null} if
+     * {@code type} has no enclosing instance.
+     */
+    private static Expression enclosingInstanceOf(final Expression expr, final ClassNode type) {
+        FieldNode thisZero = type.getDeclaredField("this$0");
+        if (thisZero == null) return null;
+        Expression outer = attrX(expr, "this$0");
+        outer.setType(thisZero.getType());
+        if (ClassHelper.CLOSURE_TYPE.equals(thisZero.getType()) && type.getOuterClass() != null) {
+            MethodCallExpression thisObject = callX(outer, "getThisObject");
+            thisObject.setImplicitThis(false);
+            thisObject.setMethodTarget(ClassHelper.CLOSURE_TYPE.getMethod("getThisObject", Parameter.EMPTY_ARRAY));
+            outer = castX(type.getOuterClass(), thisObject);
+        }
+        return outer;
+    }
 
     /**
      * Attempts to make a direct method call on a bridge method, if it exists.
@@ -469,21 +540,29 @@ public class StaticInvocationWriter extends InvocationWriter {
             boolean isThisImplicit = implicitThis;
             Expression theReceiver = receiver;
             MethodNode theTarget = target;
-            if (implicitThis && isThisExpression(receiver)
-                    && (!isSubtype(declaringClass, enclosingClass)
+            ClassNode thisType = enclosingClass;
+            while (ClassHelper.isGeneratedFunction(thisType)) {
+                thisType = thisType.getOuterClass();
+            }
+            boolean enclosingPrivate = isPrivateMethodOfEnclosingInstance(target, thisType);
+            if (isThisExpression(receiver) && (implicitThis
+                    ? !isSubtype(declaringClass, enclosingClass) || enclosingPrivate
                         // a method of Object called in a closure or lambda is not called on it,
                         // unless it was resolved against the closure itself (TO_SELF)
                         || (ClassHelper.isObjectType(declaringClass) && controller.isInGeneratedFunction()
-                            && !isSubtype(ClassHelper.CLOSURE_TYPE, receiverType)))) {
+                            && !isSubtype(ClassHelper.CLOSURE_TYPE, receiverType))
+                    : !controller.isStaticContext() && (!isSubtype(declaringClass, thisType) || enclosingPrivate)
+                            && isMemberOfOuterClass(declaringClass, thisType, enclosingPrivate))) {
                 if (target.isStatic()) {
                     theReceiver = classX(declaringClass);
                 } else if (controller.isStaticMethod() && !controller.isInGeneratedFunction()) {
                     theReceiver = classX(enclosingClass); // method of the Class object, like getName()
                 } else if (!controller.isInGeneratedFunction()) {
-                    ClassNode outerType = getImplicitReceiverType(enclosingClass, declaringClass);
+                    // a private method is called on the instance of its declaring class, not of a subclass
+                    ClassNode outerType = enclosingPrivate ? null : getImplicitReceiverType(enclosingClass, declaringClass);
                     theReceiver = propX(classX(outerType != null ? outerType : declaringClass), "this");
                 } else {
-                    MethodNode objectMethod = getObjectMethod(target);
+                    MethodNode objectMethod = implicitThis ? getObjectMethod(target) : null;
                     if (objectMethod != null) {
                         // every object has this method, so it is the this object's, even in an
                         // inner class where the type checker found an override in the outer class
@@ -495,11 +574,16 @@ public class StaticInvocationWriter extends InvocationWriter {
                             theReceiver = new ThisObjectOwnerOrClosureExpression(theReceiver);
                         }
                     } else {
-                        theReceiver = thisObjectExpression(enclosingClass, declaringClass);
+                        theReceiver = thisObjectExpression(enclosingClass, declaringClass, enclosingPrivate);
                     }
                 }
                 if (!(theReceiver instanceof VariableExpression)) isThisImplicit = false;
                 theReceiver.putNodeMetaData(StaticTypesMarker.INFERRED_TYPE, theTarget.getDeclaringClass());
+            } else if (receiver != null && !target.isStatic() && currentCall != null
+                    && currentCall.getNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER) instanceof ClassNode selectedType) {
+                // GROOVY-12511: the method is one of an enclosing instance of the receiver, not of the receiver
+                theReceiver = enclosingInstanceExpression(receiver, receiverType, selectedType, target);
+                theReceiver.putNodeMetaData(StaticTypesMarker.INFERRED_TYPE, theReceiver.getType());
             }
             if (theReceiver != null && !target.isStatic() && !isSuperExpression(receiver) && !isClassWithSuper(receiver)
                     && currentCall.getNodeMetaData(StaticTypesMarker.IMPLICIT_RECEIVER) == null) {
@@ -524,6 +608,32 @@ public class StaticInvocationWriter extends InvocationWriter {
             writeMethodAccessError(target, receiver != null ? receiver : args);
             return false;
         }
+    }
+
+    /**
+     * Determines if a call on "this", in code of {@code thisType}, to the given
+     * method is a call to a private method of an enclosing class. A private
+     * method is not inherited (JLS 8.2), so a nested class that extends the
+     * declaring class calls the method on its enclosing instance, not on itself.
+     * A nested class with no enclosing instance, such as an enum constant body,
+     * calls it on itself.
+     */
+    private static boolean isPrivateMethodOfEnclosingInstance(final MethodNode target, final ClassNode thisType) {
+        return target.isPrivate() && !target.isStatic() && !target.getDeclaringClass().equals(thisType)
+                // an anonymous class made in a closure of a static context has the closure as this$0, and no enclosing instance
+                && thisType.getDeclaredField("this$0") != null && !hasNoEnclosingInstance(thisType);
+    }
+
+    /**
+     * Determines if an outer class of {@code enclosingClass} is {@code declaringClass}
+     * or, unless {@code exact}, one of its subclasses: then this.name() in an inner
+     * class names a method of an enclosing instance, as in dynamic Groovy.
+     */
+    private static boolean isMemberOfOuterClass(final ClassNode declaringClass, final ClassNode enclosingClass, final boolean exact) {
+        for (ClassNode outer = enclosingClass.getOuterClass(); outer != null; outer = outer.getOuterClass()) {
+            if (exact ? outer.equals(declaringClass) : isSubtype(declaringClass, outer)) return true;
+        }
+        return false;
     }
 
     /**
@@ -853,6 +963,7 @@ public class StaticInvocationWriter extends InvocationWriter {
                 newMCE.setImplicitThis(false);
                 MethodNode target = oldMCE.getMethodTarget();
                 newMCE.setMethodTarget(target);
+                newMCE.putNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER, oldMCE.getNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER));
                 if (target == null || !target.isVoidMethod())
                     newMCE.setNodeMetaData(StaticTypesMarker.INFERRED_TYPE, valuesType);
                 newMCE.setSafe(true);
@@ -1199,6 +1310,33 @@ public class StaticInvocationWriter extends InvocationWriter {
         operandStack.storeVar(variable);
     }
 
+    private static final ClassNode POJO_TYPE = ClassHelper.make(POJO.class);
+
+    /**
+     * Tests whether a value of the operand stack type {@code stackType}, which
+     * the type checker inferred to be of the functional interface {@code type},
+     * may be a closure that was stored as it is, as in a slot declared with a
+     * type parameter. A closure is an instance of the interfaces it implements,
+     * like {@code Runnable}, so it needs no conversion to those. The code of a
+     * {@code POJO} class does not convert, to stay free of the Groovy runtime.
+     *
+     * @param stackType the type of the value on the operand stack
+     * @param type the type inferred for the value
+     * @return {@code true} when the value needs the conversion of a Groovy cast to be of {@code type}
+     */
+    @Internal
+    public boolean mayHoldUnconvertedClosure(final ClassNode stackType, final ClassNode type) {
+        if (StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(ClassHelper.CLOSURE_TYPE, type)
+                || !StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(ClassHelper.CLOSURE_TYPE, stackType)
+                || !ClassHelper.isSAMType(type)) {
+            return false;
+        }
+        for (ClassNode cn = controller.getClassNode(); cn != null; cn = cn.getOuterClass()) {
+            if (!cn.getAnnotations(POJO_TYPE).isEmpty()) return false;
+        }
+        return true;
+    }
+
     private class CheckcastReceiverExpression extends Expression {
         private final Expression receiver;
         private final MethodNode target;
@@ -1245,6 +1383,11 @@ public class StaticInvocationWriter extends InvocationWriter {
                 if (ClassHelper.isStringType(type) && mayHoldGString(receiver, topOperand)) {
                     castToStringConvertingGString(controller.getMethodVisitor());
                     controller.getOperandStack().replace(type);
+                    return;
+                }
+                if (mayHoldUnconvertedClosure(topOperand, type)) {
+                    // convert as the assignment to a variable of the type does
+                    controller.getOperandStack().doGroovyCast(type);
                     return;
                 }
                 controller.getMethodVisitor().visitTypeInsn(CHECKCAST, type.isArray()

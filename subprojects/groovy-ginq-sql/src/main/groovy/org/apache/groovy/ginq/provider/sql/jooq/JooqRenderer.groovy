@@ -55,9 +55,6 @@ import org.apache.groovy.ginq.provider.sql.render.Dialect
 import org.apache.groovy.ginq.provider.sql.render.RenderedSql
 import org.apache.groovy.lang.annotation.Incubating
 import org.codehaus.groovy.GroovyBugError
-
-import java.math.BigDecimal
-import java.math.BigInteger
 import org.codehaus.groovy.ast.expr.Expression
 import org.jooq.Condition
 import org.jooq.DSLContext

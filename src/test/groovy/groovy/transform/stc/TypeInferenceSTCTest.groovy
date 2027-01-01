@@ -431,6 +431,69 @@ class TypeInferenceSTCTest extends StaticTypeCheckingTestCase {
         'Incompatible instanceof types: java.lang.Integer and java.lang.Long'
     }
 
+    // GROOVY-12906
+    @Test
+    void testInstanceOfMultiCatchParameter() {
+        assertScript '''
+            import java.util.concurrent.ExecutionException
+
+            String test(int k) {
+                try {
+                    if (k == 1) throw new InterruptedException()
+                    if (k == 2) throw new ExecutionException('x', null)
+                    'none'
+                } catch (InterruptedException | ExecutionException e) {
+                    if (e instanceof InterruptedException) {
+                        'interrupted'
+                    } else {
+                        'exec'
+                    }
+                }
+            }
+            assert test(0) == 'none'
+            assert test(1) == 'interrupted'
+            assert test(2) == 'exec'
+        '''
+
+        // the parser unpacks the multi-catch into a clause per type, each checked on its own
+        shouldFailWithMessages '''
+            import java.util.concurrent.ExecutionException
+
+            void test() {
+                try {
+                } catch (InterruptedException | ExecutionException e) {
+                    if (e instanceof IllegalStateException) {
+                    }
+                }
+            }
+        ''',
+        'Incompatible instanceof types: (java.lang.InterruptedException | java.util.concurrent.ExecutionException) and java.lang.IllegalStateException',
+        'Incompatible instanceof types: (java.lang.InterruptedException | java.util.concurrent.ExecutionException) and java.lang.IllegalStateException'
+    }
+
+    // GROOVY-12906
+    @Test
+    void testCastMultiCatchParameter() {
+        assertScript '''
+            import java.util.concurrent.ExecutionException
+
+            String test(int k) {
+                try {
+                    if (k == 1) throw new InterruptedException('i')
+                    throw new ExecutionException('x', null)
+                } catch (InterruptedException | ExecutionException e) {
+                    if (k == 1) {
+                        InterruptedException ie = (InterruptedException) e
+                        return ie.message
+                    }
+                    'exec'
+                }
+            }
+            assert test(1) == 'i'
+            assert test(2) == 'exec'
+        '''
+    }
+
     // GROOVY-7971: nested && within || — method calls on narrowed types within
     // each && branch should work; the || produces a union for the body
     @Test

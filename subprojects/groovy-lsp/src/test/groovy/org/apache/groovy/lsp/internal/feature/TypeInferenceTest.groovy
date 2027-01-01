@@ -18,13 +18,14 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import java.lang.reflect.Modifier
-import org.junit.jupiter.api.Test
-import org.codehaus.groovy.ast.expr.VariableExpression
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.FieldNode
+import org.codehaus.groovy.ast.expr.VariableExpression
 import org.codehaus.groovy.transform.stc.StaticTypesMarker
+import org.junit.jupiter.api.Test
+
+import java.lang.reflect.Modifier
 
 final class TypeInferenceTest {
 

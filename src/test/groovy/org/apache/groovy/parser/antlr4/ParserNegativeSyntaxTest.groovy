@@ -2174,9 +2174,9 @@ final class ParserNegativeSyntaxTest {
             |    }
             |}
             |'''.stripMargin(), '''\
-            |Missing ')' @ line 5, column 26.
+            |Unexpected input: '(' @ line 5, column 21.
             |                   for (int i=0; i<fields.size(); i++) {
-            |                            ^
+            |                       ^
             |
             |1 error'''.stripMargin())
     }
@@ -3961,6 +3961,86 @@ final class ParserNegativeSyntaxTest {
             |1 error
             |'''.stripMargin()
         expectContains 'def y = (Math.max(1, 2))\ndef z = 1 +', "Unexpected input: '+' @ line 2, column 11."
+    }
+
+    // GROOVY-12875
+    @Test
+    void 'paren groups after a syntax error are not missing parens'() {
+        // a nested call, a condition, a primitive-typed parameter and a record
+        // header all read as `( type <expr>` to the cast scan, but the parser
+        // fails before it gets to any of them
+        expectParseError 'def x = )\nprintln(foo(1))', '''\
+            |Unexpected ')' @ line 1, column 9.
+            |   def x = )
+            |           ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectParseError 'def x = 1 +* 2\nif (isOk(1)) {}', '''\
+            |Unexpected input: '+' @ line 1, column 11.
+            |   def x = 1 +* 2
+            |             ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains 'def x = ]\nvoid m(int a) {}', "Unexpected ']' @ line 1, column 9."
+        expectContains 'def x = )\nrecord Circle(double radius) {}', "Unexpected ')' @ line 1, column 9."
+        expectContains 'def x = )\nout.print(foo(1) { 2 })', "Unexpected ')' @ line 1, column 9."
+        // here the failure is at the '[', whose group ends before the call
+        expectContains 'def x = [1 2]\nprintln(foo(1))', "Unexpected input: '[1 2' @ line 1, column 12."
+    }
+
+    // GROOVY-12892
+    @Test
+    void 'valid code inside the group where parsing failed is not a missing paren'() {
+        // the parser names the opener of the group, and nothing in the group
+        // lacks a closer
+        expectParseError 'println ((1 +* 2) + foo(bar(1)))', '''\
+            |Unexpected input: '(' @ line 1, column 9.
+            |   println ((1 +* 2) + foo(bar(1)))
+            |           ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectParseError 'foo { (1 +* 2)\n  foo(bar(1)) }', '''\
+            |Unexpected input: '{' @ line 1, column 5.
+            |   foo { (1 +* 2)
+            |       ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains 'println (1 +* 2, foo((int a) -> a))', "Unexpected input: '(' @ line 1, column 9."
+        expectContains 'foo { (1 +* 2)\n  for (int i = 0; i < 1; i++) {} }', "Unexpected input: '{' @ line 1, column 5."
+    }
+
+    // GROOVY-12892
+    @Test
+    void 'missing paren beside a nested call is not reported at the call'() {
+        // the closer is missing at the end, not at `(bar(1))`
+        expectParseError 'println ((1 + foo(bar(1)))', '''\
+            |Missing ')' @ line 1, column 27.
+            |   println ((1 + foo(bar(1)))
+            |                             ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains 'foo { a(b(1))\n  (int 5 }', "Missing ')' @ line 2, column 8."
+    }
+
+    // GROOVY-12892
+    @Test
+    void 'closed group the parser failed at is not a missing paren'() {
+        // `(int i` reads as a cast, but the group it opens is closed
+        expectParseError '[1, 2].\n    for (int i = 0; i < 2; i++) {}', '''\
+            |Unexpected input: '(' @ line 2, column 9.
+            |       for (int i = 0; i < 2; i++) {}
+            |           ^
+            |
+            |1 error
+            |'''.stripMargin()
+        expectContains '[].for (int i = 0; i < 2; i++) {}', "Unexpected input: '(' @ line 1, column 8."
+        // a cast that really is unclosed in there is still reported
+        expectContains 'println ((int 123)', "Missing ')' @ line 1, column 15."
     }
 
     // GROOVY-12695: a primitive type name where a variable name belongs is named,

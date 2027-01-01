@@ -18,6 +18,7 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
+import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.compile.AstQuery
 import org.apache.groovy.lsp.internal.compile.CompilerSettings
 import org.apache.groovy.lsp.internal.compile.GroovyCompiler
@@ -34,10 +35,6 @@ import org.codehaus.groovy.ast.expr.MethodCallExpression
 import org.codehaus.groovy.ast.expr.PropertyExpression
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
 import org.codehaus.groovy.ast.expr.VariableExpression
-import org.eclipse.lsp4j.Position
-import org.junit.jupiter.api.Test
-import org.apache.groovy.lsp.internal.LspFixture
-import org.junit.jupiter.api.AfterEach
 import org.eclipse.lsp4j.CompletionParams
 import org.eclipse.lsp4j.DeclarationParams
 import org.eclipse.lsp4j.DefinitionParams
@@ -49,11 +46,14 @@ import org.eclipse.lsp4j.DocumentSymbolParams
 import org.eclipse.lsp4j.FormattingOptions
 import org.eclipse.lsp4j.HoverParams
 import org.eclipse.lsp4j.ImplementationParams
+import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.TextDocumentContentChangeEvent
 import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.TypeDefinitionParams
 import org.eclipse.lsp4j.VersionedTextDocumentIdentifier
 import org.eclipse.lsp4j.WorkspaceSymbolParams
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
 
 final class NavigationExecutionTest {
     private LspFixture fixture

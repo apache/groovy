@@ -81,6 +81,7 @@ import java.beans.MethodDescriptor;
 import java.beans.PropertyDescriptor;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.URL;
@@ -409,7 +410,12 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
                     addMetaMethodToIndex(m, mainClassMethodHeader);
                 }
                 if (c != theCachedClass && isValidAccessorName(m.getName())) { // GROOVY-11803
-                    metaMethodIndex.addMetaMethod(m, metaMethodIndex.indexMap.computeIfAbsent(c.getTheClass(), k -> new HashMap<>()));
+                    boolean inheritable = m.isPublic() && !m.isStatic();
+                    for (CachedClass i : interfaces) {
+                        if (i == c || (inheritable && i != theCachedClass && c.isAssignableFrom(i.getTheClass()))) { // GROOVY-12888
+                            metaMethodIndex.addMetaMethod(m, metaMethodIndex.indexMap.computeIfAbsent(i.getTheClass(), k -> new HashMap<>()));
+                        }
+                    }
                 }
             }
         }
@@ -1258,6 +1264,12 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
             return ownerMetaClass.invokeMethod(ownerClass, owner, method, arguments, false, false);
         } catch (GroovyRuntimeException e) { // GroovyRuntimeException(cause:IllegalArgumentException) thrown for final field
                                              // InvokerInvocationException(cause:MissingMethodException) thrown for not found
+            if (!ownerIsClass && e instanceof MissingMethodException && closure.getCallerClass() != null
+                    && ownerMetaClass instanceof MetaClassImpl mci) {
+                // GROOVY-12610: a private method of a superclass that the class that made the closure reaches
+                MetaMethod nestmateMethod = mci.getNestmatePrivateMethod(closure.getCallerClass(), method, arguments);
+                if (nestmateMethod != null) return nestmateMethod.doMethodInvoke(owner, arguments);
+            }
             if (!ownerIsClass || !(e instanceof MissingMethodException || e.getCause() instanceof MissingMethodException || e.getCause() instanceof IllegalArgumentException)) {
                 throw e;
             }
@@ -1341,6 +1353,12 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         final Object[] castArguments = (object instanceof PackedClosure && hasCast(arguments)) ? arguments.clone() : null;
 
         MetaMethod method = getMetaMethod(sender, object, methodName, isCallToSuper, arguments);
+        // GROOVY-12610: a sender-less call (invokeMethod(Object,String,Object[]), GroovyObject
+        // fallbacks) names the receiver's class as sender, so it cannot vouch for the caller;
+        // this.m() reaches a nest-mate's private method through Selector and ClosureMetaClass
+        if (method == null && (isCallToSuper || sender != theClass)) {
+            method = getNestmatePrivateMethod(sender, methodName, arguments, isCallToSuper);
+        }
 
         if (object instanceof Closure closure) {
             final Object owner = closure.getOwner();
@@ -1794,6 +1812,265 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         } else {
             return getNormalMethodWithCaching(arguments, e);
         }
+    }
+
+    /**
+     * Finds a private field of a superclass of {@code theClass} that the sender
+     * may access as a nest-mate of the declaring class (JVMS 5.4.4), the way
+     * statically compiled code accesses it. The view of the metaclass for a
+     * subclass does not list private fields of its superclasses, so without
+     * this a nested subclass, or another class of the nest, cannot reach one
+     * dynamically. Consulted only when the sender's view has no such property.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the field name
+     * @param isStatic whether only a static field will do
+     * @return the field, or {@code null} if there is none
+     */
+    public MetaProperty getNestmatePrivateField(final Class<?> sender, final String name, final boolean isStatic) {
+        return getNestmatePrivateField(sender, name, isStatic, false);
+    }
+
+    private MetaProperty getNestmatePrivateField(final Class<?> sender, final String name, final boolean isStatic, final boolean ownMember) {
+        if (sender == null || name == null || !hasNestmateSuperclass()) return null;
+        for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (CachedField field : ReflectionCache.getCachedClass(c).getFields()) {
+                if (field.isPrivate() && field.getName().equals(name) && (!isStatic || field.isStatic())) {
+                    // check the caller only for a candidate: a miss is the common case
+                    if (isNestmateAccessor(sender, c, ownMember)) return field;
+                    break;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finds a private field of a superclass of {@code theClass} for an attribute
+     * access, {@code x.@name}, by a nest-mate of the declaring class. See
+     * {@link #getNestmatePrivateField(Class, String, boolean)}. An attribute
+     * access names a field of the object itself and never one of an enclosing
+     * instance, so an inner subclass reaches the field as well.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the field name
+     * @param isStatic whether only a static field will do
+     * @return the field, or {@code null} if there is none
+     * @since 7.0.0
+     */
+    public MetaProperty getNestmatePrivateAttribute(final Class<?> sender, final String name, final boolean isStatic) {
+        return getNestmatePrivateField(sender, name, isStatic, true);
+    }
+
+    /**
+     * Finds a private field of a superclass of {@code theClass}, or failing that
+     * its private accessors, for a property access on a receiver other than
+     * {@code this} by a nest-mate of the declaring class, where the class of the
+     * receiver has no such property itself. An inner subclass looks a name that
+     * it lacks up on its enclosing instance, but only for itself: a property of
+     * another object is that object's own. See
+     * {@link #getNestmatePrivateProperty(Class, String, boolean)}.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the property name
+     * @return the field, or a property of the accessors, or {@code null} if there is none
+     * @since 7.0.0
+     */
+    public MetaProperty getNestmatePrivatePropertyOfOtherObject(final Class<?> sender, final String name) {
+        if (sender == null || name == null || !hasNestmateSuperclass()
+                || lookupMetaProperty(sender, name, false, false) != null) {
+            return null;
+        }
+        return getNestmatePrivateProperty(sender, name, false, true);
+    }
+
+    /**
+     * Finds a private field of a superclass of {@code theClass}, or failing that
+     * its private getter and setter for the given property name, that the sender
+     * may use as a nest-mate of the declaring class. See
+     * {@link #getNestmatePrivateField(Class, String, boolean)}.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the property name
+     * @param isStatic whether only a static member will do
+     * @return the field, or a property of the accessors, or {@code null} if there is none
+     * @since 7.0.0
+     */
+    public MetaProperty getNestmatePrivateProperty(final Class<?> sender, final String name, final boolean isStatic) {
+        return getNestmatePrivateProperty(sender, name, isStatic, false);
+    }
+
+    private MetaProperty getNestmatePrivateProperty(final Class<?> sender, final String name, final boolean isStatic, final boolean viaSuper) {
+        MetaProperty field = getNestmatePrivateField(sender, name, isStatic, viaSuper);
+        if (field != null || sender == null || name == null || name.isEmpty() || !hasNestmateSuperclass()) return field;
+        String suffix = BeanUtils.capitalize(name);
+        for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            CachedMethod getter = null, setter = null;
+            for (CachedMethod method : ReflectionCache.getCachedClass(c).getMethods()) {
+                if (!method.isPrivate() || (isStatic && !method.isStatic())) continue;
+                String methodName = method.getName();
+                int parameters = method.getParameterTypes().length;
+                if (parameters == 0 && (methodName.equals("get" + suffix)
+                        || (methodName.equals("is" + suffix) && method.getReturnType() == boolean.class))) {
+                    getter = method;
+                } else if (parameters == 1 && methodName.equals("set" + suffix)) {
+                    setter = method;
+                }
+            }
+            // check the caller only for a candidate: a miss is the common case
+            if ((getter != null || setter != null) && isNestmateAccessor(sender, c, viaSuper)) {
+                Class<?> type = getter != null ? getter.getReturnType() : setter.getParameterTypes()[0].getTheClass();
+                return new MetaBeanProperty(name, type, getter, setter);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Determines if code of the sender, a class of the nest of {@code declaringClass},
+     * reaches a private member of that superclass on an instance of {@code theClass}:
+     * the sender, or the class enclosing a closure, must be a subclass of the
+     * declaring class and the receiver an instance of it (a private member is not
+     * inherited, so a nest-mate outside the hierarchy does not reach through the
+     * receiver -- GROOVY-10198), and the sender must not be an inner class whose
+     * chain of enclosing instances leads to the declaring class, which instead
+     * reaches the member of the enclosing instance (GROOVY-12533).
+     */
+    private volatile Boolean hasNestmateSuperclass;
+
+    /**
+     * Determines once whether a superclass of {@code theClass} shares a nest with
+     * a class between it and {@code theClass}; only then can a nest-mate reach a
+     * private member of that superclass through an instance of {@code theClass}.
+     * Keeps the common miss path to a field read.
+     */
+    private boolean hasNestmateSuperclass() {
+        Boolean result = hasNestmateSuperclass;
+        if (result == null) {
+            result = Boolean.FALSE;
+            outer:
+            for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Class<?> k = theClass; k != c; k = k.getSuperclass()) {
+                    if (k.isNestmateOf(c)) { result = Boolean.TRUE; break outer; }
+                }
+            }
+            hasNestmateSuperclass = result;
+        }
+        return result;
+    }
+
+    private boolean isNestmateAccessor(final Class<?> sender, final Class<?> declaringClass, final boolean viaSuper) {
+        Class<?> caller = GeneratedClosure.class.isAssignableFrom(sender) ? getNonClosureOuter(sender) : sender;
+        if (caller == null || caller == declaringClass || !declaringClass.isAssignableFrom(caller)
+                || !caller.isAssignableFrom(theClass) || !caller.isNestmateOf(declaringClass)) {
+            return false;
+        }
+        if (viaSuper) return true; // super names the member of the superclass, never one of an enclosing instance
+        for (Class<?> c = caller; c != declaringClass; ) {
+            c = ENCLOSING_INSTANCE_CLASS.get(c);
+            if (c == void.class) return true; // no enclosing instance to resolve to
+        }
+        return false;
+    }
+
+    /**
+     * The class whose instance encloses the instances of a class, or {@code void}
+     * for a class that has no enclosing instance: a top-level or static nested
+     * class, an enum constant body, or an anonymous class made in a static
+     * context. Such a class has no {@code this$0} field. An anonymous class made
+     * in a closure has the closure as its {@code this$0}, and then goes by the
+     * method that the outermost closure was written in.
+     */
+    private static final ClassValue<Class<?>> ENCLOSING_INSTANCE_CLASS = new ClassValue<>() {
+        @Override
+        protected Class<?> computeValue(final Class<?> type) {
+            Class<?> enclosing = type.getEnclosingClass();
+            if (enclosing == null || (type.getModifiers() & Opcodes.ACC_STATIC) != 0) return void.class;
+            Class<?> c = type;
+            if (!Closure.class.isAssignableFrom(c)) {
+                Class<?> outerThis = null;
+                for (Field field : c.getDeclaredFields()) {
+                    if (field.getName().equals("this$0")) outerThis = field.getType();
+                }
+                if (outerThis == null) return void.class;
+                if (!Closure.class.isAssignableFrom(outerThis)) return enclosing;
+                c = enclosing; // the closure the class was made in
+            }
+            while (c.getEnclosingClass() != null && Closure.class.isAssignableFrom(c.getEnclosingClass())) {
+                c = c.getEnclosingClass(); // the outermost closure
+            }
+            Method method = c.getEnclosingMethod();
+            boolean staticContext = (method != null) ? (method.getModifiers() & Opcodes.ACC_STATIC) != 0
+                    : c.getEnclosingConstructor() == null && c.getName().contains("__clinit__");
+            return staticContext || c.getEnclosingClass() == null ? void.class : c.getEnclosingClass();
+        }
+    };
+
+    /**
+     * Finds a private method of a superclass of {@code theClass} that the
+     * sender may call as a nest-mate of the declaring class. See
+     * {@link #getNestmatePrivateField(Class, String, boolean)}.
+     * <p>
+     * The sender must be the calling class, not a class standing in for it.
+     *
+     * @param sender the calling class
+     * @param name the method name
+     * @param arguments the arguments of the call
+     * @return the method, or {@code null} if there is none
+     */
+    public MetaMethod getNestmatePrivateMethod(final Class<?> sender, final String name, final Object[] arguments) {
+        return getNestmatePrivateMethod(sender, name, arguments, false);
+    }
+
+    private MetaMethod getNestmatePrivateMethod(final Class<?> sender, final String name, final Object[] arguments, final boolean viaSuper) {
+        if (sender == null || name == null) return null;
+        MetaMethod ofInterface = getPrivateMethodOfCallingInterface(sender, name, arguments);
+        if (ofInterface != null || !hasNestmateSuperclass()) return ofInterface;
+        for (Class<?> c = theClass.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            FastArray candidates = null;
+            for (CachedMethod method : ReflectionCache.getCachedClass(c).getMethods()) {
+                if (method.isPrivate() && method.getName().equals(name)) {
+                    if (candidates == null) candidates = new FastArray(2);
+                    candidates.add(method);
+                }
+            }
+            // check the caller only for candidates: a miss is the common case
+            if (candidates != null && isNestmateAccessor(sender, c, viaSuper)) {
+                Object chosen = chooseMethod(name, candidates, MetaClassHelper.convertToTypeArray(arguments));
+                if (chosen != null) return (MetaMethod) chosen;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finds a private or static method of the interface whose code makes the
+     * call, a default method or a closure in one, on an object of a class that
+     * implements it. A private method of an interface is called only from the
+     * interface itself, and a static one is not inherited by the classes that
+     * implement it (JLS 9.4, 8.4.8), so the metaclass of the implementing
+     * class lists neither.
+     */
+    private MetaMethod getPrivateMethodOfCallingInterface(final Class<?> sender, final String name, final Object[] arguments) {
+        Class<?> caller = GeneratedClosure.class.isAssignableFrom(sender) ? getNonClosureOuter(sender) : sender;
+        if (caller == null || !caller.isInterface() || !caller.isAssignableFrom(theClass)) return null;
+        FastArray candidates = null;
+        for (CachedMethod method : ReflectionCache.getCachedClass(caller).getMethods()) {
+            if ((method.isPrivate() || method.isStatic()) && method.getName().equals(name)
+                    && method.getDeclaringClass().getTheClass() == caller) {
+                if (candidates == null) candidates = new FastArray(2);
+                candidates.add(method);
+            }
+        }
+        return candidates == null ? null : (MetaMethod) chooseMethod(name, candidates, MetaClassHelper.convertToTypeArray(arguments));
     }
 
     private static boolean sameClasses(final Class[] params, final Class[] arguments) {
@@ -2361,7 +2638,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         //----------------------------------------------------------------------
         // getter
         //----------------------------------------------------------------------
-        Tuple2<MetaMethod, MetaProperty> methodAndProperty = createMetaMethodAndMetaProperty(sender, name, useSuper, isStatic);
+        Tuple2<MetaMethod, MetaProperty> methodAndProperty = createMetaMethodAndMetaProperty(sender, name, useSuper, isStatic, fromInsideClass);
         MetaMethod method = methodAndProperty.getV1();
         MetaProperty prop = methodAndProperty.getV2();
 
@@ -2509,6 +2786,22 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
      * @return the effective readable meta property
      */
     public MetaProperty getEffectiveGetMetaProperty(final Class sender, final Object object, final String name, final boolean useSuper) {
+        return getEffectiveGetMetaProperty(sender, object, name, useSuper, false);
+    }
+
+    /**
+     * Returns the effective readable meta property for a property access.
+     *
+     * @param sender the calling class
+     * @param object the receiver object or class
+     * @param name the property name
+     * @param useSuper whether the lookup should start at the super class
+     * @param callerKnown whether {@code sender} is the class that makes the access, and not
+     *        the receiver's class standing in for an unknown caller
+     * @return the effective readable meta property
+     * @since 7.0.0
+     */
+    public MetaProperty getEffectiveGetMetaProperty(final Class sender, final Object object, final String name, final boolean useSuper, final boolean callerKnown) {
 
         //----------------------------------------------------------------------
         // handling of static
@@ -2530,7 +2823,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         //----------------------------------------------------------------------
         // getter
         //----------------------------------------------------------------------
-        Tuple2<MetaMethod, MetaProperty> methodAndProperty = createMetaMethodAndMetaProperty(sender, name, useSuper, isStatic);
+        Tuple2<MetaMethod, MetaProperty> methodAndProperty = createMetaMethodAndMetaProperty(sender, name, useSuper, isStatic, callerKnown);
         MetaMethod method = methodAndProperty.getV1();
         MetaProperty prop = methodAndProperty.getV2();
 
@@ -2696,16 +2989,16 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         return !owner.isAssignableFrom(method.getDeclaringClass().getTheClass()) && !method.getDeclaringClass().isInterface();
     }
 
-    private Tuple2<MetaMethod, MetaProperty> createMetaMethodAndMetaProperty(final Class<?> sender, final String name, final boolean useSuper, final boolean isStatic) {
+    private Tuple2<MetaMethod, MetaProperty> createMetaMethodAndMetaProperty(final Class<?> sender, final String name, final boolean useSuper, final boolean isStatic, final boolean callerKnown) {
         MetaMethod   mm = null;
-        MetaProperty mp = getMetaProperty(sender, name, useSuper, isStatic);
+        MetaProperty mp = getMetaProperty(sender, name, useSuper, isStatic, callerKnown);
 
         if ((mp == null || mp instanceof CachedField)
                 && name != null && !name.isEmpty() && Character.isUpperCase(name.charAt(0)) // GROOVY-11874
                 && (name.length() == 1 || (!Character.isUpperCase(name.charAt(1)) && !name.equals("Class") && !name.equals("MetaClass"))) ) {
             // GROOVY-9618: adjust because capitalised properties aren't stored as meta bean props
             MetaProperty saved = mp;
-            mp = getMetaProperty(sender, BeanUtils.decapitalize(name), useSuper, isStatic);
+            mp = getMetaProperty(sender, BeanUtils.decapitalize(name), useSuper, isStatic, callerKnown);
             if (mp == null || (saved != null && mp instanceof CachedField)) {
                 // restore if we didn't find something better
                 mp = saved;
@@ -3315,7 +3608,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         //----------------------------------------------------------------------
         // setter
         //----------------------------------------------------------------------
-        MetaProperty mp = getMetaProperty(sender, name, useSuper, isStatic);
+        MetaProperty mp = getMetaProperty(sender, name, useSuper, isStatic, fromInsideClass);
         MetaProperty field = null;
         if (mp != null) {
             if (mp instanceof MetaBeanProperty mbp) {
@@ -3473,7 +3766,20 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         throw mpe;
     }
 
-    private MetaProperty getMetaProperty(final Class<?> clazz, final String name, final boolean useSuper, final boolean useStatic) {
+    /**
+     * @param callerKnown whether {@code clazz} is the calling class. An entry point that names
+     *        no calling class passes {@code theClass} in its place and cannot vouch for the caller,
+     *        so it does not reach a private field of a nest-mate superclass (GROOVY-12610).
+     */
+    private MetaProperty getMetaProperty(final Class<?> clazz, final String name, final boolean useSuper, final boolean useStatic, final boolean callerKnown) {
+        MetaProperty mp = lookupMetaProperty(clazz, name, useSuper, useStatic);
+        if (mp == null && (callerKnown || useSuper || clazz != theClass)) {
+            mp = getNestmatePrivateProperty(clazz, name, useStatic, useSuper);
+        }
+        return mp;
+    }
+
+    private MetaProperty lookupMetaProperty(final Class<?> clazz, final String name, final boolean useSuper, final boolean useStatic) {
         CachedClass cachedClass = (clazz == null || clazz == theClass) ? theCachedClass : ReflectionCache.getCachedClass(clazz);
 
         Map<String, MetaProperty> propertyMap;
@@ -3488,7 +3794,7 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
         if (propertyMap != null) {
             return propertyMap.get(name);
         } else if (cachedClass != theCachedClass) {
-            return getMetaProperty(theClass, name, useSuper, useStatic);
+            return lookupMetaProperty(theClass, name, useSuper, useStatic);
         } else {
             return null;
         }
@@ -3527,11 +3833,14 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
             return mc.getAttribute(sender, object, attribute, useSuper);
         }
 
-        MetaProperty mp = getMetaProperty(sender, attribute, useSuper, isStatic);
+        MetaProperty mp = getMetaProperty(sender, attribute, useSuper, isStatic, fromInsideClass);
+        if (mp instanceof MetaBeanProperty mbp) {
+            mp = mbp.getField();
+        }
+        if (mp == null && (fromInsideClass || useSuper || sender != theClass)) {
+            mp = getNestmatePrivateAttribute(sender, attribute, isStatic);
+        }
         if (mp != null) {
-            if (mp instanceof MetaBeanProperty mbp) {
-                mp = mbp.getField();
-            }
             try {
                 // delegate the get operation to the metaproperty
                 if (mp != null && isReflectivelyAccessible(mp)) { // GROOVY-12314: unreachable field reports missing
@@ -3570,12 +3879,15 @@ public class MetaClassImpl implements MetaClass, MutableMetaClass {
             return;
         }
 
-        MetaProperty mp = getMetaProperty(sender, attribute, useSuper, isStatic);
+        MetaProperty mp = getMetaProperty(sender, attribute, useSuper, isStatic, fromInsideClass);
+        if (mp instanceof MetaBeanProperty mbp) {
+            mp = mbp.getField();
+        }
+        if (mp == null && (fromInsideClass || useSuper || sender != theClass)) {
+            mp = getNestmatePrivateAttribute(sender, attribute, isStatic);
+        }
         if (mp != null) {
-            if (mp instanceof MetaBeanProperty mbp) {
-                mp = mbp.getField();
-            }
-            if (mp != null && isReflectivelyAccessible(mp)) { // GROOVY-12314: unreachable field reports missing
+            if (isReflectivelyAccessible(mp)) { // GROOVY-12314: unreachable field reports missing
                 mp.setProperty(object, newValue);
                 return;
             }

@@ -205,7 +205,7 @@ public class DecompiledClassNode extends ClassNode {
      * Binary name of the immediately enclosing class when this class file's
      * InnerClasses attribute records this class as a member.
      * <p>
-     * {@link AsmDecompiler#visitEnd} already stores the self-to-outer member
+     * {@link AsmDecompiler} already stores the self-to-outer member
      * chain outermost-first, and only for entries with a non-null
      * {@code outer_class_info}, so the last entry is this class. This method
      * reads that entry. It returns {@code null} for a top-level, local, or

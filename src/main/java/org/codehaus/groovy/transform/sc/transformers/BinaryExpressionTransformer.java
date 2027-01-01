@@ -461,6 +461,7 @@ public class BinaryExpressionTransformer {
             MethodCallExpression opCall = callX(getterCall, (String) target[1], args(rhs));
             opCall.setImplicitThis(false);
             opCall.setMethodTarget((MethodNode) target[0]);
+            opCall.putNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER, bin.getNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER));
             opCall.setSourcePosition(bin);
             ClassNode resultType = bin.getNodeMetaData(INFERRED_TYPE);
             if (resultType != null) {
@@ -677,7 +678,8 @@ public class BinaryExpressionTransformer {
         }
 
         if (leftType.implementsInterface(ClassHelper.COMPARABLE_TYPE)
-                && rightType.implementsInterface(ClassHelper.COMPARABLE_TYPE)) {
+                && rightType.implementsInterface(ClassHelper.COMPARABLE_TYPE)
+                && !needsDynamicComparison(leftType, rightType)) {
             // GROOVY-5644, GROOVY-6137, GROOVY-7473, GROOVY-10394: null safety and one-time evaluation
             Expression left = transformRepeatedReference(staticCompilationTransformer.transform(leftExpression));
             Expression right = transformRepeatedReference(staticCompilationTransformer.transform(rightExpression));
@@ -705,6 +707,23 @@ public class BinaryExpressionTransformer {
         }
 
         return null;
+    }
+
+    /**
+     * Tells if a number, character or string is compared with a value of another type.
+     * These compare by value, as in {@code 1 <=> 1.5}, but the {@code compareTo} method
+     * of the left type accepts its own type only. The common type of two number types, as in
+     * {@code (flag ? 1 : 2L) <=> 3}, does not tell which {@code compareTo} is called. Any other
+     * number type is left out: its {@code compareTo} may accept more.
+     */
+    private static boolean needsDynamicComparison(final ClassNode leftType, final ClassNode rightType) {
+        if (leftType instanceof WideningCategories.LowestUpperBoundClassNode
+                && leftType.isDerivedFrom(ClassHelper.Number_TYPE)) {
+            return true;
+        }
+        return !leftType.equals(rightType)
+            && (WideningCategories.isDoubleCategory(ClassHelper.getUnwrapper(leftType))
+                || leftType.equals(ClassHelper.STRING_TYPE));
     }
 
     /** GEP-20: detect a rest binder ({@code *t}) or map-style binder ({@code key: x}) on the LHS. */
@@ -826,6 +845,7 @@ public class BinaryExpressionTransformer {
         } else {
             call = callX(left, name, args(right));
             call.setMethodTarget(node);
+            call.putNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER, bin.getNodeMetaData(StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER));
         }
         call.setImplicitThis(false);
         if (Types.isAssignment(operationType)) { // +=, -=, /=, ...

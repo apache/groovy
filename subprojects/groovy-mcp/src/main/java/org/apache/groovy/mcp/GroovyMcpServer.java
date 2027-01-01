@@ -117,8 +117,9 @@ public final class GroovyMcpServer implements AutoCloseable {
         if (!this.config.classpath().isEmpty()) {
             this.engine.setClasspath(this.config.classpath());
         }
-        this.tools = new ToolCatalog(new EngineBridge(engine, this.config));
-        this.resources = new ResourceCatalog(engine, this.config);
+        EngineBridge bridge = new EngineBridge(engine, this.config);
+        this.tools = new ToolCatalog(bridge);
+        this.resources = new ResourceCatalog(engine, this.config, bridge);
         this.prompts = new PromptCatalog(this.config);
     }
 

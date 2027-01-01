@@ -18,25 +18,26 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
 import org.apache.groovy.lsp.internal.LspFixture
-import org.eclipse.lsp4j.SymbolKind
-import org.objectweb.asm.Opcodes
-import org.codehaus.groovy.ast.Parameter
-import java.lang.reflect.Modifier
-import org.junit.jupiter.api.AfterEach
-import org.apache.groovy.lsp.internal.position.PositionEncoding
 import org.apache.groovy.lsp.internal.compile.AstQuery
-import org.junit.jupiter.api.Test
-import org.codehaus.groovy.ast.ConstructorNode
+import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
+import org.apache.groovy.lsp.internal.compile.CompiledDocument
+import org.apache.groovy.lsp.internal.position.PositionEncoding
 import org.codehaus.groovy.ast.ASTNode
 import org.codehaus.groovy.ast.ClassHelper
-import org.apache.groovy.lsp.internal.compile.CompiledDocument
 import org.codehaus.groovy.ast.ClassNode
-import org.codehaus.groovy.ast.ModuleNode
-import org.codehaus.groovy.ast.stmt.EmptyStatement
+import org.codehaus.groovy.ast.ConstructorNode
 import org.codehaus.groovy.ast.FieldNode
+import org.codehaus.groovy.ast.ModuleNode
+import org.codehaus.groovy.ast.Parameter
+import org.codehaus.groovy.ast.stmt.EmptyStatement
 import org.codehaus.groovy.control.SourceUnit
+import org.eclipse.lsp4j.SymbolKind
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import org.objectweb.asm.Opcodes
+
+import java.lang.reflect.Modifier
 
 final class DocumentSymbolTest {
     private static final PositionEncoding ENC = PositionEncoding.UTF16

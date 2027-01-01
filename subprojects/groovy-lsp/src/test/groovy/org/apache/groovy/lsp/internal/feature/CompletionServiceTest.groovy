@@ -48,8 +48,6 @@ import org.eclipse.lsp4j.CompletionItem
 import org.eclipse.lsp4j.Position
 import org.junit.jupiter.api.Test
 
-import groovy.lang.MetaMethod
-
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 

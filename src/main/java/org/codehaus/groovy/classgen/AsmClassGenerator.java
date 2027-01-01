@@ -1215,6 +1215,9 @@ public class AsmClassGenerator extends ClassGenerator {
             operandStack.doAsType(type);
         } else if (isNullConstant(expression) && !isPrimitiveType(type)) {
             operandStack.replace(type);
+        } else if (!castExpression.isStrict() && controller.getInvocationWriter() instanceof StaticInvocationWriter writer
+                && writer.mayHoldUnconvertedClosure(operandStack.getTopOperand(), type)) {
+            operandStack.doGroovyCast(type); // the inferred type may be the cast type while the value is still a closure
         } else if (castExpression.isStrict() || (!isPrimitiveType(type) && implementsInterfaceOrSubclassOf(typeOf(expression), type))) {
             BytecodeHelper.doCast(controller.getMethodVisitor(), type); // checkcast or unbox
             operandStack.replace(type);

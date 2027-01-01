@@ -534,7 +534,7 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
         '''
     }
 
-    // GROOVY-12610: static compilation accesses the field directly from a nest-mate
+    // GROOVY-12610: static compilation accesses the field directly from a subclass nested in its class
     @Override @Test
     void testPrivateFieldOfSuperclassViaStaticNestedSubclass() {
         assertScript '''
@@ -549,15 +549,24 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
                     def m6() { super.z = 'z'; super.z }
                     def m7(Sub that) { that.z += '!'; that.z }
                 }
-                static class Other {
-                    def m(Sub sub) { sub.z }
-                }
             }
             def sub = new Base.Sub()
             assert [sub.m1(), sub.m2(), sub.m3(), sub.m4()] == ['x', 'x', 'x', 'x']
             assert [sub.m5(), sub.m6(), sub.m7(sub)] == ['y', 'z', 'z!']
-            assert new Base.Other().m(sub) == 'z!'
         '''
+
+        // a private field is not inherited: another class of the nest does not read it through a subclass
+        shouldFailWithMessages '''
+            class Base {
+                private String z = 'x'
+                static class Sub extends Base {
+                }
+                static class Other {
+                    def m(Sub sub) { sub.z }
+                }
+            }
+        ''',
+        'No such property: z for class: Base$Sub'
     }
 
     // GROOVY-12610: static compilation reads super.z from this instance, not the enclosing instance
@@ -613,58 +622,6 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
             }
             assert E.A.m() == ['x', 'x', 'x']
             assert E.A.w() == 'y!'
-        '''
-    }
-
-    // GROOVY-12621: static compilation writes the field directly
-    @Override @Test
-    void testPrivateFieldOfSuperclassWrittenThroughSuperInInnerSubclass() {
-        assertScript '''
-            class Base {
-                private String z = 'x'
-                class Sub extends Base {
-                    def m1() { super.z = 'y'; super.z }
-                    def m2() { super.z += 'y'; super.z }
-                    def m3() { super.z = 'n'; super.z++; super.z }
-                    def m4() { def c = { -> super.z = 'c' }; c(); super.z }
-                }
-                List test() {
-                    def sub = new Sub()
-                    [sub.m1(), sub.m2(), sub.m3(), sub.m4()]
-                }
-            }
-            assert new Base().test() == ['y', 'yy', 'o', 'c']
-        '''
-    }
-
-    // GROOVY-12621: static compilation accesses the field directly on any receiver
-    @Override @Test
-    void testPrivateFieldOfSuperclassViaReceiverOfOtherClass() {
-        assertScript '''
-            class Base {
-                private String z = 'x'
-                static class Nested extends Base {
-                }
-                class Sub extends Base {
-                    def m1(Nested that) { that.z }
-                    def m2(Sub2 that) { that.z }
-                    def m3() { new Object() { def get() { Sub.this.z } }.get() }
-                    def m4(Sub that) { new Object() { def get() { that.z } }.get() }
-                }
-                class Sub2 extends Base {
-                }
-                class Inner {
-                    def m1(Nested that) { that.z }
-                    def m2(Sub that) { that.z }
-                    def m3(Nested that) { def c = { -> that.z }; c() }
-                    def m4(Sub that) { that.z = 'y'; that.z }
-                }
-                List test() {
-                    def sub = new Sub(), nested = new Nested(), inner = new Inner()
-                    [sub.m1(nested), sub.m2(new Sub2()), sub.m3(), sub.m4(sub), inner.m1(nested), inner.m2(sub), inner.m3(nested), inner.m4(sub)]
-                }
-            }
-            assert new Base().test() == ['x', 'x', 'x', 'x', 'x', 'x', 'x', 'y']
         '''
     }
 
@@ -1179,45 +1136,10 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
         '''
     }
 
-    // GROOVY-12518: extension methods as the accessors
-    @Test
+    // GROOVY-12518: extension methods as the accessors, called directly
+    @Override @Test
     void testSuperPropertyIncrementAndCompoundAssignmentThroughExtensionMethods() {
-        assertScript '''
-            import java.util.function.Supplier
-
-            class Text extends File {
-                Text(File file) { super(file.path) }
-                String getText() { 'own' }
-                void setText(String s) { throw new UnsupportedOperationException(s) }
-                String test() {
-                    super.text = 'a'
-                    super.text += 'b'
-                    super.text++
-                    def c = { -> super.text += 'c' }
-                    c()
-                    Supplier<String> lambda = () -> super.text += 'd'
-                    lambda.get()
-                    new File(path).getText('UTF-8')
-                }
-                class Inner {
-                    String test() {
-                        Text.super.text += 'e'
-                        def c = { -> Text.super.text += 'f' }
-                        c()
-                        new File(Text.this.path).getText('UTF-8')
-                    }
-                }
-            }
-            def file = File.createTempFile('text', '.txt')
-            try {
-                def text = new Text(file)
-                assert text.test() == 'accd'
-                assert new Text.Inner(text).test() == 'accdef'
-                assert text.text == 'own'
-            } finally {
-                file.delete()
-            }
-        '''
+        super.testSuperPropertyIncrementAndCompoundAssignmentThroughExtensionMethods()
         astTrees.each { name, ast ->
             assert !ast[1].contains('PropertyOnSuper') : name
         }
@@ -1252,5 +1174,63 @@ final class FieldsAndPropertiesStaticCompileTest extends FieldsAndPropertiesSTCT
         assert !inner.contains('FieldOnSuper')
         assert inner.contains('GETFIELD Base.x')
         assert inner.contains('PUTFIELD Base.x')
+    }
+
+    // GROOVY-12509
+    @Override @Test
+    void testPrivateAccessorOfNestMateViaPropertySyntax() {
+        super.testPrivateAccessorOfNestMateViaPropertySyntax()
+        String other = astTrees['Outer$Other'][1]
+        assert other.contains('INVOKEVIRTUAL Outer$Box.getX ()Ljava/lang/String;')
+        assert other.contains('INVOKEVIRTUAL Outer$Box.isB ()Z')
+        assert other.contains('INVOKEVIRTUAL Outer$Box.setY (Ljava/lang/String;)V')
+        assert other.contains('INVOKESTATIC Outer$Box.getZ ()Ljava/lang/String;')
+    }
+
+    // GROOVY-12610: static compilation reads the private fields of Base
+    @Override @Test
+    void testInterfaceConstantOrGetterBeyondPrivateFieldOfSuperclass() {
+        assertScript PRIVATE_FIELD_BEFORE_CONSTANT_OR_GETTER + '''
+            assert Base.Sub.read(new Base.Sub()) == [2, 4]
+        '''
+    }
+
+    // GROOVY-12513: the private setter of the declared type, as for b.setY(v)
+    @Override @Test
+    void testPrivateSetterThroughDeclaredTypeOfNarrowedVariable() {
+        ['b.y = "p"': 'p', 'b.y += "e"': 'ye', 'b.z = "z"': 'zz', 'b.setY("c")': 'c'].each { code, log ->
+            assertScript privateSetterOfNarrowedVariable(code) + "assert Outer.Other.test() == '$log'"
+        }
+    }
+
+    // GROOVY-12513
+    @Override @Test
+    void testPrivateFieldThroughDeclaredTypeOfNarrowedVariable() {
+        assertScript PRIVATE_FIELD_THROUGH_DECLARED_TYPE + '''
+            assert Outer.Other.read() == 'ffx'
+            assert Outer.Other.write() == 'w!'
+            assert Outer.Other.attribute() == 'a'
+            assert Outer.Other.viaClosure() == 'f'
+            assert Outer.Other.viaLambda() == 'f'
+            assert Outer.Other.narrowed(sub) == 'fx'
+            assert Outer.Other.cast() == 'f'
+            assert Outer.read() == 'fx'
+        '''
+    }
+
+    // GROOVY-12533: without an enclosing instance, a private field of the outer
+    // class is the field of this instance
+    @Test
+    void testPrivateFieldOfSuperclassFromNestedSubclassWithoutEnclosingInstanceIsItsOwn() {
+        assertScript '''
+            class Shape {
+                private String nm = 'shape'
+                static class Circle extends Shape {
+                    Circle() { nm = 'circle' }
+                    String d() { [nm, this.nm, { -> nm }()].join(',') }
+                }
+            }
+            assert new Shape.Circle().d() == 'circle,circle,circle'
+        '''
     }
 }

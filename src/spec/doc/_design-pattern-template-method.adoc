@@ -28,7 +28,7 @@ The generic part of an algorithm is contained within a base class.
 Particular implementation details are captured within child classes.
 The generic pattern of classes involved looks like this:
 
-[plantuml, TemplateMethodClasses, png]
+[plantuml, TemplateMethodClasses, svg, opts=inline, alt="A class diagram. templateMethodUser uses AbstractClass, which has algorithm1() and algorithm2() and the abstract primitiveOperationA() and primitiveOperationB(). ConcreteClass1 and ConcreteClass2 implement the primitive operations."]
 ....
 !pragma layout smetana
 skinparam nodesep 100

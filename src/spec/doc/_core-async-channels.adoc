@@ -94,6 +94,44 @@ subscriber the same way.
 composition method returns a new channel connected to the source
 by a background task.
 
+.The composition methods, each arrow a background task moving values from one channel to another
+[plantuml, ChannelComposition, svg, opts=inline, alt="Four small pipelines. filter and map: source goes through filter, keeping values over 50, to a new channel, which goes through map, doubling each value, to pipeline. merge: channelA and channelB both feed one merged channel. split: orders feeds highPriority with the values whose priority is over 5, and normal with the rest. tap: source feeds output with every value, and monitor with a copy of each."]
+....
+!pragma layout smetana
+hide stereotype
+left to right direction
+skinparam nodesep 12
+skinparam ranksep 50
+rectangle "tap" {
+  queue "source" as ts <<info>>
+  queue "monitor" as tm <<good>>
+  queue "output" as to <<good>>
+  ts --> tm : a copy of each
+  ts --> to : every value
+}
+rectangle "split" {
+  queue "orders" as so <<info>>
+  queue "normal" as sn <<good>>
+  queue "highPriority" as sh <<good>>
+  so --> sn : the rest
+  so --> sh : it.priority > 5
+}
+rectangle "merge" {
+  queue "channelA" as ma <<info>>
+  queue "channelB" as mb <<info>>
+  queue "merged" as mm <<good>>
+  ma --> mm
+  mb --> mm
+}
+rectangle "filter and map" {
+  queue "source" as fs <<info>>
+  queue "new channel" as fm
+  queue "pipeline" as fp <<good>>
+  fs --> fm : filter { it > 50 }
+  fm --> fp : map { it * 2 }
+}
+....
+
 === filter
 
 [source,groovy]
@@ -162,6 +200,13 @@ def monitor = AsyncChannel.create(100)
 def output = source.tap(monitor)
 // output gets all values; monitor gets copies for logging
 ----
+
+`tap` does not close the monitor when the source ends. The caller owns
+the monitor and closes it, for example once `output` has ended. Each
+value goes to the monitor before `output`, and `tap` waits for the
+monitor to accept it, so a monitor that fills up holds `output` back
+until it is read. A monitor that has been closed is skipped, and values
+still pass through to `output`.
 
 [[async-channel-select]]
 == Channel Select
@@ -411,6 +456,35 @@ for await (msg in sub2) { println "Sub2: $msg" }
 ----
 
 Late subscribers only receive messages sent after they subscribe.
+
+.The example above, with a late subscriber added
+[plantuml, BroadcastChannel, svg, opts=inline, alt="A sequence diagram. sub1 and sub2 subscribe. The producer sends hello, and the broadcast puts a copy in each subscriber's buffer; the send completes once both have accepted it. A late subscriber then subscribes. The producer sends world, which goes to sub1, sub2 and the late subscriber. The producer closes the broadcast, which closes every subscriber; the late subscriber received only world."]
+....
+!pragma layout smetana
+hide footbox
+hide stereotype
+participant "producer" as p
+participant "BroadcastChannel" as b <<accent>>
+participant "sub1" as s1
+participant "sub2" as s2
+participant "late subscriber" as s3
+b <- s1 : subscribe()
+b <- s2 : subscribe()
+p -> b : send('hello')
+b -> s1 : 'hello'
+b -> s2 : 'hello'
+note over b : the send completes once every\nsubscriber has accepted the value
+b <- s3 : subscribe()
+p -> b : send('world')
+b -> s1 : 'world'
+b -> s2 : 'world'
+b -> s3 : 'world'
+p -> b : close()
+b -> s1 : close
+b -> s2 : close
+b -> s3 : close
+note over s3 : received only 'world'
+....
 
 === Flow.Publisher interop
 

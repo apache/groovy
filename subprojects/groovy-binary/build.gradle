@@ -46,6 +46,17 @@ tasks.named('asciidoctor') {
             reldir_groovysh: '.'
 }
 
+// The book gathers its chapters from across the repository. The asciidoctor convention declares
+// every file their includes reach as inputs; the doc directories whose images the chapters show
+// are declared here, so that a changed image does not leave the book stale either.
+def bookDocDirs = files(rootProject.file('src/spec/doc'),
+        rootProject.file('subprojects').listFiles().collect { new File(it, 'src/spec/doc') }.findAll { it.directory })
+['asciidoctor', 'asciidoctorPdf'].each { name ->
+    tasks.named(name) {
+        inputs.files(bookDocDirs).withPropertyName('bookDocDirs').withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+}
+
 distribution {
     docs ':', 'org.codehaus.groovy.runtime.ArrayGroovyMethods',
             'org.codehaus.groovy.runtime.DefaultGroovyMethods',

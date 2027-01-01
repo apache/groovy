@@ -194,7 +194,17 @@ call. Wrong edits are worse for an agent than a refused rename.
   `ConstantExpression` leaves to the enclosing call, and the compiler
   query visits parameters so a caret on `bar` in `def foo(String bar)`
   hits the parameter. Rename and references match declaration identity
-  (owner + name + descriptor), not the unqualified identifier. Call and
+  (owner + name + descriptor), not the unqualified identifier. A class
+  is matched where the source writes its name: `TypeReferences` reads
+  the declaration, the constructor names and every type reference the
+  compiler kept a position for, and each class a qualified name such as
+  `Order.Line` writes. An import alias is not the class's name and is
+  left alone. Names are read from `GroovyLexer` tokens, not from text. A
+  class is not renamed when no open buffer declares it, when a Java
+  buffer or one that did not parse writes its name, or when a buffer
+  has an identifier of that name that `TypeReferences` cannot place: it
+  may be a use the rename would miss. So a variable or map key with the
+  class's name also blocks the rename. Call and
   type hierarchy incoming/outgoing/super/sub walk the snapshot.
   Types that resolved from Java sources jump via `JavaSymbolIndex`
   (javac `Trees`, captured before `generate()`).
@@ -204,8 +214,10 @@ call. Wrong edits are worse for an agent than a refused rename.
   records. Positions are 0-based UTF-16. Rename, format and
   organize-imports return edits; they do not write files. `open(Path)`
   reads a file from disk. Queries take the URI that open returned.
-  Buffer methods (`openBuffer` / `updateBuffer` / `closeBuffer`) take any URI the caller
-  chooses. A non-`file:` URI keeps the compiler from treating the buffer
+  Buffer methods (`openBuffer` / `updateBuffer` / `closeBuffer` /
+  `dropBuffer`) take any URI the caller chooses. `updateBuffer` and
+  `dropBuffer` leave the compile to the next query.
+  A non-`file:` URI keeps the compiler from treating the buffer
   as a path. The engine does not reserve buffer names and does not add
   workspace folders, so constructing it never compiles a checkout root.
   Completions, semantic tokens and signature help are URI queries on an

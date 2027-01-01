@@ -145,6 +145,124 @@ final class InterfaceTest {
         """
     }
 
+    // GROOVY-12888
+    @ParameterizedTest
+    @ValueSource(strings=['name','this.name'])
+    void testDefaultInterfaceMethodAndInheritedProperty(String expr) {
+        for (mode in ['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic']) {
+            assertScript """
+                interface A {
+                    String getName()
+                }
+                interface B extends A {
+                }
+                $mode
+                interface C extends A {
+                    default String one() { $expr }
+                }
+                $mode
+                interface D extends B {
+                    default String two() { $expr }
+                }
+                class E implements C, D {
+                    String name
+                }
+
+                def e = new E(name: 'foo')
+                assert e.one() == 'foo'
+                assert e.two() == 'foo'
+            """
+        }
+    }
+
+    // GROOVY-12888
+    @Test
+    void testDefaultInterfaceMethodAndInheritedProperty2() {
+        assertScript '''
+            interface A {
+                default int getN() { 1 }
+            }
+            interface B extends A {
+                default int m() { n }
+            }
+            interface C extends A {
+                default int getN() { 2 }
+                default int m() { n }
+            }
+            class D implements B { }
+            class E implements C { }
+            class F implements C {
+                int getN() { 3 }
+            }
+
+            assert new D().m() == 1
+            assert new E().m() == 2
+            assert new F().m() == 3
+        '''
+    }
+
+    // GROOVY-12888
+    @Test
+    void testDefaultInterfaceMethodAndInheritedProperty3() {
+        assertScript '''
+            interface A {
+                void setValue(int i)
+                void setValue(String s)
+            }
+            interface B extends A {
+                default void m() {
+                    value = 42
+                    value = 'x'
+                }
+            }
+            class C implements B {
+                def log = []
+                void setValue(int i) { log << "int:$i" }
+                void setValue(String s) { log << "String:$s" }
+            }
+
+            def c = new C()
+            c.m()
+            assert c.log == ['int:42', 'String:x']
+        '''
+    }
+
+    // GROOVY-12888
+    @Test
+    void testDefaultInterfaceMethodAndInheritedProperty4() {
+        assertScript '''
+            interface A extends Map.Entry<String,Integer> {
+                default String m() { "$key=$value" }
+            }
+            class B implements A {
+                String  getKey()   { 'foo' }
+                Integer getValue() { 42 }
+                Integer setValue(Integer i) { throw new UnsupportedOperationException() }
+            }
+
+            assert new B().m() == 'foo=42'
+        '''
+    }
+
+    // GROOVY-12888
+    @ParameterizedTest
+    @ValueSource(strings=['private','static'])
+    void testDefaultInterfaceMethodAndNonInheritedProperty(String kind) {
+        assertScript """
+            interface A {
+                $kind String getName() { 'foo' }
+            }
+            interface B extends A {
+                default m() { name }
+            }
+            class C implements B { }
+
+            groovy.test.GroovyAssert.shouldFail(MissingPropertyException) {
+                new C().m()
+            }
+        """
+    }
+
     // GROOVY-11548
     @ParameterizedTest
     @ValueSource(strings=['def','final','public'])

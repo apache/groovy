@@ -18,11 +18,19 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import java.nio.file.Path
+import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.compile.AstQuery
 import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
 import org.apache.groovy.lsp.internal.compile.CompiledDocument
+import org.apache.groovy.lsp.internal.compile.CompilerSettings
+import org.apache.groovy.lsp.internal.compile.GroovyCompiler
+import org.apache.groovy.lsp.internal.compile.Identifiers
+import org.apache.groovy.lsp.internal.compile.ImportSupport
+import org.apache.groovy.lsp.internal.compile.PackageGuess
+import org.apache.groovy.lsp.internal.diagnostic.DiagnosticConverter
+import org.apache.groovy.lsp.internal.position.PositionEncoding
 import org.apache.groovy.lsp.internal.util.Uris
+import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.MethodNode
@@ -43,22 +51,6 @@ import org.codehaus.groovy.ast.stmt.EmptyStatement
 import org.codehaus.groovy.ast.stmt.ExpressionStatement
 import org.codehaus.groovy.control.SourceUnit
 import org.codehaus.groovy.transform.stc.StaticTypesMarker
-import org.junit.jupiter.api.io.TempDir
-import static org.objectweb.asm.Opcodes.ACC_ABSTRACT
-import static org.objectweb.asm.Opcodes.ACC_INTERFACE
-import static org.objectweb.asm.Opcodes.ACC_PUBLIC
-import static org.objectweb.asm.Opcodes.ACC_STATIC
-import static org.objectweb.asm.Opcodes.ACC_SYNTHETIC
-
-import org.apache.groovy.lsp.internal.LspFixture
-import org.apache.groovy.lsp.internal.diagnostic.DiagnosticConverter
-import org.apache.groovy.lsp.internal.compile.CompilerSettings
-import org.apache.groovy.lsp.internal.compile.GroovyCompiler
-import org.apache.groovy.lsp.internal.compile.Identifiers
-import org.apache.groovy.lsp.internal.compile.ImportSupport
-import org.apache.groovy.lsp.internal.compile.PackageGuess
-import org.apache.groovy.lsp.internal.position.PositionEncoding
-import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.eclipse.lsp4j.CodeActionContext
 import org.eclipse.lsp4j.CodeActionParams
 import org.eclipse.lsp4j.CompletionParams
@@ -74,8 +66,16 @@ import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 
 import java.nio.file.Files
+import java.nio.file.Path
+
+import static org.objectweb.asm.Opcodes.ACC_ABSTRACT
+import static org.objectweb.asm.Opcodes.ACC_INTERFACE
+import static org.objectweb.asm.Opcodes.ACC_PUBLIC
+import static org.objectweb.asm.Opcodes.ACC_STATIC
+import static org.objectweb.asm.Opcodes.ACC_SYNTHETIC
 
 final class MetalsInspiredTest {
     private static final PositionEncoding UTF16 = PositionEncoding.UTF16

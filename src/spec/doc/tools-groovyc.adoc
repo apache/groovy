@@ -296,6 +296,31 @@ compiler to compile the stubs along with Java sources, and then continue
 compilation in the normal Groovy compiler way. This allows mixing of
 Java and Groovy files without constraint.
 
+.Joint compilation
+[plantuml, JointCompilation, svg, opts=inline, alt="A flow diagram. Groovy sources are parsed and converted to an AST, phases 1 to 3, which yields Java stubs for the Groovy classes. javac compiles the Java sources together with the stubs, giving the Java classes. The Groovy compiler then continues from semantic analysis, phases 4 to 9, seeing those Java classes, and writes the Groovy classes."]
+....
+!pragma layout smetana
+hide stereotype
+left to right direction
+skinparam nodesep 30
+skinparam ranksep 40
+rectangle "Groovy sources" as groovy <<info>>
+rectangle "Java sources" as java <<accent>>
+rectangle "Groovy compiler\nphases 1-3:\nparse, convert to AST" as front
+rectangle "Java stubs\nof the Groovy classes" as stubs
+rectangle "javac" as javac
+rectangle "Groovy compiler\nphases 4-9" as back
+rectangle "class files" as out <<good>>
+groovy --> front
+front --> stubs
+stubs --> javac
+java --> javac
+front --> back : AST
+javac --> back : Java classes
+javac --> out
+back --> out
+....
+
 Joint compilation can be enabled using the `-j` flag with the command-line compiler,
 or using a nested tag and all the attributes and further nested tags as required
 for the Ant task.

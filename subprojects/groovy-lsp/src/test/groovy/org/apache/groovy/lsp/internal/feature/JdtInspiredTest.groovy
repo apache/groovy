@@ -18,7 +18,7 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import java.lang.reflect.Modifier
+import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.compile.AstQuery
 import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
 import org.apache.groovy.lsp.internal.compile.CompiledDocument
@@ -41,9 +41,6 @@ import org.codehaus.groovy.ast.expr.TupleExpression
 import org.codehaus.groovy.ast.expr.VariableExpression
 import org.codehaus.groovy.ast.stmt.EmptyStatement
 import org.codehaus.groovy.transform.stc.StaticTypesMarker
-import org.objectweb.asm.Opcodes
-
-import org.apache.groovy.lsp.internal.LspFixture
 import org.eclipse.lsp4j.CodeActionContext
 import org.eclipse.lsp4j.CodeActionParams
 import org.eclipse.lsp4j.CodeLensParams
@@ -55,6 +52,9 @@ import org.eclipse.lsp4j.RenameParams
 import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.objectweb.asm.Opcodes
+
+import java.lang.reflect.Modifier
 
 final class JdtInspiredTest {
     private static final PositionEncoding UTF16 = PositionEncoding.UTF16

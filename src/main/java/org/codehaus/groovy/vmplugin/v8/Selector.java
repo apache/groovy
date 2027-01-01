@@ -18,6 +18,7 @@
  */
 package org.codehaus.groovy.vmplugin.v8;
 
+import groovy.lang.AdaptingMetaClass;
 import groovy.lang.Closure;
 import groovy.lang.ExpandoMetaClass;
 import groovy.lang.GroovyInterceptable;
@@ -31,7 +32,6 @@ import groovy.lang.MetaClassImpl.MetaConstructor;
 import groovy.lang.MetaMethod;
 import groovy.lang.MetaProperty;
 import groovy.lang.MissingMethodException;
-import groovy.lang.ProxyMetaClass;
 import org.apache.groovy.internal.metaclass.GroovyObjectOverrides;
 import org.apache.groovy.runtime.indy.IndyInvalidation;
 import org.codehaus.groovy.GroovyBugError;
@@ -91,6 +91,7 @@ import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MET
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_CLASS_INVOKE_STATIC_METHOD;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_METHOD_INVOKER;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_PROPERTY_GETTER;
+import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.META_PROPERTY_SETTER;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MOP_GET;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MOP_INVOKE_CONSTRUCTOR;
 import static org.codehaus.groovy.vmplugin.v8.IndyGuardsFiltersAndSignatures.MOP_INVOKE_METHOD;
@@ -439,7 +440,15 @@ public abstract class Selector {
             }
             if (LOG_ENABLED) LOG.info("selectionBase set to " + selectionBase);
 
-            var mp = mci.getEffectiveGetMetaProperty(selectionBase, receiver, name, false);
+            // the selection base is this call site's own class, unless a category replaced it
+            boolean callerKnown = (selectionBase == sender || selectionBase == getThisType(sender));
+            // GROOVY-12610: a property of an object other than "this" is that object's own, also where an
+            // inner subclass would find the name on its enclosing instance for itself
+            MetaProperty mp = (!thisCall && !callSite.isImplicitOrQualifiedThis() && callerKnown)
+                    ? mci.getNestmatePrivatePropertyOfOtherObject(selectionBase, name) : null;
+            if (mp == null) {
+                mp = mci.getEffectiveGetMetaProperty(selectionBase, receiver, name, false, callerKnown);
+            }
             if (mp instanceof MethodMetaProperty) {
                 method = ((MethodMetaProperty) mp).getMetaMethod();
                 insertName = true; // pass "name" field as argument
@@ -563,6 +572,14 @@ public abstract class Selector {
             Object receiver = getCorrectedReceiver();
             if (receiver instanceof Class || receiver instanceof Map) return;
             if (GroovyCategorySupport.hasCategoryInCurrentThread()) return; // categories can contribute setters
+
+            if (!thisCall && !callSite.isImplicitOrQualifiedThis()) { // GROOVY-12610: as for a read, a property of another object is that object's own
+                MetaProperty ofOther = mci.getNestmatePrivatePropertyOfOtherObject(getThisType(sender), name);
+                if (ofOther != null) {
+                    handle = META_PROPERTY_SETTER.bindTo(ofOther);
+                    return;
+                }
+            }
 
             // a setProperty(String,Object) of the class's own, whether declared,
             // inherited or a default method of another interface, intercepts
@@ -831,7 +848,16 @@ public abstract class Selector {
          */
         @Override
         public MethodHandle unreflect(Method cachedMethod) throws IllegalAccessException {
-            return this.callSite.getLookup().unreflectSpecial(cachedMethod, this.sender); // throws if sender cannot invoke method
+            try {
+                return this.callSite.getLookup().unreflectSpecial(cachedMethod, this.sender); // throws if sender cannot invoke method
+            } catch (IllegalAccessException e) {
+                // a private method of an interface is called from that interface only: for any
+                // other caller it is a missing method, as for a call without the qualifier
+                if (Modifier.isPrivate(cachedMethod.getModifiers())) {
+                    throw new MissingMethodException(name, getCorrectedReceiver().getClass(), removeRealReceiver(args));
+                }
+                throw e;
+            }
         }
     }
 
@@ -982,6 +1008,9 @@ public abstract class Selector {
                     name = "doCall";
                 }
                 method = mci.getMethodWithCaching(selectionBase, name, newArgs, false);
+                if (method == null) { // GROOVY-12610: private method of a nest-mate superclass
+                    method = mci.getNestmatePrivateMethod(getThisType(sender), name, newArgs);
+                }
             }
             // a method reference picks among functional-interface overloads by its arity,
             // which its class does not tell, so such a choice is not cached by class
@@ -1609,14 +1638,14 @@ public abstract class Selector {
     //--------------------------------------------------------------------------
 
     /**
-     * @return {@code mc} if {@code ClosureMetaClass}, {@code ExpandoMetaClass} or not {@code ProxyMetaClass}; otherwise null
+     * @return {@code mc} if {@code ClosureMetaClass}, {@code ExpandoMetaClass} or not {@code AdaptingMetaClass}; otherwise null
      */
     private static MetaClassImpl getMetaClassImpl(final MetaClass mc, final boolean includeEMC) {
         boolean valid = (mc.getClass() == ClosureMetaClass.class)
                 || (includeEMC && mc instanceof ExpandoMetaClass)
-                || (mc instanceof MetaClassImpl && !(mc instanceof ExpandoMetaClass || mc instanceof ProxyMetaClass)); // GROOVY-11813
+                || (mc instanceof MetaClassImpl && !(mc instanceof ExpandoMetaClass || mc instanceof AdaptingMetaClass)); // GROOVY-11813, GROOVY-12908
         if (!valid) {
-            if (LOG_ENABLED) LOG.info("meta class isn't a ClosureMetaClass, ExpandoMetaClass, or non-proxy MetaClassImpl; normal method selection path disabled.");
+            if (LOG_ENABLED) LOG.info("meta class isn't a ClosureMetaClass, ExpandoMetaClass, or non-adapting MetaClassImpl; normal method selection path disabled.");
             return null;
         }
         if (LOG_ENABLED) LOG.info("meta class is a recognized MetaClassImpl");

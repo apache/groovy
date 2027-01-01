@@ -452,6 +452,11 @@ public abstract class Closure<V> extends GroovyObjectSupport implements Cloneabl
                     } catch (GroovyRuntimeException e2) {
                         e1.addSuppressed(e2);
                     }
+                } else if (thisType == receiver.getClass() && receiver instanceof GroovyObject groovyObject
+                        && groovyObject.getMetaClass() instanceof MetaClassImpl mci) {
+                    // the lookup above names no calling class; this closure's class is the caller
+                    MetaProperty member = mci.getNestmatePrivateProperty(thisType, property, false);
+                    if (member != null) return member.getProperty(receiver);
                 }
             }
             throw e1;
@@ -487,6 +492,14 @@ public abstract class Closure<V> extends GroovyObjectSupport implements Cloneabl
                         return;
                     } catch (GroovyRuntimeException e2) {
                         e1.addSuppressed(e2);
+                    }
+                } else if (thisType == receiver.getClass() && receiver instanceof GroovyObject groovyObject
+                        && groovyObject.getMetaClass() instanceof MetaClassImpl mci) {
+                    // the write above names no calling class; this closure's class is the caller
+                    MetaProperty member = mci.getNestmatePrivateProperty(thisType, property, false);
+                    if (member != null) {
+                        member.setProperty(receiver, newValue);
+                        return;
                     }
                 }
             }

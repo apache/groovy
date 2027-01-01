@@ -520,6 +520,90 @@ final class PackedClosuresTransformTest {
         assertEquals([true, 'owner'], instance(src))
     }
 
+    // GROOVY-12889
+    @Test
+    void compileStaticClosureThatAccessesAnOwnerMemberAtRunTimeIsNotPacked() {
+        // a @CompileStatic closure class resolves these bare names through its resolve strategy, so
+        // a delegate set later takes them; a hoisted body would bind them to the owner
+        String src = '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.PackedClosures
+            import org.codehaus.groovy.runtime.PackedClosure
+
+            class Config { Object name = 'unset'; Object level = 100; public Integer count = 100 }
+            class Dsl {
+                static List configure(Closure spec) {
+                    def config = new Config()
+                    spec.delegate = config
+                    spec.resolveStrategy = Closure.DELEGATE_FIRST
+                    def result = spec()
+                    [spec instanceof PackedClosure, result,
+                        config.name, config.level, config.count]
+                }
+            }
+            @CompileStatic
+            @PackedClosures
+            class App {
+                Object name = 'app'
+                public Object level = 1
+                public Integer count = 0
+                List run() {
+                    [
+                        Dsl.configure { name = 'changed' },
+                        Dsl.configure { level },
+                        Dsl.configure { level = 2 },
+                        Dsl.configure { count += 1 },
+                        Dsl.configure { count++ },
+                        Dsl.configure { (name, level) = ['n', 3] },
+                        [name, level, count]
+                    ]
+                }
+            }
+            new App().run()
+        '''
+        assertEquals([
+            [false, 'changed', 'changed', 100, 100],
+            [false, 100, 'unset', 100, 100],
+            [false, 2, 'unset', 2, 100],
+            [false, 101, 'unset', 100, 101],
+            [false, 100, 'unset', 100, 101],
+            [false, ['n', 3], 'n', 3, 100],
+            ['app', 1, 0]
+        ], instance(src))
+    }
+
+    // GROOVY-12889
+    @Test
+    void compileStaticClosureThatAccessesAnOwnerMemberAtCompileTimeIsPacked() {
+        // a property read goes through the getter, a private field directly and this.name through
+        // the owner, in a closure class too, so these still pack
+        String src = '''
+            import groovy.transform.CompileStatic
+            import groovy.transform.PackedClosures
+            import org.codehaus.groovy.runtime.PackedClosure
+
+            @CompileStatic
+            @PackedClosures
+            class App {
+                Object name = 'app'
+                private Integer hits = 0
+                List run() {
+                    Closure a = { name }
+                    Closure b = { hits += 1 }
+                    Closure c = { hits++ }
+                    Closure d = { this.name = 'changed' }
+                    boolean packed = a instanceof PackedClosure
+                        && b instanceof PackedClosure
+                        && c instanceof PackedClosure
+                        && d instanceof PackedClosure
+                    [packed, [a(), b(), c(), d()], name, hits]
+                }
+            }
+            new App().run()
+        '''
+        assertEquals([true, ['app', 1, 1, 'changed'], 'changed', 2], instance(src))
+    }
+
     // GROOVY-12661
     @Test
     void closureWithNoFreeNameCanBeRehydratedElsewhere() {
@@ -888,6 +972,9 @@ final class PackedClosuresTransformTest {
             '{ -> this.@e }()'    : '[1, 1, 0, 0]',
             '{ -> this.@e++ }()'  : '[1, 2, 0, 0]',
         ]
+        // under @CompileStatic a closure class assigns a bare property name through its resolve
+        // strategy, where a delegate set on it can take the assignment, so these are not packed
+        def compileStaticClassBodies = ['{ -> e = 5 }()', '{ -> e += 1 }()', '{ -> e++ }()', '{ -> ++e }()']
         ['', '@groovy.transform.CompileStatic'].each { mode ->
             bodies.each { body, expected ->
                 String src = """$mode
@@ -899,7 +986,8 @@ final class PackedClosuresTransformTest {
                         void setE(BigDecimal v) { sets++; e = v }
                         def m() { def r = $body; [r, this.@e, gets, sets] }
                     }"""
-                assertEquals(['Box'], generatedClassNames(src), "[$mode] $body should pack")
+                def expectedClasses = mode && body in compileStaticClassBodies ? ['Box', 'Box$_m_closure1'] : ['Box']
+                assertEquals(expectedClasses, generatedClassNames(src), "[$mode] $body")
                 assertEquals(expected, instance(src + '\n new Box().m()').toString(), "[$mode] $body")
             }
         }
@@ -939,7 +1027,9 @@ final class PackedClosuresTransformTest {
                     boolean isOk() { gets++; ok }
                     def m() { def r = { -> ok }(); [r, gets] }
                 }"""
-            assertEquals(['A', 'B', 'C', 'S'], generatedClassNames(src), "[$mode] every closure should pack")
+            // under @CompileStatic, the bare-name assignments x = 3 and e++ are not packed (see above)
+            def expectedClasses = mode ? ['A', 'A$_m_closure1', 'B', 'C', 'S', 'S$_m_closure1'] : ['A', 'B', 'C', 'S']
+            assertEquals(expectedClasses, generatedClassNames(src), "[$mode] closures packed")
             assertEquals('[2, 2, 3, 30]', instance(src + '\n new B().m()').toString(), "[$mode] subclass accessors")
             assertEquals('[1, 2, 1, 1]', instance(src + '\n S.m()').toString(), "[$mode] static accessors")
             assertEquals([true, 1], instance(src + '\n new C().m()'), "[$mode] is-getter")

@@ -449,6 +449,35 @@ Groovy development kit (`toString()`, `with`, `tap`).
 |none
 |===
 
+.How a name without a receiver is resolved in a closure
+[plantuml, ClosureResolution, svg, opts=inline, alt="A flowchart of the five steps. A local variable or parameter in scope is used first. Otherwise a member of the closure itself is used. Otherwise the first candidate of the resolve strategy that handles the name is used. Otherwise, for a method call only, another method of the closure is called. Otherwise a MissingMethodException or MissingPropertyException is thrown."]
+....
+!pragma layout smetana
+start
+if (1. local variable or\nparameter in scope?) then (yes)
+  :use it; <<info>>
+  detach
+else (no)
+  if (2. member of the\nclosure itself?) then (yes)
+    :use the closure's own; <<info>>
+    detach
+  else (no)
+    if (3. a candidate of the resolve\nstrategy handles it?) then (yes)
+      :use the first such\ncandidate (owner or delegate); <<good>>
+      detach
+    else (no)
+      if (4. a method call, and the\nclosure has the method?) then (yes)
+        :call it on the closure; <<info>>
+        detach
+      else (no)
+        :5. MissingMethodException or\nMissingPropertyException; <<bad>>
+        detach
+      endif
+    endif
+  endif
+endif
+....
+
 Steps 1 and 2 mean that a local variable hides every property of the same name, and that the closure's own
 properties hide those of the owner and the delegate:
 

@@ -22,8 +22,6 @@ import org.apache.groovy.lsp.internal.compile.CompiledDocument
 import org.apache.groovy.lsp.internal.position.PositionEncoding
 import org.junit.jupiter.api.Test
 
-import java.net.URI
-
 final class SemanticTokensTest {
 
     private static final PositionEncoding UTF16 = PositionEncoding.UTF16

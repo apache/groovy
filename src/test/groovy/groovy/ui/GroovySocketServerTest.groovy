@@ -20,14 +20,18 @@ package groovy.ui
 
 import groovy.lang.GroovyCodeSource
 import groovy.lang.GroovyShell
+import groovy.lang.Script
+import groovy.transform.CompileStatic
 import org.junit.jupiter.api.Test
 
+import java.lang.ref.WeakReference
 import java.net.InetSocketAddress
 
 import static groovy.test.GroovyAssert.shouldFail
 
 /**
- * Covers where {@code groovy -l} binds its listening socket. The server itself is not
+ * Covers where {@code groovy -l} binds its listening socket, and that it does not keep the
+ * class compiled for each connection. The server itself is not
  * started here: its accept loop runs on a non-daemon thread that nothing can stop, so a
  * test that started one would outlive the test worker.
  */
@@ -95,6 +99,32 @@ final class GroovySocketServerTest {
             GroovyMain.parseBindAddress('nowhere.invalid.:1960')
         }
         assert e.message.contains('cannot resolve host')
+    }
+
+    // GROOVY-3476: static, so that no dynamic call site in the test holds on to the class
+    @Test @CompileStatic
+    void testScriptClassOfAFinishedConnectionCanBeCollected() {
+        def shell = new GroovyShell()
+        def source = new GroovyCodeSource('line', 'socketScript.groovy', GroovyShell.DEFAULT_CODE_BASE)
+        Script first = GroovySocketServer.parseForConnection(shell, source)
+        def firstClass = new WeakReference<Class>(first.getClass())
+        first = null
+
+        Script second = GroovySocketServer.parseForConnection(shell, source)
+        assert second.getClass() != firstClass.get(), 'each connection gets a newly compiled class'
+        assert awaitCollected(firstClass)
+    }
+
+    @CompileStatic
+    private static boolean awaitCollected(WeakReference ref) {
+        for (int i = 0; i < 8 && ref.get() != null; i++) {
+            System.gc()
+            byte[][] pressure = new byte[32][]
+            for (int j = 0; j < pressure.length; j++) {
+                pressure[j] = new byte[1 << 17]
+            }
+        }
+        ref.get() == null
     }
 
     @Test

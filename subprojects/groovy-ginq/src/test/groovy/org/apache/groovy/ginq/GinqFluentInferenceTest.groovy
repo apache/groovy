@@ -30,11 +30,10 @@ import java.util.function.BiPredicate
 import java.util.function.Function
 import java.util.function.Predicate
 
-import static org.apache.groovy.ginq.GinqFluentInferenceTest.Order
-import static org.apache.groovy.ginq.GinqFluentInferenceTest.Person
-
 import static groovy.test.GroovyAssert.assertScript
 import static groovy.test.GroovyAssert.shouldFail
+import static org.apache.groovy.ginq.GinqFluentInferenceTest.Order
+import static org.apache.groovy.ginq.GinqFluentInferenceTest.Person
 
 /**
  * Closure parameters of the fluent operators are inferred from the query element

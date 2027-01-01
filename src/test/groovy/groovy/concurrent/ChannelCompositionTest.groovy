@@ -18,7 +18,6 @@
  */
 package groovy.concurrent
 
-import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 
 import static groovy.test.GroovyAssert.assertScript
@@ -106,7 +105,7 @@ final class ChannelCompositionTest {
         '''
     }
 
-    @Test @Disabled("split cleanup issue when run with other tests")
+    @Test
     void testSplit() {
         assertScript '''
             import groovy.concurrent.AsyncChannel
@@ -133,6 +132,78 @@ final class ChannelCompositionTest {
 
             assert await(bigTask).sort() == [5, 6, 7, 8]
             assert await(smallTask).sort() == [1, 2, 3, 4]
+        '''
+    }
+
+    // GROOVY-12899
+    @Test
+    void testSplitWithAClosureOrLambdaReturnsChannels() {
+        assertScript '''
+            import groovy.concurrent.AsyncChannel
+
+            AsyncChannel<Integer> filled() {
+                def source = AsyncChannel.create(10)
+                (1..6).each { source.send(it) }
+                source.close()
+                source
+            }
+
+            List drain(AsyncChannel channel) {
+                def r = []
+                for (val in channel) { r << val }
+                r
+            }
+
+            def (big, small) = filled().split { it > 3 }
+            assert big instanceof AsyncChannel && small instanceof AsyncChannel
+            assert drain(big) == [4, 5, 6]
+            assert drain(small) == [1, 2, 3]
+
+            def (bigL, smallL) = filled().split(n -> n > 3)
+            assert bigL instanceof AsyncChannel && smallL instanceof AsyncChannel
+            assert drain(bigL) == [4, 5, 6]
+            assert drain(smallL) == [1, 2, 3]
+
+            def (odd, even) = filled().split { it % 2 }
+            assert drain(odd) == [1, 3, 5]
+            assert drain(even) == [2, 4, 6]
+        '''
+    }
+
+    // GROOVY-12899
+    @Test
+    void testSplitWithAClosureOrLambdaReturnsChannelsUnderCompileStatic() {
+        assertScript '''
+            import groovy.concurrent.AsyncChannel
+            import groovy.transform.CompileStatic
+
+            @CompileStatic
+            List<AsyncChannel<Integer>> splitWithClosure(AsyncChannel<Integer> source) {
+                source.split { it > 3 }
+            }
+
+            @CompileStatic
+            List<AsyncChannel<Integer>> splitWithLambda(AsyncChannel<Integer> source) {
+                source.split((Integer n) -> n > 3)
+            }
+
+            AsyncChannel<Integer> filled() {
+                def source = AsyncChannel.create(10)
+                (1..6).each { source.send(it) }
+                source.close()
+                source
+            }
+
+            List drain(AsyncChannel channel) {
+                def r = []
+                for (val in channel) { r << val }
+                r
+            }
+
+            for (parts in [splitWithClosure(filled()), splitWithLambda(filled())]) {
+                assert drain(parts[0]) == [4, 5, 6]
+                assert drain(parts[1]) == [1, 2, 3]
+            }
         '''
     }
 

@@ -48,42 +48,45 @@ In Groovy we work with three kinds of objects: POJO, POGO and Groovy Interceptor
 
 For every method call Groovy checks whether the object is a POJO or a POGO. For POJOs, Groovy fetches its `MetaClass` from the gapi:groovy.lang.MetaClassRegistry[] and delegates method invocation to it. For POGOs, Groovy takes more steps, as illustrated in the following figure:
 
-.Groovy interception mechanism
-[plantuml, GroovyInterceptions, png]
+.Groovy interception and method dispatch
+[plantuml, GroovyInterceptions, svg, opts=inline, alt="A flowchart of a method call on a Groovy object. Interception, which is rarely used, comes first and takes every call: if the class implements GroovyInterceptable, its own invokeMethod is called; otherwise, if invokeMethod is defined on its MetaClass, that is called. Then normal dispatch: a method that matches, in the class or its MetaClass, is called; otherwise a property of that name whose value can be called, a Closure or an object with a call method, is called; otherwise methodMissing is called if the class has one; otherwise invokeMethod is called if the class overrides it; otherwise a MissingMethodException is thrown."]
 ....
 !pragma layout smetana
+!pragma useVerticalIf on
 start
-if (Class implements\nGroovyInterceptable?) then (yes)
-    :Call its invokeMethod();
+partition "Interception, for every call (rarely used)" {
+  if (1. implements\nGroovyInterceptable?) then (yes)
+    :call its own\ninvokeMethod(); <<info>>
     detach
-else (no)
-    if (Method exists in\nMetaClass or class?) then (yes)
-        :Call interceptor or\noriginal method;
-        detach
-    else (no)
-        if (Property exists in\nMetaClass or class?) then (yes)
-            if (Is property type\nClosure?) then (yes)
-                :Call closure's\ncall() method;
-                detach
-            else (no)
-            endif
-        else (no)
-        endif
-        if (Has methodMissing()?) then (yes)
-            :Call its\nmethodMissing();
-            detach
-        else (no)
-            if (has invokeMethod()?) then (yes)
-                :Call its\ninvokeMethod();
-                detach
-            else (no)
-                :Throw\nMissingMethodException;
-                detach
-            endif
-        endif
-    endif
-endif
+  elseif (2. invokeMethod defined\non its MetaClass?) then (yes)
+    :call that\ninvokeMethod(); <<info>>
+    detach
+  else (no)
+  endif
+}
+partition "Normal dispatch" {
+  if (3. a matching method in the\nclass or its MetaClass?) then (yes)
+    :call the method; <<good>>
+    detach
+  elseif (4. a property of that name\nwhose value can be called?) then (yes)
+    :call the Closure, or the\nvalue's call() method; <<good>>
+    detach
+  elseif (5. has methodMissing()?) then (yes)
+    :call its\nmethodMissing(); <<info>>
+    detach
+  elseif (6. overrides\ninvokeMethod()?) then (yes)
+    :call its\ninvokeMethod(); <<info>>
+    detach
+  else (no)
+  endif
+  :throw\nMissingMethodException; <<bad>>
+  detach
+}
 ....
+
+The matching method of step 3 can be one the class declares or inherits, or one added through its `MetaClass`,
+by a category or by the GDK. In step 4, a `Map` offers its entry of that name as such a property, and a script
+its binding variable of that name.
 
 A method call or property access without an explicit receiver inside a closure first selects its receiver from the
 closure's owner and delegate, as described in the
@@ -2464,6 +2467,16 @@ class A {
     void method2() { ... } // no interrupt checks
 }
 ----
+|enabled|true|Set to false on a class, method, field or declaration to leave it without the interrupt checks that another `@ThreadInterrupt` would add. See gapi:groovy.transform.ThreadInterrupt[] for details.|
+[source,groovy]
+----
+@ThreadInterrupt
+class A {
+    void method1() { ... } // interrupt checks added
+    @ThreadInterrupt(enabled=false)
+    void method2() { ... } // no interrupt checks
+}
+----
 |=======================================================================
 
 [[xform-TimedInterrupt]]
@@ -2543,6 +2556,16 @@ class A {
     void method2() { ... } // no interrupt checks
 }
 ----
+|enabled|true|Set to false on a class, method, field or declaration to leave it without the timeout checks that another `@TimedInterrupt` would add. See gapi:groovy.transform.TimedInterrupt[] for details.|
+[source,groovy]
+----
+@TimedInterrupt(10)
+class A {
+    void method1() { ... } // timeout checks added
+    @TimedInterrupt(enabled=false)
+    void method2() { ... } // no timeout checks
+}
+----
 |=======================================================================
 
 WARNING: `@TimedInterrupt` is currently not compatible with static methods!
@@ -2615,6 +2638,16 @@ class A {
     @ConditionalInterrupt(applyToAllMembers=false)
     void method1() { ... } // interrupt checked added
     void method2() { ... } // no interrupt checks
+}
+----
+|enabled|true|Set to false on a class, method, field or declaration to leave it without the conditional checks that another `@ConditionalInterrupt` would add. See gapi:groovy.transform.ConditionalInterrupt[] for details.|
+[source,groovy]
+----
+@ConditionalInterrupt({ counter++ > 10 })
+class A {
+    void method1() { ... } // conditional checks added
+    @ConditionalInterrupt(enabled=false)
+    void method2() { ... } // no conditional checks
 }
 ----
 |=======================================================================
@@ -3074,6 +3107,32 @@ grammar can’t check for, and resolves classes.
 * _Class Generation_: creates the bytecode of the class in memory
 * _Output_: write the binary output to the file system
 * _Finalization_: Perform any last cleanup
+
+.The compilation phases, and where transformations and static type checking run
+[plantuml, CompilationPhases, svg, opts=inline, alt="The nine compilation phases in order: initialization, parsing, conversion, semantic analysis, canonicalization, instruction selection, class generation, output and finalization. Local transformations run in semantic analysis or a later phase. Static type checking runs in instruction selection, so code added in that phase or later is not type checked."]
+....
+!pragma layout smetana
+start
+:1. Initialization\nopen sources, apply the configuration;
+:2. Parsing\nsource to parse tree;
+:3. Conversion\nparse tree to AST;
+:4. Semantic analysis\nresolve classes, checks the grammar cannot make; <<info>>
+note right
+  local transformations run
+  in this phase or a later one
+end note
+:5. Canonicalization\ncomplete the AST;
+:6. Instruction selection\nprepare for class generation; <<info>>
+note right
+  @TypeChecked and @CompileStatic run here:
+  code added in this phase or later
+  is not type checked
+end note
+:7. Class generation\nbytecode in memory;
+:8. Output\nwrite class files;
+:9. Finalization\nclean up;
+stop
+....
 
 Generally speaking, there is more type information available later in
 the phases. If your transformation is concerned with reading the AST,

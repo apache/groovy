@@ -44,8 +44,12 @@ import java.util.function.Supplier;
  * <p>
  * By default, the scope uses a <b>fail-fast</b> policy: when any child
  * task completes exceptionally, all sibling tasks are cancelled
- * immediately. The first failure becomes the primary exception;
- * subsequent failures are added as suppressed exceptions.
+ * immediately, even if the body has already returned and the scope is
+ * waiting for them, and a sibling that is running is interrupted. A task
+ * launched after the failure is not run: {@link #async(Supplier)} returns
+ * an {@link Awaitable} that is already cancelled. The first failure
+ * becomes the primary exception; subsequent failures are added as
+ * suppressed exceptions.
  * <p>
  * A failure is rethrown as the exception the task threw, including a
  * checked exception, as {@code await} does.
@@ -79,7 +83,9 @@ public interface AsyncScope extends AutoCloseable {
     /**
      * Launches a child task within this scope.
      * The task's lifetime is bound to the scope: when the scope is closed,
-     * all incomplete child tasks are cancelled.
+     * all incomplete child tasks are cancelled. In a fail-fast scope where a
+     * child has already failed, the task is not run, and the returned
+     * {@code Awaitable} is already cancelled.
      *
      * @param supplier the task body to execute
      * @param <T>      the result type
@@ -107,7 +113,7 @@ public interface AsyncScope extends AutoCloseable {
     int getChildCount();
 
     /**
-     * Cancels all child tasks.
+     * Cancels all child tasks, interrupting those that are running.
      */
     void cancelAll();
 
@@ -115,6 +121,12 @@ public interface AsyncScope extends AutoCloseable {
      * Closes the scope, waiting for all child tasks to complete.
      * If any child failed and fail-fast is enabled, remaining children
      * are cancelled and the first failure is rethrown.
+     * <p>
+     * As with {@code StructuredTaskScope.close()}, no child outlives the
+     * scope: a cancelled child is waited for until the thread running it
+     * has finished, so a task that ignores its interrupt delays the close.
+     * An interrupt of the closing thread does not end the wait; its
+     * interrupt status is restored when the close completes.
      *
      * @apiNote The failure is rethrown as itself, so this method can throw a
      * checked exception it does not declare; see the class documentation.
@@ -205,8 +217,8 @@ public interface AsyncScope extends AutoCloseable {
 
     /**
      * Creates a scope with a timeout. If the body does not complete within
-     * the specified duration, all child tasks are cancelled and the scope
-     * throws {@link TimeoutException}.
+     * the specified duration, all child tasks are cancelled and, once they
+     * have ended, the scope throws {@link TimeoutException}.
      *
      * @param timeout the maximum duration for the scope
      * @param body    the function to execute within the scope

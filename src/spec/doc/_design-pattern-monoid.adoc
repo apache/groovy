@@ -110,7 +110,7 @@ processor, one core could add `10` plus `11`, another core `12` plus `13`, and s
 We'd use the _identity_ element if needed (shown being added to `16` in our example).
 Then the intermediate results could also be added together concurrently and so on until the result was reached.
 
-[plantuml, MonoidAddition, png]
+[plantuml, MonoidAddition, svg, opts=inline, alt="A tree adding 10 to 16 in pairs, with the identity 0 as the eighth value: 10 and 11 make 21, 12 and 13 make 25, 14 and 15 make 29, 16 and 0 make 16; then 21 and 25 make 46, and 29 and 16 make 45; and 46 and 45 make 91."]
 ....
 !pragma layout smetana
 skinparam shadowing false

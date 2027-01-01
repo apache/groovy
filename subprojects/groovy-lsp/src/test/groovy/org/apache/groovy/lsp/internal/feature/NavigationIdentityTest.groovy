@@ -18,10 +18,7 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import java.lang.reflect.Modifier
-import java.nio.file.Files
-import java.nio.file.Path
-import javax.tools.ToolProvider
+import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.compile.AstQuery
 import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
 import org.apache.groovy.lsp.internal.compile.CompiledDocument
@@ -50,39 +47,43 @@ import org.codehaus.groovy.ast.stmt.EmptyStatement
 import org.codehaus.groovy.ast.stmt.ExpressionStatement
 import org.codehaus.groovy.control.CompilerConfiguration
 import org.codehaus.groovy.control.SourceUnit
-import org.eclipse.lsp4j.CallHierarchyItem
-import org.eclipse.lsp4j.CompletionItem
-import org.eclipse.lsp4j.FileRename
-import org.eclipse.lsp4j.Range
-import org.eclipse.lsp4j.RenameFile
-import org.eclipse.lsp4j.SymbolKind
-import org.eclipse.lsp4j.TypeHierarchyItem
-import org.junit.jupiter.api.Assumptions
-import org.junit.jupiter.api.io.TempDir
-import static org.objectweb.asm.Opcodes.ACC_PUBLIC
-
-import org.apache.groovy.lsp.internal.LspFixture
 import org.eclipse.lsp4j.CallHierarchyIncomingCallsParams
+import org.eclipse.lsp4j.CallHierarchyItem
 import org.eclipse.lsp4j.CallHierarchyOutgoingCallsParams
 import org.eclipse.lsp4j.CallHierarchyPrepareParams
+import org.eclipse.lsp4j.CompletionItem
 import org.eclipse.lsp4j.DefinitionParams
 import org.eclipse.lsp4j.DocumentLinkParams
 import org.eclipse.lsp4j.ExecuteCommandParams
+import org.eclipse.lsp4j.FileRename
 import org.eclipse.lsp4j.HoverParams
 import org.eclipse.lsp4j.MarkupContent
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.PrepareRenameParams
+import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.ReferenceContext
 import org.eclipse.lsp4j.ReferenceParams
+import org.eclipse.lsp4j.RenameFile
 import org.eclipse.lsp4j.RenameParams
 import org.eclipse.lsp4j.SignatureHelpParams
+import org.eclipse.lsp4j.SymbolKind
 import org.eclipse.lsp4j.TextDocumentIdentifier
+import org.eclipse.lsp4j.TypeHierarchyItem
 import org.eclipse.lsp4j.TypeHierarchyPrepareParams
 import org.eclipse.lsp4j.TypeHierarchySubtypesParams
 import org.eclipse.lsp4j.TypeHierarchySupertypesParams
 import org.eclipse.lsp4j.WorkspaceEdit
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+import javax.tools.ToolProvider
+import java.lang.reflect.Modifier
+import java.nio.file.Files
+import java.nio.file.Path
+
+import static org.objectweb.asm.Opcodes.ACC_PUBLIC
 
 final class NavigationIdentityTest {
     private static final PositionEncoding UTF16 = PositionEncoding.UTF16

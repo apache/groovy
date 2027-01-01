@@ -504,4 +504,137 @@ final class CovariantReturnTest {
             assert new StringIterator().next() == 'dummy'
         '''
     }
+
+    // GROOVY-12911
+    @Test
+    void testUnrelatedInheritedReturnTypes() {
+        def err = shouldFail '''
+            interface A { String m() }
+            interface B { Integer m() }
+            interface C extends A, B {}
+        '''
+        assert err.message.contains('interface C inherits m() with unrelated return types java.lang.String from A and java.lang.Integer from B')
+
+        err = shouldFail '''
+            interface Result {}
+            interface ResultA extends Result {}
+            interface ResultB extends Result {}
+            interface Repo { Result find(String s) }
+            interface RepoA extends Repo { ResultA find(String s) }
+            interface RepoB extends Repo { ResultB find(String s) }
+            abstract class C implements RepoA, RepoB {}
+        '''
+        assert err.message.contains('class C inherits find(java.lang.String) with unrelated return types ResultA from RepoA and ResultB from RepoB')
+
+        err = shouldFail '''
+            interface X {}
+            interface Y {}
+            abstract class P { abstract X m() }
+            interface B { Y m() }
+            abstract class C extends P implements B {}
+        '''
+        assert err.message.contains('class C inherits m() with unrelated return types X from P and Y from B')
+
+        err = shouldFail '''
+            interface A<T> { T get() }
+            interface B { Integer get() }
+            interface C extends A<String>, B {}
+        '''
+        assert err.message.contains('interface C inherits get() with unrelated return types java.lang.String from A and java.lang.Integer from B')
+
+        err = shouldFail '''
+            interface A { int m() }
+            interface B { long m() }
+            abstract class C implements A, B {}
+        '''
+        assert err.message.contains('class C inherits m() with unrelated return types int from A and long from B')
+
+        err = shouldFail '''
+            interface A { String m() }
+            interface B { Integer m() }
+            trait T implements A, B {}
+        '''
+        assert err.message.contains('trait T inherits m() with unrelated return types java.lang.String from A and java.lang.Integer from B')
+
+        err = shouldFail '''
+            trait T1 { abstract String m() }
+            trait T2 { abstract Integer m() }
+            abstract class C implements T1, T2 {}
+        '''
+        assert err.message.contains('class C inherits m() with unrelated return types java.lang.String from T1 and java.lang.Integer from T2')
+    }
+
+    // GROOVY-12911
+    @Test
+    void testRelatedInheritedReturnTypes() {
+        assertScript '''
+            interface X {}
+            interface Y {}
+            interface XY extends X, Y {}
+            interface A { X m() }
+            interface B { Y m() }
+            interface C { XY m() }
+            interface ABC extends A, B, C {}
+            abstract class Base implements A, B, C {}
+            class Impl extends Base implements ABC {
+                XY m() { new XY() {} }
+            }
+
+            A a = new Impl()
+            assert a.m() instanceof XY
+        '''
+
+        assertScript '''
+            interface A<T> { T get() }
+            interface B { CharSequence get() }
+            interface C extends A<String>, B {}
+            interface D<U> extends A<U>, B {}
+            class E implements C { String get() { 'e' } }
+
+            B b = new E()
+            assert b.get() == 'e'
+        '''
+
+        assertScript '''
+            interface X {}
+            interface Y {}
+            interface A { X m() }
+            interface B { Y m() }
+            class P { X m() { null } }
+            interface Q { Object m() }
+            abstract class C extends P implements A, Q {}
+            abstract class D implements A, B {
+                abstract XY m()
+            }
+            interface XY extends X, Y {}
+
+            assert C.methods.any { it.name == 'm' && it.returnType == X }
+            assert D.getDeclaredMethod('m').returnType == XY
+        '''
+
+
+        assertScript '''
+            interface X {}
+            interface Y {}
+            interface XY extends X, Y {}
+            class XYImpl implements XY {}
+            interface A { X m() }
+            interface B { Y m() }
+            trait T implements A, B {
+                XY m() { new XYImpl() }
+            }
+            trait U implements A, B {
+                abstract XY m()
+            }
+            class C implements T {}
+            class D implements U {
+                XY m() { new XYImpl() }
+            }
+
+            A a = new C()
+            assert a.m() instanceof XY
+            B b = new D()
+            assert b.m() instanceof XY
+        '''
+    }
 }

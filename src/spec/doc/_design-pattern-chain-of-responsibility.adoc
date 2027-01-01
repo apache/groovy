@@ -36,7 +36,7 @@ The output will be a list of files (with slightly different format depending on 
 
 Here is a UML representation:
 
-[plantuml, ChainOfResponsibilityClasses, png]
+[plantuml, ChainOfResponsibilityClasses, svg, opts=inline, alt="A class diagram. A script uses UnixLister, which forwards to WindowsLister if required, which forwards to DefaultLister. Each lister has listFiles(dir), and the first two hold a nextInLine."]
 ....
 !pragma layout smetana
 skinparam nodesep 200

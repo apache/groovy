@@ -1737,7 +1737,7 @@ def cfg = new ConfigSlurper().parse("""
 
     // GROOVY-7770: StackTraceUtils.deepSanitize will spin indefinitely on circular exceptions
     @Timeout(value = 8, unit = TimeUnit.SECONDS)
-    @NotYetImplemented @Test
+    @Test
     void testGroovy7770() {
         def e1 = new Exception('e1')
         def e2 = new Exception(e1)
@@ -3868,7 +3868,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-10817: Incorrect line number reporting
-    @NotYetImplemented @Test
+    @Test
     void testGroovy10817() {
         def src = new String((            'LyoNCiAqIFRoaXMgc2NyaXB0IGlzIHJ1biB3aGVuIGEgc2tpbiBpcyBzZWxlY3RlZC4NCiAqIFRoZSBz' +
             'Y3JpcHQgcHJvZHVjZXMgdGhlIHVzZXIgaW50ZXJmYWNlLCBhbmQgY2FuIGJlIGVkaXRlZCB0byBhZGQg' +
@@ -4843,7 +4843,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12510: STC accepts a private method of a superclass called through a subclass receiver
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12510() {
         ['TypeChecked', 'CompileStatic'].each { mode ->
             def src = """
@@ -4927,25 +4927,23 @@ def cfg = new ConfigSlurper().parse("""
 
     }
 
-    // GROOVY-12523: STC: x.@name is accepted for a private field of a superclass when the type of x is a subclass
-    @NotYetImplemented @Test
+    // GROOVY-12523: x.@name for a private field of a superclass, where the type of x is a subclass
+    // nested in that superclass, compiled when type checked and failed at run time
+    @Test
     void testGroovy12523() {
-        ['TypeChecked', 'CompileStatic'].each { mode ->
-            def src = """
-                @groovy.transform.${mode}
+        ['', '@groovy.transform.TypeChecked', '@groovy.transform.CompileStatic'].each { mode ->
+            assertScript """
+                ${mode}
                 class Outer12523 {
                     private String f = 'outer'
                     static class Sub extends Outer12523 {
                         String read(Sub sub) { sub.@f }
                     }
                 }
+                def sub = new Outer12523.Sub()
+                assert sub.read(sub) == 'outer'
             """
-            def err = shouldFail(MultipleCompilationErrorsException) {
-                new GroovyClassLoader().parseClass(src)
-            }
-            assert err.message =~ /(?is)(cannot access field|cannot access.*field|field .*inaccessible|private field)/
         }
-
     }
 
     // GROOVY-12539: FileReaderSource does not strip a UTF-8 BOM: checks 0xFF instead of 0xBF
@@ -5170,7 +5168,7 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12637: CS: an Object method such as toString() or hashCode() called without a receiver inside an inner class (named or anonymous) is resolved to the *outer* class's override, instead of the method the inner class inherits
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12637() {
         assertScript '''
             @groovy.transform.CompileStatic

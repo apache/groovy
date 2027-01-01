@@ -282,6 +282,209 @@ final class AsyncAwaitTest {
         '''
     }
 
+    // GROOVY-12893
+    @Test
+    void testScopeFailFastWhenTheBodyHasAlreadyReturned() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+
+            def release = new CountDownLatch(1)   // lets the sibling finish when the test is done
+            def caught = null
+            def waiter = Thread.startDaemon {
+                try {
+                    AsyncScope.withScope { scope ->
+                        scope.async { release.await(); 'sibling' }
+                        scope.async { Thread.sleep(100); throw new RuntimeException('early') }
+                        // the body returns at once, so withScope is already closing the scope
+                        // when the second task fails
+                    }
+                } catch (RuntimeException e) {
+                    caught = e
+                }
+            }
+            try {
+                waiter.join(5000)
+                assert caught?.message == 'early'
+            } finally {
+                release.countDown()
+            }
+        '''
+    }
+
+    // GROOVY-12893
+    @Test
+    void testScopeFailFastInterruptsTheSiblings() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.TimeUnit
+            import static groovy.test.GroovyAssert.shouldFail
+
+            def siblingStarted = new CountDownLatch(1)
+            def siblingInterrupted = new CountDownLatch(1)
+            def release = new CountDownLatch(1)   // lets the sibling finish when the test is done
+            try {
+                shouldFail(RuntimeException) {
+                    AsyncScope.withScope { scope ->
+                        scope.async {
+                            siblingStarted.countDown()
+                            try {
+                                release.await()
+                            } catch (InterruptedException e) {
+                                siblingInterrupted.countDown()
+                            }
+                        }
+                        def failing = scope.async {
+                            siblingStarted.await()
+                            throw new RuntimeException('early')
+                        }
+                        await failing   // the body is still running when the failure arrives
+                    }
+                }
+                assert siblingInterrupted.await(5, TimeUnit.SECONDS)
+            } finally {
+                release.countDown()
+            }
+        '''
+    }
+
+    // GROOVY-12895
+    @Test
+    void testScopeFailFastCancelsAChildLaunchedAfterTheFailure() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.atomic.AtomicBoolean
+
+            def release = new CountDownLatch(1)   // lets a late child that does run finish when the test is done
+            def lateRan = new AtomicBoolean()
+            def late = null
+            def caught = null
+            def waiter = Thread.startDaemon {
+                try {
+                    AsyncScope.withScope { scope ->
+                        def failing = scope.async { throw new RuntimeException('early') }
+                        try {
+                            await failing
+                        } catch (RuntimeException ignored) {
+                            // the failure has happened, so fail-fast has been triggered
+                        }
+                        late = scope.async { lateRan.set(true); release.await(); 'late' }
+                    }
+                } catch (RuntimeException e) {
+                    caught = e
+                }
+            }
+            try {
+                waiter.join(5000)
+                assert caught?.message == 'early'
+                assert late.isCancelled()
+                assert !lateRan.get()
+            } finally {
+                release.countDown()
+            }
+        '''
+    }
+
+    // GROOVY-12895
+    @Test
+    void testScopeWithoutFailFastRunsAChildLaunchedAfterAFailure() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import groovy.concurrent.Awaitable
+            import static groovy.test.GroovyAssert.shouldFail
+
+            def scope = AsyncScope.create(Awaitable.getExecutor(), false)
+            def failing = scope.async { throw new RuntimeException('early') }
+            shouldFail(RuntimeException) { await failing }
+            def late = scope.async { 'late' }
+            assert await(late) == 'late'
+            def e = shouldFail(RuntimeException) { scope.close() }
+            assert e.message == 'early'
+        '''
+    }
+
+    // GROOVY-12897
+    @Test
+    void testScopeWaitsForACancelledChildThatIgnoresItsInterrupt() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.TimeUnit
+            import java.util.concurrent.atomic.AtomicBoolean
+            import static groovy.test.GroovyAssert.shouldFail
+
+            def started = new CountDownLatch(1)
+            def finished = new AtomicBoolean()
+            def e = shouldFail(RuntimeException) {
+                AsyncScope.withScope { scope ->
+                    scope.async {
+                        started.countDown()
+                        // sleeps to a deadline, going back to sleep when interrupted
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+                        for (long left; (left = deadline - System.nanoTime()) > 0;) {
+                            try {
+                                TimeUnit.NANOSECONDS.sleep(left)
+                            } catch (InterruptedException ignored) {
+                            }
+                        }
+                        finished.set(true)
+                    }
+                    scope.async { started.await(); throw new RuntimeException('early') }
+                }
+            }
+            assert e.message == 'early'
+            assert finished.get()   // the cancelled child had ended by the time withScope returned
+        '''
+    }
+
+    // GROOVY-12897
+    @Test
+    void testScopeCloseKeepsWaitingWhenInterruptedAndRestoresTheInterrupt() {
+        assertScript '''
+            import groovy.concurrent.AsyncScope
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.TimeUnit
+            import java.util.concurrent.atomic.AtomicBoolean
+
+            def started = new CountDownLatch(1)
+            def finished = new AtomicBoolean()
+            def caught = null
+            boolean finishedAtReturn = false
+            boolean interruptedAfter = false
+            def closer = Thread.start {
+                try {
+                    AsyncScope.withScope { scope ->
+                        scope.async {
+                            started.countDown()
+                            // sleeps to a deadline, going back to sleep when interrupted
+                            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+                            for (long left; (left = deadline - System.nanoTime()) > 0;) {
+                                try {
+                                    TimeUnit.NANOSECONDS.sleep(left)
+                                } catch (InterruptedException ignored) {
+                                }
+                            }
+                            finished.set(true)
+                        }
+                        scope.async { started.await(); throw new RuntimeException('early') }
+                    }
+                } catch (RuntimeException e) {
+                    caught = e
+                    finishedAtReturn = finished.get()
+                    interruptedAfter = Thread.currentThread().isInterrupted()
+                }
+            }
+            started.await()
+            closer.interrupt()   // the closing thread is interrupted while the scope waits for the child
+            closer.join(5000)
+            assert caught?.message == 'early'
+            assert finishedAtReturn
+            assert interruptedAfter
+        '''
+    }
+
     @Test
     void testScopeWaitsForAllChildren() {
         assertScript '''
@@ -4812,19 +5015,17 @@ final class AsyncAwaitTest {
     void testSharedLaterFailureIsSuppressedOnce() {
         assertScript '''
             import groovy.concurrent.AsyncScope
+            import groovy.concurrent.Awaitable
             import static groovy.test.GroovyAssert.shouldFail
 
             def first = new IllegalStateException('first')
             def shared = new IllegalStateException('shared')
-            def e = shouldFail(IllegalStateException) {
-                AsyncScope.withScope { scope ->
-                    def a = scope.async { throw first }
-                    try { await a } catch (IllegalStateException ignored) { }
-                    scope.async { throw shared }
-                    scope.async { throw shared }
-                    null
-                }
-            }
+            // without fail-fast every child runs, and close() takes their failures in launch order
+            def scope = AsyncScope.create(Awaitable.getExecutor(), false)
+            scope.async { throw first }
+            scope.async { throw shared }
+            scope.async { throw shared }
+            def e = shouldFail(IllegalStateException) { scope.close() }
             assert e.is(first)
             assert e.suppressed as List == [shared]
 

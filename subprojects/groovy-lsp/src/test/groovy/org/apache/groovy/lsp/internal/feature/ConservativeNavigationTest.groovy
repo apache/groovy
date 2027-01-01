@@ -18,48 +18,48 @@
  */
 package org.apache.groovy.lsp.internal.feature
 
-import java.lang.reflect.Modifier
-import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
-import org.apache.groovy.lsp.internal.compile.CompiledDocument
-import org.apache.groovy.lsp.internal.compile.Identifiers
-import org.apache.groovy.lsp.internal.position.Positions
-import org.codehaus.groovy.ast.ASTNode
-import org.codehaus.groovy.ast.ClassNode
-import org.codehaus.groovy.ast.CompileUnit
-import org.codehaus.groovy.ast.MethodNode
-import org.codehaus.groovy.ast.ModuleNode
-import org.codehaus.groovy.ast.expr.MethodCallExpression
-import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
-import org.codehaus.groovy.ast.stmt.EmptyStatement
-import org.codehaus.groovy.ast.stmt.ExpressionStatement
-import org.eclipse.lsp4j.FileRename
-import org.eclipse.lsp4j.InlayHint
-import org.eclipse.lsp4j.WorkspaceEdit
-
 import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.compile.AstQuery
+import org.apache.groovy.lsp.internal.compile.CompilationSnapshot
+import org.apache.groovy.lsp.internal.compile.CompiledDocument
 import org.apache.groovy.lsp.internal.compile.CompilerSettings
 import org.apache.groovy.lsp.internal.compile.GroovyCompiler
+import org.apache.groovy.lsp.internal.compile.Identifiers
 import org.apache.groovy.lsp.internal.position.PositionEncoding
+import org.apache.groovy.lsp.internal.position.Positions
 import org.apache.groovy.lsp.internal.workspace.TextDocument
+import org.codehaus.groovy.ast.ASTNode
+import org.codehaus.groovy.ast.ClassHelper
+import org.codehaus.groovy.ast.ClassNode
+import org.codehaus.groovy.ast.CompileUnit
+import org.codehaus.groovy.ast.FieldNode
+import org.codehaus.groovy.ast.MethodNode
+import org.codehaus.groovy.ast.ModuleNode
+import org.codehaus.groovy.ast.Parameter
+import org.codehaus.groovy.ast.expr.MethodCallExpression
+import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
+import org.codehaus.groovy.ast.expr.VariableExpression
+import org.codehaus.groovy.ast.stmt.EmptyStatement
+import org.codehaus.groovy.ast.stmt.ExpressionStatement
+import org.codehaus.groovy.transform.stc.StaticTypesMarker
 import org.eclipse.lsp4j.DefinitionParams
+import org.eclipse.lsp4j.FileRename
 import org.eclipse.lsp4j.HoverParams
+import org.eclipse.lsp4j.InlayHint
 import org.eclipse.lsp4j.InlayHintParams
 import org.eclipse.lsp4j.MarkupContent
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.PrepareRenameParams
+import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.ReferenceContext
 import org.eclipse.lsp4j.ReferenceParams
-import org.eclipse.lsp4j.Range
 import org.eclipse.lsp4j.RenameParams
 import org.eclipse.lsp4j.TextDocumentIdentifier
-import org.codehaus.groovy.ast.ClassHelper
-import org.codehaus.groovy.ast.FieldNode
-import org.codehaus.groovy.ast.Parameter
-import org.codehaus.groovy.ast.expr.VariableExpression
-import org.codehaus.groovy.transform.stc.StaticTypesMarker
+import org.eclipse.lsp4j.WorkspaceEdit
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+
+import java.lang.reflect.Modifier
 
 final class ConservativeNavigationTest {
 
@@ -349,7 +349,7 @@ final class ConservativeNavigationTest {
     }
 
     @Test
-    void renameRefusesCallCoveringClassNameAndSkipsFileRename() {
+    void renameFindsAClassNameUnderACallAndSkipsFileRename() {
         def src = 'class Hello {}\n'
         def uri = open('Hello.groovy', src)
         def doc = compiled(uri)
@@ -368,7 +368,8 @@ final class ConservativeNavigationTest {
         place(touch, 1, 1, doc.text.length())
         type.addMethod(touch)
         assert AstQuery.nodeAt(doc.module, doc.toTextDocument(), at(doc.text, 'Hello'), ENC) instanceof MethodCallExpression
-        assert rename.willRenameFiles([new FileRename(uri, renamed)], snapshot(), ENC).changes.isEmpty()
+        // the class name is read from the declaration, not from the innermost node
+        assert newTexts(rename.willRenameFiles([new FileRename(uri, renamed)], snapshot(), ENC)) == ['World']
 
         def txt = open('Hello.txt', 'class Hello {}\n')
         def txtDoc = compiled(txt)

@@ -39,13 +39,43 @@ configurations {
     asciidocExtensions
 }
 
-tasks.withType(AbstractAsciidoctorTask).configureEach {
+/**
+ * Every file reached by following the include:: directives from the given AsciiDoc files,
+ * transitively, the given files among them. Gradle cannot see these includes, which bring in
+ * other documents and the example code they show, so a task that does not declare them as
+ * inputs stays up to date, or is restored stale from the build cache, when only they change.
+ */
+def includedFiles = { Collection<File> documents ->
+    Set<File> seen = []
+    List<File> todo = documents.collect { it.canonicalFile }
+    while (todo) {
+        File file = todo.pop()
+        if (!seen.add(file) || !file.name.endsWith('.adoc')) continue
+        (file.getText('UTF-8') =~ /(?m)^\s*include::([^\[]+)\[/).each { match, target ->
+            File included = new File(file.parentFile, target).canonicalFile
+            if (included.file) todo << included
+        }
+    }
+    seen
+}
+
+tasks.withType(AbstractAsciidoctorTask).configureEach { task ->
     outputs.cacheIf { true }
+    inputs.files(providers.provider { includedFiles(task.sourceFileTree.files) })
+            .withPropertyName('includedFiles').withPathSensitivity(PathSensitivity.RELATIVE)
     usesService(ConcurrentExecutionControlBuildService.restrict(AbstractAsciidoctorTask, gradle))
     configurations 'asciidocExtensions'
     jvm {
         jvmArgs("--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED", "--add-opens", "java.base/java.io=ALL-UNNAMED")
         jvmArgs("-Xmx2g")
+    }
+    // the colours shared by the PlantUML diagrams (see the file). asciidoctor-diagram keys its own
+    // cache on a diagram's source alone, so the cache is dropped to redraw them all when it changes
+    def plantumlConfig = rootProject.file('src/spec/doc/assets/diagram/groovy.puml')
+    inputs.file(plantumlConfig).withPropertyName('plantumlConfig').withPathSensitivity(PathSensitivity.NONE)
+    attributes plantumlconfig: plantumlConfig.absolutePath
+    doFirst {
+        new File(outputDir, '.asciidoctor/diagram').deleteDir()
     }
 }
 

@@ -25,7 +25,7 @@
 The https://en.wikipedia.org/wiki/Observer_pattern[Observer Pattern] allows one or more _observers_ to be notified
 about changes or events from a _subject_ object.
 
-[plantuml, ObserverClasses, png]
+[plantuml, ObserverClasses, svg, opts=inline, alt="A class diagram. A Subject holds an observerCollection, with registerObserver(observer), unregisterObserver(observer) and notifyObservers(), and aggregates Observers. Observer declares update(), which ConcreteObserver1 to ConcreteObserverN implement."]
 ....
 !pragma layout smetana
 skinparam ClassBorderColor<<Hidden>> Transparent

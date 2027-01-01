@@ -20,9 +20,6 @@ package org.apache.groovy.ginq.provider.sql
 
 import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
-
-import java.util.LinkedHashMap
-import java.util.LinkedHashSet
 import org.apache.groovy.ginq.provider.sql.ir.SqlBinary
 import org.apache.groovy.ginq.provider.sql.ir.SqlCaseWhen
 import org.apache.groovy.ginq.provider.sql.ir.SqlCast

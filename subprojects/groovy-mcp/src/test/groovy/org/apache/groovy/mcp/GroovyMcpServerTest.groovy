@@ -190,6 +190,10 @@ final class GroovyMcpServerTest {
         assert limitsJson.classpathEntries == 1
         assert limitsJson.root == root.toAbsolutePath().normalize().toString()
         assert limitsJson.snippetUri == 'groovy-buffer:snippet'
+        assert limitsJson.maxOpenBuffers == McpServerConfig.DEFAULT_MAX_OPEN_BUFFERS
+        assert limitsJson.maxOpenChars == McpServerConfig.DEFAULT_MAX_OPEN_CHARS
+        assert limitsJson.openBuffers == 0
+        assert limitsJson.openChars == 0
 
         def keywords = new JsonSlurper().parseText(read('groovy://language/keywords').contents[0].text) as List
         assert keywords.contains('class')
@@ -319,7 +323,8 @@ final class GroovyMcpServerTest {
 
     @Test
     void smallLimitsRejectOversizedPayloadsAndAServerWithoutRootRejectsPaths(@TempDir Path root) {
-        server = new GroovyMcpServer(new McpServerConfig(null, List.of(), 130, 16, 32))
+        server = new GroovyMcpServer(McpServerConfig.builder()
+                .maxMessageBytes(130).maxSourceChars(16).maxResultChars(32).build())
         ready(server)
         def hugeLine = '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"' + ('x' * 80) + '"}}'
         assert json(server.exchange(hugeLine)).error.message.contains('exceeds')
@@ -328,8 +333,7 @@ final class GroovyMcpServerTest {
         def oversized = tool('groovy_diagnostics', [text: 'class BigEnough {}'])
         assert oversized.isError == true
         assert oversized.structuredContent.error == 'too large'
-        def sourceCapped = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, 16, McpServerConfig.DEFAULT_MAX_RESULT_CHARS))
+        def sourceCapped = new GroovyMcpServer(McpServerConfig.builder().maxSourceChars(16).build())
         try {
             ready(sourceCapped)
             def limited = call(sourceCapped, 'groovy_diagnostics', [text: 'class BigEnough {}'])
@@ -337,8 +341,7 @@ final class GroovyMcpServerTest {
         } finally {
             sourceCapped.close()
         }
-        def rootedSmall = new GroovyMcpServer(new McpServerConfig(root, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, 16, McpServerConfig.DEFAULT_MAX_RESULT_CHARS))
+        def rootedSmall = new GroovyMcpServer(McpServerConfig.builder().root(root).maxSourceChars(16).build())
         try {
             ready(rootedSmall)
             Files.writeString(root.resolve('Big.groovy'), 'class BigEnough {}')
@@ -348,8 +351,7 @@ final class GroovyMcpServerTest {
             rootedSmall.close()
         }
 
-        def rooted = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 32))
+        def rooted = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(32).build())
         try {
             ready(rooted)
             def fat = call(rooted, 'groovy_tokens', [text: SAMPLE])
@@ -361,16 +363,14 @@ final class GroovyMcpServerTest {
         }
         // the limit counts the payload twice: in content and in structuredContent
         def payload = JsonOutput.toJson([closed: false]).length()
-        def twice = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, payload + 10))
+        def twice = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(payload + 10).build())
         try {
             ready(twice)
             assert call(twice, 'groovy_close', [uri: 'groovy-buffer:none']).isError == true
         } finally {
             twice.close()
         }
-        def wide = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 200))
+        def wide = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(200).build())
         try {
             ready(wide)
             def limited = call(wide, 'groovy_tokens', [text: SAMPLE])
@@ -562,6 +562,144 @@ final class GroovyMcpServerTest {
     }
 
     @Test
+    void anOpenFileFollowsTheFileOnDisk(@TempDir Path root) {
+        server = new GroovyMcpServer(McpServerConfig.builder().root(root)
+                .maxMessageBytes(1 << 20).maxSourceChars(200).maxResultChars(1 << 20).build())
+        ready(server)
+        def dep = root.resolve('Dep.groovy')
+        Files.writeString(dep, 'class Dep { }')
+        Files.writeString(root.resolve('Use.groovy'), 'class Use { Dep d }')
+        def depUri = tool('groovy_outline', [path: 'Dep.groovy']).structuredContent.uri as String
+        def useUri = tool('groovy_outline', [path: 'Use.groovy']).structuredContent.uri as String
+        assert messages([uri: useUri]) == []
+
+        // edited: seen by a query that passes the other file, its own URI, or no source
+        Files.writeString(dep, 'class Edited { }')
+        assert messages([path: 'Use.groovy']) == ['unable to resolve class Dep']
+        assert tool('groovy_outline', [uri: depUri]).structuredContent.outline*.name == ['Edited']
+        Files.writeString(dep, 'class Again { }')
+        assert tool('groovy_symbols', [query: '']).structuredContent.symbols*.name.toSet() == ['Again', 'Use', 'd'] as Set
+        Files.writeString(dep, 'class Dep { }')
+        assert tool('groovy_definition', [symbol: 'Dep']).structuredContent.definitions*.uri == [depUri]
+        assert messages([uri: useUri]) == []
+
+        // moved to another file: not a duplicate
+        Files.move(dep, root.resolve('Moved.groovy'))
+        assert messages([path: 'Moved.groovy']) == []
+        assert messages([uri: useUri]) == []
+
+        // no longer readable under the rules for a path
+        Files.writeString(root.resolve('Moved.groovy'), 'class Dep { }' + ' ' * 200)
+        assert messages([uri: useUri]) == ['unable to resolve class Dep']
+    }
+
+    @Test
+    void anOpenFileThatIsGoneFromDiskCanBeClosed(@TempDir Path root) {
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+        def file = Files.writeString(root.resolve('A.groovy'), 'class A { }')
+        def uri = tool('groovy_outline', [path: 'A.groovy']).structuredContent.uri as String
+        Files.delete(file)
+        assert tool('groovy_close', [uri: uri]).structuredContent.closed == true
+        assert tool('groovy_close', [uri: uri]).isError == true
+    }
+
+    @Test
+    void theCapsOnOpenBuffersRefuseANewBufferUntilOneIsClosed(@TempDir Path root) {
+        server = new GroovyMcpServer(McpServerConfig.builder().root(root).maxOpenBuffers(2).maxOpenChars(40).build())
+        ready(server)
+        assert tool('groovy_diagnostics', [text: 'class A {}', uri: 'groovy-buffer:a']).isError == false
+        assert tool('groovy_diagnostics', [text: 'class B {}', uri: 'groovy-buffer:b']).isError == false
+        def third = tool('groovy_diagnostics', [text: 'class C {}', uri: 'groovy-buffer:c'])
+        assert third.isError == true
+        assert third.structuredContent.error == 'too many open buffers (limit 2); close some with groovy_close'
+        // a new text for an open buffer replaces it
+        assert tool('groovy_diagnostics', [text: 'class B { int b }', uri: 'groovy-buffer:b']).isError == false
+        def longer = tool('groovy_diagnostics', [text: 'class B { int b; int c; int d; int e }', uri: 'groovy-buffer:b'])
+        assert longer.isError == true
+        assert longer.structuredContent.error == 'open buffers would pass 40 characters; close some with groovy_close'
+        // nothing was evicted, and the refused text did not replace the open one
+        assert tool('groovy_symbols', [query: '']).structuredContent.symbols*.name.toSet() == ['A', 'B', 'b'] as Set
+        assert limits().subMap('maxOpenBuffers', 'maxOpenChars', 'openBuffers', 'openChars') ==
+                [maxOpenBuffers: 2, maxOpenChars: 40, openBuffers: 2, openChars: 27]
+
+        // a file that is already open is read again, even past the total
+        assert tool('groovy_close', [uri: 'groovy-buffer:b']).structuredContent.closed == true
+        def file = Files.writeString(root.resolve('F.groovy'), 'class F {}')
+        assert tool('groovy_diagnostics', [path: 'F.groovy']).isError == false
+        Files.writeString(file, 'class F { int f; int g; int h; int i }')
+        assert tool('groovy_diagnostics', [path: 'F.groovy']).isError == false
+        assert limits().openChars == 48
+        assert tool('groovy_diagnostics', [text: 'class B {}', uri: 'groovy-buffer:b']).isError == true
+
+        assert tool('groovy_close', [uri: 'groovy-buffer:a', all: true]).structuredContent.error == 'pass uri or all, not both'
+        assert tool('groovy_close', [:]).structuredContent.error == 'uri or all is required'
+        assert tool('groovy_close', [all: false]).structuredContent.error == 'uri or all is required'
+        assert tool('groovy_close', [all: true]).structuredContent.closed == true
+        assert limits().subMap('openBuffers', 'openChars') == [openBuffers: 0, openChars: 0]
+        assert tool('groovy_symbols', [query: '']).structuredContent.symbols == []
+        assert tool('groovy_close', [all: true]).structuredContent.closed == false
+        assert tool('groovy_diagnostics', [text: 'class C {}', uri: 'groovy-buffer:c']).isError == false
+    }
+
+    @Test
+    void aFileReplacedByALinkIsDropped(@TempDir Path folder) {
+        def root = Files.createDirectories(folder.resolve('root'))
+        def secret = Files.writeString(folder.resolve('Secret.groovy'), 'class Secret { }')
+        def file = Files.writeString(root.resolve('A.groovy'), 'class A { }')
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+        tool('groovy_outline', [path: 'A.groovy'])
+        Files.delete(file)
+        try {
+            Files.createSymbolicLink(file, secret)
+        } catch (UnsupportedOperationException | IOException ex) {
+            Assumptions.assumeTrue(false, 'symlinks are not available')
+        }
+        assert tool('groovy_symbols', [query: '']).structuredContent.symbols == []
+    }
+
+    @Test
+    void anUnnamedSnippetClosesWhenAnotherSourceIsUsed(@TempDir Path root) {
+        Files.writeString(root.resolve('Foo.groovy'), 'class Foo { }')
+        Files.writeString(root.resolve('Bar.groovy'), 'class Bar { }')
+        server = new GroovyMcpServer(new McpServerConfig(root, List.of()))
+        ready(server)
+        def snippet = 'groovy-buffer:snippet'
+        def barUri = tool('groovy_outline', [path: 'Bar.groovy']).structuredContent.uri
+
+        // a draft, then the file it was a draft of
+        assert messages([text: 'class Foo { int x }']) == []
+        assert tool('groovy_symbols', [query: 'Foo']).structuredContent.symbols*.location*.uri == [snippet]
+        assert messages([uri: snippet]) == []
+        assert messages([path: 'Foo.groovy']) == []
+        assert tool('groovy_diagnostics', [uri: snippet]).structuredContent.error == 'uri is not open'
+
+        // the same for an open buffer and for a named one
+        for (next in [[uri: barUri], [text: 'class Named { }', uri: 'groovy-buffer:named']]) {
+            tool('groovy_diagnostics', [text: 'class Draft { }'])
+            assert messages(next) == []
+            assert tool('groovy_symbols', [query: 'Draft']).structuredContent.symbols == []
+        }
+        // a call that is refused leaves it
+        tool('groovy_diagnostics', [text: 'class Draft { }'])
+        assert tool('groovy_diagnostics', [uri: 'groovy-buffer:none']).isError == true
+        assert messages([uri: snippet]) == []
+
+        // named, it stays
+        assert messages([text: 'class Kept { }', uri: snippet]) == []
+        assert messages([path: 'Bar.groovy']) == []
+        assert messages([uri: snippet]) == []
+        assert messages([text: 'class User { Kept k }', uri: 'groovy-buffer:user']) == []
+    }
+
+    private List<String> messages(Map arguments) {
+        def result = tool('groovy_diagnostics', arguments)
+        assert result.isError == false
+        result.structuredContent.diagnostics*.message*.trim()
+    }
+
+    @Test
     void deeplyNestedSourceIsNotReportedAsClean() {
         server = new GroovyMcpServer()
         ready(server)
@@ -667,10 +805,11 @@ final class GroovyMcpServerTest {
         assert config.classpath() == ['a']
         assert config.root().isAbsolute()
         assert new McpServerConfig(null, null).classpath().isEmpty()
-        for (List<Integer> bad : [[0, 1, 1], [1, 0, 1], [1, 1, 0]]) {
+        for (List<Integer> bad : [[0, 1, 1, 1, 1], [1, 0, 1, 1, 1], [1, 1, 0, 1, 1], [1, 1, 1, 0, 1], [1, 1, 1, 1, 0]]) {
             def rejected = false
             try {
-                new McpServerConfig(null, null, bad[0], bad[1], bad[2])
+                McpServerConfig.builder().maxMessageBytes(bad[0]).maxSourceChars(bad[1])
+                        .maxResultChars(bad[2]).maxOpenBuffers(bad[3]).maxOpenChars(bad[4]).build()
             } catch (IllegalArgumentException ignored) {
                 rejected = true
             }
@@ -1156,8 +1295,7 @@ final class GroovyMcpServerTest {
         assert types.outline.size() == 300
 
         // a result limit below the node cap drops more nodes instead of failing
-        def small = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 8000))
+        def small = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(8000).build())
         try {
             ready(small)
             def fitted = call(small, 'groovy_outline', [text: large])
@@ -1177,8 +1315,7 @@ final class GroovyMcpServerTest {
         } finally {
             small.close()
         }
-        def tiny = new GroovyMcpServer(new McpServerConfig(null, List.of(),
-                McpServerConfig.DEFAULT_MAX_MESSAGE_BYTES, McpServerConfig.DEFAULT_MAX_SOURCE_CHARS, 200))
+        def tiny = new GroovyMcpServer(McpServerConfig.builder().maxResultChars(200).build())
         try {
             // not even the empty tree fits
             ready(tiny)
@@ -1243,6 +1380,10 @@ final class GroovyMcpServerTest {
         def parsed = json(response)
         assert parsed.result
         parsed.result as Map
+    }
+
+    private Map limits() {
+        new JsonSlurper().parseText(read('groovy://server/limits').contents[0].text) as Map
     }
 
     private Map read(String uri) {

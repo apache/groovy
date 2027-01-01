@@ -1630,6 +1630,71 @@ closure does not accept. A `null` that a signature accepts, as in
 
 **Who is affected.** Code that caught `NullPointerException` from such a call.
 
+### Groovy 6.0.2 — packing decides by what a closure property name refers to (GROOVY-12840)
+
+Closure packing (incubating) declined any closure that used one of the names
+`owner`, `delegate`, `thisObject`, `directive`, `resolveStrategy` or
+`metaClass`. It now declines only where the name is a property of the closure
+itself:
+
+- A parameter or local variable of that name no longer declines packing.
+- `maximumNumberOfParameters` and `parameterTypes` are treated like the other
+  closure properties. Under `@CompileStatic`, a closure that reads a field of
+  that name was packed and read the field. It now stays a class and reads the
+  closure's value, as a closure class does.
+- `Closure` has no setter for `owner`, `thisObject`,
+  `maximumNumberOfParameters` or `parameterTypes`, so a plain assignment to
+  one of them, alone or as a target of a multiple assignment, is a write of
+  that name like any other. In dynamic code with `@PackedClosures`, a closure
+  that writes a field of that name is now packed. Setting a delegate or a
+  delegate-consulting `resolveStrategy` on it then throws
+  `UnsupportedOperationException`, as for a closure that writes a field of any
+  other name. Under `@CompileStatic` such a closure stays a class (see
+  GROOVY-12889 below).
+- In dynamic code with `@PackedClosures`, a closure that calls a method whose
+  name is computed at run time, as in `"$name"()`, is no longer packed: the
+  method could be one of the closure's own. With `mode = STRICT` this is now a
+  compile error.
+
+**Who is affected.** Code using `@PackedClosures(mode = STRICT)` with a call
+by computed name. Code with dynamic `@PackedClosures` that writes a field named
+`owner`, `thisObject`, `maximumNumberOfParameters` or `parameterTypes` and then
+sets a delegate on the closure. To keep such a closure a class, use
+`@PackedClosures(mode = DISABLED)` on the method.
+
+### Groovy 6.0.2 — `@CompileStatic` closures that a delegate could take an owner field from are not packed (GROOVY-12889)
+
+Under `@CompileStatic`, a closure class resolves some bare names of the owner's
+fields and properties at run time, through its resolve strategy, so a delegate
+set later (without `@DelegatesTo`) takes them. These are an assignment of a
+field or property (`=`, a compound assignment, `++`/`--` or a multiple
+assignment), and a read of a field that has no getter. A packed closure (with
+`@PackedClosures` or the `groovy.target.closure.pack` flag, both incubating)
+bound them to the owner, and with no error or warning. With
+`Dsl.configure { name = 'changed' }`, where `configure` sets a
+`DELEGATE_FIRST` delegate, the owner's `name` changed instead of the
+delegate's. Such closures are no longer packed, so they behave as a closure
+class does. Property reads through the getter, private fields, `this.x`,
+locals and method calls still pack.
+
+**Who is affected.** Fewer `@CompileStatic` closures are packed, for example
+`list.each { total += it }` where `total` is a property; each is compiled to a
+class as without packing. With `@PackedClosures(mode = STRICT)` such a closure
+is now a compile error. To keep it packed, write `this.total += it`, which is
+bound to the owner in a closure class too.
+
+### Groovy 6.0.2 — StAX readers from `FactorySupport` bound element depth (GROOVY-12910)
+
+`FactorySupport.createXMLInputFactory` now sets `jdk.xml.maxElementDepth` to
+`FactorySupport.DEFAULT_MAX_ELEMENT_DEPTH` (`1000`), as the DOM and SAX
+factories do. `XmlUtil.events` and `XmlUtil.streamElements` read through that
+factory, so a document nested more than 1000 elements deep now fails with an
+`XMLStreamException`, wrapped in a `GroovyRuntimeException`.
+
+**Who is affected.** Code that streams documents nested more than 1000 elements
+deep. Set the `jdk.xml.maxElementDepth` system property to a larger bound, or
+to `0` for no bound.
+
 ### Groovy 7 — Groovy Console smart highlighter and the language host
 
 `SmartDocumentFilter.getLatestTokenList()` now returns delimiter spans
@@ -2738,23 +2803,30 @@ instance of a subclass of `Outer`, the subclass's. It now reaches the
 superclass's property, accessor or field, as `super.p` and `super.@f` do.
 `Outer.super.m()` already called the superclass's method, except for an
 enclosing instance of a subclass of `Outer`, where it called the method that
-`super.m()` in the subclass would call (`Outer`'s, if `Outer` overrides `m`);
-it now calls the method of `Outer`'s superclass. Under `@TypeChecked` and
-`@CompileStatic`, these property and field forms failed to compile ("No such
-property: super") and now compile with the same meaning.
+`super.m()` in the subclass would call (`Outer`'s, or that of a class between
+`Outer` and the subclass, if it overrides `m`); it now calls the method of
+`Outer`'s superclass. A static method or property that `N` or `Outer` hides is
+reached as `super.sm()` and `super.sp` reach it (GROOVY-12519). Under
+`@TypeChecked` and `@CompileStatic`, `N.this` failed to compile ("No such
+property: this"), and so did the method, property and field forms through
+`N.super` and `Outer.super` ("No such property: super"); they now compile, with
+the meaning they have in dynamic Groovy.
 
 **Who is affected.** Dynamic code that reads or writes a property or field
 through `N.super` or `Outer.super` where `N` or `Outer`, or the class of the
-enclosing instance, declares or overrides that member. The access now reaches
-the superclass's member; use `this.p`, `N.this.p` or `Outer.this.p` where the
-class's own member is intended. Classes compiled by an earlier release keep
-the old behaviour until they are recompiled.
+enclosing instance, declares or overrides that member, and dynamic code that
+calls `Outer.super.m()` on an enclosing instance of a subclass of `Outer` where
+`Outer`, or a class between `Outer` and the subclass, overrides `m`. The access
+now reaches the superclass's member; use `this.p`, `N.this.p` or `Outer.this.p`
+where the class's own member is intended. Classes compiled by an earlier
+release keep the old behaviour until they are recompiled.
 
-**What is unchanged.** Unqualified `super`, `Outer.this`, `Iface.super.m()`
-for interface default methods, method calls through `N.super` and through
-`Outer.super` on an instance of `Outer` itself, and members that no class
-below the superclass declares. `ExpressionUtils.isOuterSuperExpression` is
-new; there are no other API changes.
+**What is unchanged.** Unqualified `super`, `Outer.this` and `Iface.super.m()`
+for interface default methods; in dynamic Groovy, calls of instance methods
+through `N.super`, and through `Outer.super` on an instance of `Outer` itself;
+and members that no class below the superclass declares.
+`ExpressionUtils.isOuterSuperExpression` is new; there are no other API
+changes.
 
 ### Groovy 7 — a serializable lambda inside a closure can use the closure's delegate (GROOVY-12830)
 
@@ -2851,6 +2923,109 @@ serves grabs that went to Maven Central before, and `<offline>true</offline>`
 now stops grabs from downloading. A server with an encrypted password is
 skipped, with a warning, so a repository that needs it still fails to
 authenticate.
+
+### Groovy 7 — a private member of a superclass is not used through a subclass object from another class (GROOVY-12510, GROOVY-12523, GROOVY-12610)
+
+A private member is not inherited. Under `@CompileStatic`, a class nested in
+the same top-level class as `Base` could still use a private field, method or
+accessor of `Base` through an object of a subclass `Sub`, as in `sub.z`,
+`sub.z = v`, `sub.secret()`, `sub.name` for a private getter and `sub.@z`.
+Dynamic and `@TypeChecked` code fail on these at run time, and javac rejects
+them. They are now compile errors under `@CompileStatic` as well: "No such
+property", "Cannot find matching method" or "Cannot access field". Code of
+`Base` itself, and of a subclass of `Base` in the same top-level class for an
+object of that subclass, is not affected.
+
+**Who is affected.** Statically compiled code, in the top-level class of
+`Base` or a class nested in it but not in `Base` or `Sub`, that uses a private
+member of `Base` through a receiver typed as `Sub`. Give the receiver the type
+`Base`, with a cast or a variable declared as `Base`.
+
+### Groovy 7 — static compilation selects a subclass's method before a more specific private method of its superclass (GROOVY-12510)
+
+With a public `Sub.m(Object)` and a private `Base.m(String)`, `new
+Sub().m('x')` in a class of the same top-level class called `Base.m(String)`
+under `@CompileStatic` and `Sub.m(Object)` in dynamic and `@TypeChecked` code.
+A private method that the receiver only inherits is now left out before the
+overload is chosen, so all three call `Sub.m(Object)`, as javac does.
+
+**Who is affected.** Statically compiled code that relied on the private
+overload of the superclass being chosen through a subclass receiver. Call it
+through a receiver typed as the superclass.
+
+### Groovy 7 — in an inner class, static compilation calls a method that the class lacks on the enclosing instance (GROOVY-12511, GROOVY-12637)
+
+In an inner class that extends its outer class, `secret()`, `this.secret()`
+and `other.secret()` for a private method of the outer class ran on the inner
+object under `@CompileStatic` and on the enclosing instance in dynamic and
+`@TypeChecked` code. All three now use the enclosing instance of the receiver,
+as javac does for the unqualified call. A method that the inner class has
+comes first: `toString()` in an inner class was the outer class's override
+under `@CompileStatic` and is now the inner object's own.
+
+**Who is affected.** Statically compiled inner classes that extend their outer
+class and call one of its private methods, and statically compiled inner
+classes that call a method of `Object` which the outer class overrides. Use
+`super.secret()` for the inner object's own private method, and
+`Outer.this.toString()` for the outer object's.
+
+### Groovy 7 — in an inner subclass, `super.name` and a property of another object are the object's own (GROOVY-12610, GROOVY-12621, GROOVY-12627)
+
+In an inner class that extends its outer class, dynamic and `@TypeChecked`
+code read a private field of the superclass from the enclosing instance for
+`super.name`, for another receiver such as `other.name`, and for a variable
+that holds `this`; a write through another receiver went to the enclosing
+instance as well. `@CompileStatic` used the object named. All three now use
+the object named: `super.name` is the field of this object, and
+`other.name`, `other.name = v` and a private accessor read as `other.name`
+are those of `other`. An unqualified `name`, `this.name` and a qualified
+`Sub.this.name` still use the enclosing instance.
+
+**Who is affected.** Dynamic and type-checked inner classes that extend their
+outer class and reach a private field or accessor of that class through
+`super`, through another instance, or through a variable assigned from
+`this`, and expected the enclosing instance's value. Use `Outer.this.name`
+for the enclosing instance.
+
+### Groovy 7 — a private member of a superclass in the same top-level class comes before `propertyMissing` and `methodMissing` (GROOVY-12610)
+
+Dynamic and `@TypeChecked` code now reach a private field, accessor or method
+of a superclass from a subclass nested in the same top-level class, as
+`@CompileStatic` code does. Where such a subclass declares `propertyMissing`
+or `methodMissing`, a name that matches a private member of the superclass
+used to go to that method and now reaches the member.
+
+**Who is affected.** Dynamic code in a nested subclass that declares
+`propertyMissing` or `methodMissing` and relied on it for a name that is also
+a private member of its superclass in the same top-level class.
+
+### Groovy 7 — a qualified super call to a private interface method fails with `MissingMethodException` (GROOVY-12912)
+
+`Greeter.super.secret()` for a private method of the interface `Greeter`,
+dispatched dynamically from an interface that extends `Greeter` or a class
+that implements it, failed with a `GroovyBugError`. It now fails with
+`MissingMethodException`, as the call without the qualifier does. The call is
+a compile error under `@TypeChecked` and `@CompileStatic`.
+
+**Who is affected.** Code that caught the `GroovyBugError`.
+
+### Groovy 7 — method pointers are made through `ScriptBytecodeAdapter.getMethodPointerFrom` (GROOVY-12610)
+
+A method pointer or method reference that is dispatched dynamically now
+compiles to a call of `ScriptBytecodeAdapter.getMethodPointerFrom(Class,
+Object, String)`, which records the class that makes the closure, in place of
+`getMethodPointer(Object, String)`. Property call sites may carry the new
+flag `IndyInterface.QUALIFIED_THIS`. The `fromInsideClass` argument of
+`MetaClass.getProperty`, `setProperty` and `setAttribute`, which
+`MetaClassImpl` did not read, now tells it that the sender is the class that
+makes the access.
+
+**Who is affected.** Classes compiled with this release need this release's
+runtime. Tools that match the bytecode of a method pointer against
+`getMethodPointer`. A custom `MetaClass` that calls `MetaClassImpl` with
+`fromInsideClass` set to `true` and a sender of its own choosing: the call
+then reaches a private member of a superclass that the sender may use as a
+nest-mate.
 
 ## The binary-compatibility check
 

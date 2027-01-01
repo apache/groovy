@@ -72,6 +72,14 @@ public class IndyInterface {
     public static final int SAFE_NAVIGATION=1, THIS_CALL=2, GROOVY_OBJECT=4, IMPLICIT_THIS=8, SPREAD_CALL=16, UNCACHED_CALL=32;
 
     /**
+     * Flag for a property access whose receiver is a qualified {@code this} of the class that makes
+     * the access, as in {@code Sub.this.name} within {@code Sub}: it names the same object as {@code this}.
+     *
+     * @since 7.0.0
+     */
+    public static final int QUALIFIED_THIS = 64;
+
+    /**
      * PIC sentinel meaning "this receiver shape is not class-keyed-cacheable".
      * Written when {@code canSetTarget} is false (per-instance MetaClass, spread
      * call, …). Not a real method handle — {@code fromCacheHandle} re-runs
@@ -359,6 +367,7 @@ public class IndyInterface {
         // the site then changes to the target when INDY_OPTIMIZE_THRESHOLD is reached
         // that does the method selection including the direct call to the real method
         var mc = new CacheableCallSite(type, caller);
+        mc.setImplicitOrQualifiedThis((flags & (IMPLICIT_THIS | QUALIFIED_THIS)) != 0);
         Class<?> sender = caller.lookupClass();
         if (thisCall) {
             while (GeneratedClosure.class.isAssignableFrom(sender)) {

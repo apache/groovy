@@ -1123,19 +1123,25 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
     }
 
     /**
-     * Multi-catch(1..*) clause will be unpacked to several normal catch clauses, so the return type is List
+     * Multi-catch(1..*) clause will be unpacked to several normal catch clauses, so the return type is List.
+     * The parameter of each clause unpacked from a multi-catch carries all the types of the multi-catch,
+     * as node metadata under the key {@code CatchStatement.class}, so the type checker can treat it as
+     * the union of those types, as javac does.
      *
      * @param ctx the parse tree
      * @return a list of CatchStatement instances
      */
     @Override
     public List<CatchStatement> visitCatchClause(final CatchClauseContext ctx) {
-        return this.visitCatchType(ctx.catchType()).stream()
-                .map(e -> configureAST(
-                        new CatchStatement(
-                                new Parameter(e, this.visitVariableDeclaratorId(ctx.variableDeclaratorId()).getName()),
-                                this.visitBlock(ctx.block())),
-                        ctx))
+        List<ClassNode> catchTypes = this.visitCatchType(ctx.catchType());
+        return catchTypes.stream()
+                .map(e -> {
+                    Parameter parameter = new Parameter(e, this.visitVariableDeclaratorId(ctx.variableDeclaratorId()).getName());
+                    if (catchTypes.size() > 1) { // GROOVY-12906
+                        parameter.putNodeMetaData(CatchStatement.class, catchTypes.toArray(ClassNode.EMPTY_ARRAY));
+                    }
+                    return configureAST(new CatchStatement(parameter, this.visitBlock(ctx.block())), ctx);
+                })
                 .collect(Collectors.toList());
     }
 
@@ -7485,22 +7491,21 @@ public class AstBuilder extends GroovyParserBaseVisitor<Object> {
         }
 
         /**
-         * Returns the declaration {@link ExpressionStatement}s. When this statement has labels, each
-         * child's existing labels are cleared and these labels are copied onto the child before the
-         * list is returned.
+         * Returns the declaration {@link ExpressionStatement}s. When this statement has labels, they
+         * are set on the first declaration only: the source labels the list once, so repeating them
+         * on each declaration would read as several labeled statements.
          */
         public List<ExpressionStatement> getDeclarationStatements() {
-            List<String> declarationListStatementLabels = this.getStatementLabels();
+            List<String> labels = this.getStatementLabels();
 
-            if (null != declarationListStatementLabels) {
-                this.declarationStatements.forEach(e -> {
-                    // clear existing statement labels before setting labels
-                    if (null != e.getStatementLabels()) {
-                        e.getStatementLabels().clear();
-                    }
+            if (null != labels) {
+                ExpressionStatement first = this.declarationStatements.get(0);
+                // clear existing statement labels before setting labels
+                if (null != first.getStatementLabels()) {
+                    first.getStatementLabels().clear();
+                }
 
-                    declarationListStatementLabels.forEach(e::addStatementLabel);
-                });
+                labels.forEach(first::addStatementLabel);
             }
 
             return this.declarationStatements;

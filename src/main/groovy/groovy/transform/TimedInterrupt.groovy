@@ -127,10 +127,11 @@ import java.util.concurrent.TimeoutException
 
     /**
      * The maximum elapsed time the script will be allowed to run for. By default it is measured in seconds.
+     * Required unless {@link #enabled()} is false.
      *
      * @return the timeout threshold
      */
-    long value()
+    long value() default Long.MAX_VALUE
 
     /**
      * The TimeUnit of the value parameter. By default it is TimeUnit.SECONDS.
@@ -145,4 +146,17 @@ import java.util.concurrent.TimeoutException
      * @return the exception type thrown when the timeout expires
      */
     Class thrown() default TimeoutException
+
+    /**
+     * Set this to false to leave the annotated class, method, field or declaration without timeout checks,
+     * in a class or script that has them otherwise. Normally not required, since leaving off the
+     * annotation has the same effect, but it allows one member to be left out of blanket coverage:
+     * for example, a method that must run to completion even once execution has been interrupted,
+     * or a hand-written method of an emulated record that should go without the check that the
+     * record's generated methods get.
+     *
+     * @return {@code false} to leave the annotated node without timeout checks
+     * @since 7.0.0
+     */
+    boolean enabled() default true
 }

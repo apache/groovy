@@ -209,15 +209,32 @@ public class GroovySocketServer implements Runnable {
         try (ServerSocket serverSocket = new ServerSocket(bindAddress.getPort(), 0, bindAddress.getAddress())) {
             announce(serverSocket);
             while (true) {
-                // A script per connection, so that one connection cannot leave state behind for
-                // the next. The source itself is read once, when the code source is built, so
-                // this recompiles the same text every time rather than picking up an edit.
-                Script script = groovy.parse(source);
-                new GroovyClientConnection(script, autoOutput, serverSocket.accept());
+                new GroovyClientConnection(parseForConnection(groovy, source), autoOutput, serverSocket.accept());
             }
         } catch (Exception e) {
             e.printStackTrace();
         }
+    }
+
+    /**
+     * Compiles the script for the next connection.
+     * <p>
+     * A script per connection, so that one connection cannot leave state behind for
+     * the next. The source itself is read once, when the code source is built, so
+     * this recompiles the same text every time rather than picking up an edit.
+     * <p>
+     * The shell's class loader keeps every class it defines, so the shell's caches are
+     * cleared once the script is created: the class stays loaded while its connection
+     * holds the script, and can be collected after that.
+     *
+     * @param groovy the shell to compile with
+     * @param source the script source
+     * @return the script for the next connection
+     */
+    static Script parseForConnection(GroovyShell groovy, GroovyCodeSource source) {
+        Script script = groovy.parse(source);
+        groovy.resetLoadedClasses();
+        return script;
     }
 
     /**

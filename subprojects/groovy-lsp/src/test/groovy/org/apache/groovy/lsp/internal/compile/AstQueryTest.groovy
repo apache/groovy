@@ -18,24 +18,25 @@
  */
 package org.apache.groovy.lsp.internal.compile
 
-import org.codehaus.groovy.ast.ModuleNode
-import java.nio.file.Path
-import org.eclipse.lsp4j.Position
-import org.codehaus.groovy.ast.expr.AttributeExpression
-import org.apache.groovy.lsp.internal.workspace.TextDocument
-import org.codehaus.groovy.control.SourceUnit
+import org.apache.groovy.lsp.internal.LspFixture
 import org.apache.groovy.lsp.internal.position.PositionEncoding
-import org.junit.jupiter.api.Test
-import org.codehaus.groovy.ast.InnerClassNode
-import org.codehaus.groovy.ast.expr.ConstantExpression
-import org.codehaus.groovy.ast.expr.VariableExpression
+import org.apache.groovy.lsp.internal.workspace.TextDocument
 import org.codehaus.groovy.ast.ASTNode
 import org.codehaus.groovy.ast.ClassHelper
 import org.codehaus.groovy.ast.ClassNode
 import org.codehaus.groovy.ast.FieldNode
-import org.junit.jupiter.api.io.TempDir
-import org.apache.groovy.lsp.internal.LspFixture
+import org.codehaus.groovy.ast.InnerClassNode
+import org.codehaus.groovy.ast.ModuleNode
+import org.codehaus.groovy.ast.expr.AttributeExpression
+import org.codehaus.groovy.ast.expr.ConstantExpression
+import org.codehaus.groovy.ast.expr.VariableExpression
+import org.codehaus.groovy.control.SourceUnit
+import org.eclipse.lsp4j.Position
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+import java.nio.file.Path
 
 final class AstQueryTest {
     private LspFixture fixture

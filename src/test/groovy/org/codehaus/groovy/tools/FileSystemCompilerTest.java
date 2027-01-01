@@ -180,6 +180,39 @@ public class FileSystemCompilerTest {
         FileSystemCompiler.doCompilation(configuration, null, new String[]{file.getPath()}, false, warningWriter);
     }
 
+    // GROOVY-12917
+    @Test
+    public void testStubDirectoryCommandLineOption(@TempDir Path dir) throws Exception {
+        Path stub = compileJointly(dir, "-s", "--keepStubs");
+        assertTrue(Files.readString(stub).contains("class StubDemo"), "expected the stub in the given directory");
+    }
+
+    // GROOVY-12917
+    @Test
+    public void testStubDirectoryIsEmptiedWithoutKeepStubs(@TempDir Path dir) throws Exception {
+        Path stub = compileJointly(dir, "--stubDirectory");
+        assertTrue(Files.isDirectory(stub.getParent()), "the given directory should be left in place");
+        assertFalse(Files.exists(stub), "the stub should be deleted unless --keepStubs is given");
+    }
+
+    /** Compiles a Groovy and a Java class that need each other, and returns where the stub belongs. */
+    private static Path compileJointly(Path dir, String stubDirectoryOption, String... options) throws Exception {
+        Path groovyFile = Files.writeString(dir.resolve("StubDemo.groovy"), "class StubDemo { StubPeer peer }");
+        Path javaFile = Files.writeString(dir.resolve("StubPeer.java"), "public class StubPeer { StubDemo demo; }");
+        Path stubs = dir.resolve("stubs");
+        Path classes = Files.createDirectory(dir.resolve("classes"));
+
+        List<String> args = new ArrayList<>(List.of("-j", stubDirectoryOption, stubs.toString(), "-d", classes.toString()));
+        args.addAll(List.of(options));
+        args.add(groovyFile.toString());
+        args.add(javaFile.toString());
+        FileSystemCompiler.commandLineCompile(args.toArray(new String[0]));
+
+        assertTrue(Files.exists(classes.resolve("StubDemo.class")));
+        assertTrue(Files.exists(classes.resolve("StubPeer.class")));
+        return stubs.resolve("StubDemo.java");
+    }
+
     // GROOVY-12204: a target phase before CLASS_GENERATION must suppress class file output
     @Test
     public void testCheckOnlyCompileProducesNoClassFiles(@TempDir Path dir) throws Exception {
