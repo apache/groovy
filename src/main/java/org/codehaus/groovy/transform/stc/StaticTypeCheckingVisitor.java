@@ -6185,9 +6185,20 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else {
             commonSuper = superClasses.get(0);
         }
-        List<ClassNode> commonInterfaces = new ArrayList<>();
+        List<ClassNode> candidates = new ArrayList<>();
+        Set<ClassNode> seenCandidates = new HashSet<>();
         for (ClassNode iface : template.getInterfaces()) {
+            if (seenCandidates.add(iface.redirect())) candidates.add(iface);
+            for (ClassNode superIface : iface.getAllInterfaces()) {
+                if (seenCandidates.add(superIface.redirect())) candidates.add(superIface);
+            }
+        }
+        List<ClassNode> commonInterfaces = new ArrayList<>();
+        for (ClassNode iface : candidates) {
             ClassNode target = iface.redirect();
+            if (commonInterfaces.stream().anyMatch(existing -> implementsInterfaceOrIsSubclassOf(existing, target))) {
+                continue;
+            }
             List<ClassNode> slot = new ArrayList<>(types.size());
             boolean presentInAll = true;
             for (ClassNode type : types) {
@@ -6197,6 +6208,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                         if (candidate.redirect() == target) {
                             match = candidate;
                             break;
+                        }
+                        if (match == null && implementsInterfaceOrIsSubclassOf(candidate, target)) {
+                            match = projectOntoSuperType(candidate, target);
                         }
                     }
                     if (match == null && implementsInterfaceOrIsSubclassOf(type.getUnresolvedSuperClass(), target)) {

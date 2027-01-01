@@ -2352,6 +2352,17 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             }
             assert t(true) == 4
         '''
+
+        // intersection LUB types preserve shared super-interfaces (e.g. Deque<String> + Queue<String> -> Queue<String>)
+        assertScript '''
+            def t(boolean flag) {
+                def x = flag ? new ArrayDeque<String>(['a']) : new LinkedList<String>(['b'])
+                def read = { -> x.peek().toUpperCase() }
+                x = new PriorityQueue<String>(['c'])
+                read()
+            }
+            assert t(true) == 'C'
+        '''
     }
 
     // GROOVY-10052
