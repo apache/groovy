@@ -20,6 +20,7 @@ package org.codehaus.groovy.transform.sc;
 
 import groovy.lang.Reference;
 import groovy.transform.CompileStatic;
+import groovy.transform.FloatMath;
 import groovy.transform.TypeChecked;
 import org.codehaus.groovy.ast.ASTNode;
 import org.codehaus.groovy.ast.AnnotatedNode;
@@ -112,6 +113,7 @@ public class StaticCompilationVisitor extends StaticTypeCheckingVisitor {
      * Class node for {@link CompileStatic}.
      */
     public static final ClassNode COMPILESTATIC_CLASSNODE = ClassHelper.make(CompileStatic.class);
+    private static final ClassNode FLOATMATH_CLASSNODE = ClassHelper.make(FloatMath.class);
 
     /**
      * Class node for {@link ArrayList}.
@@ -144,6 +146,19 @@ public class StaticCompilationVisitor extends StaticTypeCheckingVisitor {
     @Override
     protected ClassNode[] getTypeCheckingAnnotations() {
         return new ClassNode[]{TYPECHECKED_CLASSNODE, COMPILESTATIC_CLASSNODE};
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    protected boolean isFloatMathScope() {
+        MethodNode method = typeCheckingContext.getEnclosingMethod();
+        if (method != null && hasAnnotation(method, FLOATMATH_CLASSNODE)) return true;
+        for (ClassNode type = typeCheckingContext.getEnclosingClassNode(); type != null; type = type.getOuterClass()) {
+            if (hasAnnotation(type, FLOATMATH_CLASSNODE)) return true;
+            method = type.getEnclosingMethod();
+            if (method != null && hasAnnotation(method, FLOATMATH_CLASSNODE)) return true;
+        }
+        return false;
     }
 
     /**

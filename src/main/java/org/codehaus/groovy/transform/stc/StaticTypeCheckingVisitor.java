@@ -401,6 +401,7 @@ import static org.codehaus.groovy.transform.stc.StaticTypesMarker.DELEGATION_MET
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.DIRECT_METHOD_CALL_TARGET;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.DYNAMIC_RESOLUTION;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.ENCLOSING_INSTANCE_OF_RECEIVER;
+import static org.codehaus.groovy.transform.stc.StaticTypesMarker.FLOAT_MATH;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.IMPLICIT_RECEIVER;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.INFERRED_RETURN_TYPE;
 import static org.codehaus.groovy.transform.stc.StaticTypesMarker.INFERRED_TYPE;
@@ -9061,6 +9062,10 @@ trying: for (ClassNode[] signature : signatures) {
         String operationName = getOperationName(op);
         if (operationName == null) throw new GroovyBugError(
                 "Unknown result type for binary operator " + op);
+        ClassNode floatMathResultType = getFloatMathResultType(op, leftRedirect, rightRedirect, expr);
+        if (floatMathResultType != null) {
+            return floatMathResultType;
+        }
         // the left operand is determining the result of the operation
         // for primitives and their wrapper we use a fixed table here:
         ClassNode mathResultType = getMathResultType(op, leftRedirect, rightRedirect, operationName);
@@ -9137,6 +9142,33 @@ trying: for (ClassNode[] signature : signatures) {
             }
         }
 
+        return resultType;
+    }
+
+    /**
+     * Determines if the code being visited is compiled with Java's rules for {@code float} arithmetic.
+     *
+     * @see groovy.transform.FloatMath
+     */
+    protected boolean isFloatMathScope() {
+        return false;
+    }
+
+    /**
+     * Returns the result type of an operation that is computed in {@code float} and marks the
+     * expression for the class generator, or returns {@code null} if the usual rules apply.
+     */
+    private ClassNode getFloatMathResultType(final int op, final ClassNode left, final ClassNode right, final BinaryExpression expr) {
+        expr.removeNodeMetaData(FLOAT_MATH); // operand types may differ from those of a previous visit
+        if (!(isFloat(left) && (isFloat(right) || isLongCategory(right)) || isFloat(right) && isLongCategory(left))) return null;
+        ClassNode resultType = null;
+        if (isOperationInGroup(op) || op == DIVIDE || op == REMAINDER) {
+            resultType = float_TYPE;
+        } else if (isCompareToBoolean(op) || op == COMPARE_EQUAL || op == COMPARE_NOT_EQUAL) {
+            resultType = boolean_TYPE;
+        }
+        if (resultType == null || !isFloatMathScope()) return null;
+        expr.putNodeMetaData(FLOAT_MATH, Boolean.TRUE);
         return resultType;
     }
 

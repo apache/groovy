@@ -2860,6 +2860,26 @@ Here, the `add` method will have final parameters but the `mult` method will rem
 
 `@CompileDynamic` disables static compilation on parts of your Groovy code. See <<{core-semantics}#static-type-checking,section on type checking>> for details.
 
+[[xform-FloatMath]]
+===== `@groovy.transform.FloatMath`
+
+Groovy computes arithmetic on `float` operands in `double`. The `@FloatMath` annotation (incubating) makes statically
+compiled code compute it in `float` instead, as Java does. This is useful if you need the same results as
+Java code, or if the bytecode is to be compiled for a device without 64-bit floating point, such as some GPUs:
+
+[source,groovy]
+----
+include::../test/FloatMathSpecTest.groovy[tags=floatmath,indent=0]
+----
+<1> Computed in `double`, then narrowed to `float`
+<2> Each result is a `float`
+
+The annotation can be placed on a class, method or constructor, which must be statically compiled.
+It applies to `+`, `-`, `*`, `/`, `%`, their compound assignment forms and comparisons, where one operand is a `float`
+and the other is a `float` or an integral primitive such as `int`. As in Java, an integral operand is converted to `float`,
+which can lose precision for a large value. Operations that have a `double`, `BigDecimal` or wrapper type operand
+are unaffected, so write `a * 2.5f` and not `a * 2.5`.
+
 [[xform-DelegatesTo]]
 ===== `@groovy.lang.DelegatesTo`
 

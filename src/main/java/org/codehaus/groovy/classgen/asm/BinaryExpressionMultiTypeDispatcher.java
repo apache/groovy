@@ -47,11 +47,13 @@ import static org.codehaus.groovy.ast.tools.WideningCategories.isLongCategory;
 import static org.codehaus.groovy.ast.tools.WideningCategories.isNumberCategory;
 import static org.codehaus.groovy.syntax.TokenUtil.removeAssignment;
 import static org.codehaus.groovy.syntax.Types.DIVIDE;
+import static org.codehaus.groovy.syntax.Types.INTDIV;
 import static org.codehaus.groovy.syntax.Types.LEFT_SHIFT;
 import static org.codehaus.groovy.syntax.Types.LEFT_SQUARE_BRACKET;
 import static org.codehaus.groovy.syntax.Types.REMAINDER;
 import static org.codehaus.groovy.syntax.Types.RIGHT_SHIFT;
 import static org.codehaus.groovy.syntax.Types.RIGHT_SHIFT_UNSIGNED;
+import static org.codehaus.groovy.transform.stc.StaticTypesMarker.FLOAT_MATH;
 
 /**
  * This class is for internal use only!
@@ -142,7 +144,12 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         super(wc);
     }
 
-    private static int getOperandConversionType(final ClassNode leftType, final ClassNode rightType) {
+    private static boolean isFloatMath(final BinaryExpression binExp) {
+        return binExp.getNodeMetaData(FLOAT_MATH) != null;
+    }
+
+    private static int getOperandConversionType(final ClassNode leftType, final ClassNode rightType, final BinaryExpression binExp) {
+        if (isFloatMath(binExp)) return 7;
         if (isIntCategory(leftType) && isIntCategory(rightType)) return 1;
         if (isLongCategory(leftType) && isLongCategory(rightType)) return 2;
         if (isBigDecCategory(leftType) && isBigDecCategory(rightType)) return 0;
@@ -185,7 +192,7 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         Expression rightExp = binExp.getRightExpression();
         int operation = binExp.getOperation().getType();
 
-        int operationType = getOperandConversionType(leftType,rightType);
+        int operationType = getOperandConversionType(leftType, rightType, binExp);
         BinaryExpressionWriter bew = binExpWriter[operationType];
 
         if (!bew.write(operation, true)) return false;
@@ -234,6 +241,7 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         var acg = controller.getAcg();
         var ops = controller.getOperandStack();
         int operation = removeAssignment(binExp.getOperation().getType());
+        if (operation == DIVIDE && isFloatMath(binExp)) operation = INTDIV; // FDIV, see BinaryFloatExpressionHelper
         if (operation == LEFT_SQUARE_BRACKET) {
             var arrayItemType = lhsType.getComponentType();
             int operationType = getOperandType(arrayItemType);
@@ -261,7 +269,7 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
                 super.evaluateBinaryExpression(message, binExp);
             }
         } else {
-            int operationType = getOperandConversionType(lhsType, rhsType);
+            int operationType = getOperandConversionType(lhsType, rhsType, binExp);
             BinaryExpressionWriter bew = binExpWriter[operationType];
             if (bew.write(operation, true)) {
                 lhsExp.visit(acg);
@@ -295,6 +303,7 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         // special here. e.g x[a] += b
 
         int operation = removeAssignment(binExp.getOperation().getType());
+        if (operation == DIVIDE && isFloatMath(binExp)) operation = INTDIV; // FDIV, see BinaryFloatExpressionHelper
         ClassNode current =  controller.getClassNode();
 
         Expression leftExp = binExp.getLeftExpression();
@@ -310,13 +319,13 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         simulationSuccess = simulationSuccess && bew.arraySet(true);
         if (!simulationSuccess) return false;
 
-        ClassNode operandType = leftType, resultType = rightType;
+        ClassNode operandType = leftType, resultType = isFloatMath(binExp) ? leftType : rightType;
         if (operation == REMAINDER) {
             // narrowing the right operand first could change the remainder
             operandType = bew.getNormalOpResultType();
             resultType = leftType;
             if (!leftType.equals(rightType)
-                    && !operandType.equals(binExpWriter[getOperandConversionType(leftType, rightType)].getNormalOpResultType())) {
+                    && !operandType.equals(binExpWriter[getOperandConversionType(leftType, rightType, binExp)].getNormalOpResultType())) {
                 return false;
             }
         }
