@@ -1625,6 +1625,60 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 c()
             }
         ''', 'Cannot call ', 'leftShift'
+
+        // single variable widening across more than 3 passes via covariant returns
+        shouldFailWithMessages '''
+            class D { D advance() { this } }
+            class C extends D {
+                D advance() { new D() }
+                int onlyC() { 1 }
+            }
+            class B extends C { C advance() { new C() } }
+            class A extends B { B advance() { new B() } }
+            def t() {
+                def x = new A()
+                def read = { -> x }
+                x = read().advance()
+                x = read().advance()
+                x = read().advance()
+                read().onlyC()
+            }
+        ''', 'Cannot find matching method D#onlyC()'
+
+        // generic arrays and multidimensional generic arrays
+        shouldFailWithMessages '''
+            void t(List<String>[] initial, List<Integer>[] next) {
+                def x = initial
+                def write = { -> x[0].add('bad') }
+                x = next
+                write()
+            }
+        ''', 'Cannot call ', '#add('
+
+        shouldFailWithMessages '''
+            void t(List<String>[][] initial, List<Integer>[][] next) {
+                def x = initial
+                def write = { -> x[0][0].add('bad') }
+                x = next
+                write()
+            }
+        ''', 'Cannot call ', '#add('
+
+        shouldFailWithMessages '''
+            void t(List<String>[] initial, List[] next) {
+                def x = initial
+                def write = { -> x[0].add(42) }
+                x = next
+                write()
+            }
+        ''', 'Cannot call ', '#add('
+
+        shouldFailWithMessages '''
+            class Box<T> { List<? super T> items }
+            void t(Box<? extends Number> box, List<Integer> items) {
+                box.items = items
+            }
+        ''', 'Cannot assign value of type '
     }
 
     // GROOVY-12821
@@ -1685,6 +1739,7 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
 
             class Box<T> {
                 T value
+                List<? super T> items
             }
             def t4c(Box<String> initial, Box<? super String> next) {
                 def box = initial
@@ -1693,6 +1748,21 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 c()
             }
             assert t4c(new Box<String>(value: 'a'), new Box<CharSequence>(value: new StringBuilder('b'))) == 'ok'
+
+            def t4d(Box<? extends Number> box, List<Object> items, List<Number> nums, Box<? extends CharSequence> cbox, List<CharSequence> cs) {
+                box.items = items
+                box.items = nums
+                cbox.items = items
+                cbox.items = cs
+                [box.items, cbox.items]
+            }
+            assert t4d(new Box<Integer>(), ['a'], [1], new Box<String>(), ['b']) == [[1], ['b']]
+
+            def <T extends Number> Map<String, ? super Number> t4e(Map<String, ? super Number> map, T value) {
+                map.foo = value
+                map
+            }
+            assert t4e(new LinkedHashMap<String, Object>(), 42) == [foo: 42]
 
             def t5(List<String> initial, List<? extends CharSequence> next) {
                 def list = initial

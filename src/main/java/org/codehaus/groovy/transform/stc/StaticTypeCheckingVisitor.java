@@ -4017,12 +4017,20 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
         Set<String> used = new HashSet<>();
         collectTypeVariableNames(memberType, used);
+        Map<GenericsTypeName, GenericsType> captured = null;
         for (String name : used) {
-            GenericsType witness = placeholders.get(new GenericsTypeName(name));
+            GenericsTypeName key = new GenericsTypeName(name);
+            GenericsType witness = placeholders.get(key);
             if (witness != null && witness.isWildcard()) {
-                target.putNodeMetaData(WILDCARD_WRITE_TARGET, fullyResolveType(memberType, placeholders));
-                return;
+                if (captured == null) captured = new HashMap<>(placeholders);
+                ClassNode bound = getCombinedBoundType(witness);
+                ClassNode capture = new ClassNode(prettyPrintCapture(witness), 0, bound.isInterface() ? OBJECT_TYPE : bound);
+                if (bound.isInterface()) capture.setInterfaces(new ClassNode[]{bound});
+                captured.put(key, new GenericsType(capture));
             }
+        }
+        if (captured != null) {
+            target.putNodeMetaData(WILDCARD_WRITE_TARGET, fullyResolveType(memberType, captured));
         }
     }
 
@@ -4048,6 +4056,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             return true;
         }
         if (target instanceof ClassNode capturedType) {
+            ClassNode wrapped = wrapTypeIfNecessary(rType);
+            boolean compatible = GenericsUtils.buildWildcardType(capturedType).isCompatibleWith(wrapped)
+                    && !hasIncompatibleGenerics(capturedType, wrapped);
+            if (compatible && hasConcreteTypeArguments(capturedType)) {
+                ClassNode viewed = wrapped.equals(capturedType) ? wrapped : GenericsUtils.parameterizeType(wrapped, capturedType);
+                compatible = hasConcreteTypeArguments(viewed);
+            }
+            if (compatible) return false;
             addStaticTypeError("Cannot assign value of type " + prettyPrintType(rType) + " to variable of type " + prettyPrintType(capturedType), rightExpression);
             return true;
         }
@@ -5569,9 +5585,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     ClassNode type = commonTypeOfAssignments(assigned);
                     if (type != null) types.put(variable, type);
                 });
-                int maxChecks = Math.max(3, sharedVariableAssignments.size() + 2);
-                if (checks >= maxChecks || (types.size() == sharedVariableTypes.size() && types.entrySet().stream()
-                        .allMatch(e -> sameSharedType(e.getValue(), sharedVariableTypes.get(e.getKey()))))) {
+                int maxChecks = Math.max(16, sharedVariableAssignments.size() * 4 + 4);
+                boolean converged = types.size() == sharedVariableTypes.size() && types.entrySet().stream()
+                        .allMatch(e -> sameSharedType(e.getValue(), sharedVariableTypes.get(e.getKey())));
+                if (converged || checks >= maxChecks
+                        || (checks >= 3 && collector.hasErrors() && onlyWidenedToObject(sharedVariableTypes, types))) {
                     reportCheckResults(collector, errorCollector);
                     return;
                 }
@@ -5788,6 +5806,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return true;
     }
 
+    // After a type error, error recovery defaults unresolved expressions to Object, which can
+    // widen an already-tracked shared variable to Object on a subsequent pass without discovering
+    // any real new assignment type.
+    private static boolean onlyWidenedToObject(final Map<Variable, ClassNode> previous, final Map<Variable, ClassNode> current) {
+        if (previous.size() != current.size()) return false;
+        for (Map.Entry<Variable, ClassNode> entry : current.entrySet()) {
+            ClassNode before = previous.get(entry.getKey());
+            if (before == null) return false;
+            if (!sameSharedType(before, entry.getValue()) && !isObjectType(entry.getValue())) return false;
+        }
+        return true;
+    }
+
     /**
      * Returns the common type of the types of the values assigned to a variable, or {@code null} if they
      * are one type. Types of one class whose type arguments differ give that class with wildcard type
@@ -5797,6 +5828,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * mixing a parameterized type with a raw type gives unbounded wildcards {@code List<?>}.
      */
     private static ClassNode commonTypeOfAssignments(final List<ClassNode> types) {
+        if (types.stream().allMatch(t -> t.isArray() && !isPrimitiveType(t.getComponentType()))) {
+            List<ClassNode> components = new ArrayList<>(types.size());
+            for (ClassNode type : types) {
+                components.add(type.getComponentType());
+            }
+            ClassNode commonComponent = commonTypeOfAssignments(components);
+            return commonComponent != null ? commonComponent.makeArray() : null;
+        }
         if (types.stream().distinct().count() > 1) {
             ClassNode lub = lowestUpperBound(types);
             return types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments) ? wildcardRawType(lub) : lub;
@@ -5921,9 +5960,27 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     }
 
     private static boolean isSubtypeForLowerBound(final ClassNode sub, final ClassNode sup) {
+        return isSubtypeForLowerBound(sub, sup, Collections.emptySet());
+    }
+
+    private static boolean isSubtypeForLowerBound(final ClassNode sub, final ClassNode sup, final Set<ClassNode> visiting) {
         if (sameSharedType(sub, sup)) return true;
-        if (sub == null || sup == null || sub.isGenericsPlaceHolder() || sup.isGenericsPlaceHolder()
-                || !implementsInterfaceOrIsSubclassOf(sub, sup)) return false;
+        if (sub == null || sup == null) return false;
+        if (sub.isGenericsPlaceHolder()) {
+            if (visiting.contains(sub)) return false;
+            Set<ClassNode> next = new HashSet<>(visiting);
+            next.add(sub);
+            GenericsType[] gts = sub.getGenericsTypes();
+            ClassNode[] upperBounds = gts != null && gts.length > 0 ? gts[0].getUpperBounds() : null;
+            if (upperBounds == null || upperBounds.length == 0) {
+                return isSubtypeForLowerBound(OBJECT_TYPE, sup, next);
+            }
+            for (ClassNode bound : upperBounds) {
+                if (isSubtypeForLowerBound(bound, sup, next)) return true;
+            }
+            return false;
+        }
+        if (sup.isGenericsPlaceHolder() || !implementsInterfaceOrIsSubclassOf(sub, sup)) return false;
         GenericsType[] supArgs = sup.getGenericsTypes();
         if (supArgs != null && supArgs.length > 0) {
             ClassNode viewed = sub.equals(sup) ? sub : GenericsUtils.parameterizeType(sub, sup);
@@ -5935,8 +5992,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return true;
     }
 
-    private static boolean hasConcreteTypeArguments(final ClassNode type) {
-        if (type == type.redirect()) return false;
+    private static boolean hasConcreteTypeArguments(ClassNode type) {
+        while (type != null && type.isArray()) {
+            type = type.getComponentType();
+        }
+        if (type == null || type == type.redirect()) return false;
         GenericsType[] gts = type.getGenericsTypes();
         if (gts == null || gts.length == 0) return false;
         for (GenericsType gt : gts) {
@@ -5946,7 +6006,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     }
 
     private static ClassNode wildcardRawType(final ClassNode type) {
-        if (type == null || type.isArray() || type.isGenericsPlaceHolder()) return type;
+        if (type == null || type.isGenericsPlaceHolder()) return type;
+        if (type.isArray()) {
+            if (isPrimitiveType(type.getComponentType())) return type;
+            ClassNode comp = wildcardRawType(type.getComponentType());
+            return comp == type.getComponentType() ? type : comp.makeArray();
+        }
         if (type instanceof WideningCategories.LowestUpperBoundClassNode) {
             ClassNode superClass = wildcardRawType(type.getUnresolvedSuperClass());
             ClassNode[] interfaces = type.getInterfaces();
