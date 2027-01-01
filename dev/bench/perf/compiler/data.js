@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798700346233,
+  "lastUpdate": 1798787261126,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -12382,6 +12382,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 331.5566666666666,
             "range": "±30.71",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Naman Singh",
+            "username": "NamanSingh69",
+            "email": "namsingh419@gmail.com"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "a1b534cfdd6acd4a543b5c83faa72ca554056edc",
+          "message": "GROOVY-12933: compare the common type of two number types dynamically\n\nThe type of `flag ? a : b` with an Integer and a Long is their common\ntype, so `(flag ? a : b) <=> c` was still compiled to compareTo and threw\na ClassCastException.",
+          "timestamp": "2026-12-29T14:52:22Z",
+          "url": "https://github.com/apache/groovy/commit/a1b534cfdd6acd4a543b5c83faa72ca554056edc"
+        },
+        "date": 1798787251956,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 350.12333333333333,
+            "range": "±13.85",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 542.5433333333333,
+            "range": "±170.19",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 478.04333333333335,
+            "range": "±115.95",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 386.37,
+            "range": "±18.52",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 382.25666666666666,
+            "range": "±17.02",
             "unit": "ms",
             "extra": "6.0.0"
           }
