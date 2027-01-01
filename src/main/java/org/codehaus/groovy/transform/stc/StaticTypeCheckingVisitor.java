@@ -6040,27 +6040,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * {@code List<String>} and {@code List<? super String>} give {@code List<? super String>}, and
      * mixing a parameterized type with a raw type gives unbounded wildcards {@code List<?>}.
      */
-    private record ProjectionKey(List<ClassNode> types, Map<ClassNode, Integer> maxDepthByRaw) {
-        boolean isCyclicWith(final List<ClassNode> currentTypes, final Map<ClassNode, Integer> currentDepths) {
-            if (!maxDepthByRaw.keySet().equals(currentDepths.keySet())) return false;
-            boolean strictlyExpanded = false;
-            for (Map.Entry<ClassNode, Integer> entry : currentDepths.entrySet()) {
-                int prev = maxDepthByRaw.get(entry.getKey());
-                int cur = entry.getValue();
-                if (cur < prev) return false;
-                if (cur > prev) strictlyExpanded = true;
-            }
-            if (strictlyExpanded) return true;
-            return currentTypes.stream().allMatch(c -> types.stream().anyMatch(p -> sameSharedType(p, c)))
-                    && types.stream().allMatch(p -> currentTypes.stream().anyMatch(c -> sameSharedType(p, c)));
-        }
-    }
-
     private static ClassNode commonTypeOfAssignments(final List<ClassNode> types) {
         return commonTypeOfAssignments(types, Collections.emptyList());
     }
 
-    private static ClassNode commonTypeOfAssignments(final List<ClassNode> types, final List<ProjectionKey> visiting) {
+    private static ClassNode commonTypeOfAssignments(final List<ClassNode> types, final List<List<ClassNode>> visiting) {
         if (types.stream().allMatch(t -> t.isArray() && !isPrimitiveType(t.getComponentType()))) {
             List<ClassNode> components = new ArrayList<>(types.size());
             for (ClassNode type : types) {
@@ -6075,16 +6059,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (!anyConcrete && !lubHasGenericComponent(lub)) {
                 return lub;
             }
-            Map<ClassNode, Integer> depthByRaw = new HashMap<>(types.size());
-            for (ClassNode type : types) {
-                depthByRaw.merge(type.redirect(), maxTypeDepth(type, 0), Math::max);
-            }
-            if (visiting.size() >= 16 || visiting.stream().anyMatch(prev -> prev.isCyclicWith(types, depthByRaw))) {
+            if (visiting.size() >= 8 || visiting.stream().anyMatch(prev -> sameSharedTypeSet(prev, types))) {
                 return OBJECT_TYPE;
             }
-            List<ProjectionKey> nextVisiting = new ArrayList<>(visiting.size() + 1);
+            List<List<ClassNode>> nextVisiting = new ArrayList<>(visiting.size() + 1);
             nextVisiting.addAll(visiting);
-            nextVisiting.add(new ProjectionKey(types, depthByRaw));
+            nextVisiting.add(types);
             ClassNode combined = parameterizeCommonSuperType(lub, types, nextVisiting);
             return anyConcrete ? wildcardRawType(combined) : combined;
         }
@@ -6178,39 +6158,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return declared != null && declared.length > 0;
     }
 
-    private static int maxTypeDepth(final ClassNode type, final int depth) {
-        if (type == null || depth >= 32) return depth;
-        if (type.isArray()) return maxTypeDepth(type.getComponentType(), depth + 1);
-        int max = depth;
-        if (type.getOuterClassType() != null) {
-            max = Math.max(max, maxTypeDepth(type.getOuterClassType(), depth + 1));
-        }
-        if (type instanceof WideningCategories.LowestUpperBoundClassNode) {
-            max = Math.max(max, maxTypeDepth(type.getUnresolvedSuperClass(), depth + 1));
-            for (ClassNode iface : type.getInterfaces()) {
-                max = Math.max(max, maxTypeDepth(iface, depth + 1));
-            }
-            return max;
-        }
-        GenericsType[] gts = type.getGenericsTypes();
-        if (gts != null && type != type.redirect()) {
-            for (GenericsType gt : gts) {
-                if (gt.isWildcard()) {
-                    if (gt.getLowerBound() != null) max = Math.max(max, maxTypeDepth(gt.getLowerBound(), depth + 1));
-                    if (gt.getUpperBounds() != null) {
-                        for (ClassNode ub : gt.getUpperBounds()) {
-                            max = Math.max(max, maxTypeDepth(ub, depth + 1));
-                        }
-                    }
-                } else if (!gt.isPlaceholder()) {
-                    max = Math.max(max, maxTypeDepth(gt.getType(), depth + 1));
-                }
-            }
-        }
-        return max;
+    private static boolean sameSharedTypeSet(final List<ClassNode> a, final List<ClassNode> b) {
+        return a.stream().allMatch(x -> b.stream().anyMatch(y -> sameSharedType(x, y)))
+                && b.stream().allMatch(y -> a.stream().anyMatch(x -> sameSharedType(x, y)));
     }
 
-    private static ClassNode parameterizeCommonSuperType(final ClassNode superType, final List<ClassNode> types, final List<ProjectionKey> visiting) {
+    private static ClassNode parameterizeCommonSuperType(final ClassNode superType, final List<ClassNode> types, final List<List<ClassNode>> visiting) {
         if (superType == null) return null;
         if (superType instanceof WideningCategories.LowestUpperBoundClassNode) {
             ClassNode superClass = parameterizeCommonSuperType(superType.getUnresolvedSuperClass(), types, visiting);
@@ -6257,7 +6210,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return projected;
     }
 
-    private static GenericsType commonTypeArgument(final List<GenericsType> typeArguments, final List<ProjectionKey> visiting) {
+    private static GenericsType commonTypeArgument(final List<GenericsType> typeArguments, final List<List<ClassNode>> visiting) {
         boolean anyPlaceholder = false;
         boolean anyWildcard = false;
         boolean anyLowerBound = false;
