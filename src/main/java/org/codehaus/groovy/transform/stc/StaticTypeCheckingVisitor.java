@@ -6040,10 +6040,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * {@code List<String>} and {@code List<? super String>} give {@code List<? super String>}, and
      * mixing a parameterized type with a raw type gives unbounded wildcards {@code List<?>}.
      */
-    private record ProjectionKey(Map<ClassNode, Integer> maxDepthByRaw) {
-        boolean isDominatedBy(final Map<ClassNode, Integer> current) {
-            return maxDepthByRaw.keySet().equals(current.keySet())
-                    && current.entrySet().stream().allMatch(e -> e.getValue() >= maxDepthByRaw.get(e.getKey()));
+    private record ProjectionKey(List<ClassNode> types, Map<ClassNode, Integer> maxDepthByRaw) {
+        boolean isCyclicWith(final List<ClassNode> currentTypes, final Map<ClassNode, Integer> currentDepths) {
+            if (!maxDepthByRaw.keySet().equals(currentDepths.keySet())) return false;
+            boolean strictlyExpanded = false;
+            for (Map.Entry<ClassNode, Integer> entry : currentDepths.entrySet()) {
+                int prev = maxDepthByRaw.get(entry.getKey());
+                int cur = entry.getValue();
+                if (cur < prev) return false;
+                if (cur > prev) strictlyExpanded = true;
+            }
+            if (strictlyExpanded) return true;
+            return currentTypes.stream().allMatch(c -> types.stream().anyMatch(p -> sameSharedType(p, c)))
+                    && types.stream().allMatch(p -> currentTypes.stream().anyMatch(c -> sameSharedType(p, c)));
         }
     }
 
@@ -6070,12 +6079,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             for (ClassNode type : types) {
                 depthByRaw.merge(type.redirect(), maxTypeDepth(type, 0), Math::max);
             }
-            if (visiting.size() >= 16 || visiting.stream().anyMatch(prev -> prev.isDominatedBy(depthByRaw))) {
+            if (visiting.size() >= 16 || visiting.stream().anyMatch(prev -> prev.isCyclicWith(types, depthByRaw))) {
                 return OBJECT_TYPE;
             }
             List<ProjectionKey> nextVisiting = new ArrayList<>(visiting.size() + 1);
             nextVisiting.addAll(visiting);
-            nextVisiting.add(new ProjectionKey(depthByRaw));
+            nextVisiting.add(new ProjectionKey(types, depthByRaw));
             ClassNode combined = parameterizeCommonSuperType(lub, types, nextVisiting);
             return anyConcrete ? wildcardRawType(combined) : combined;
         }

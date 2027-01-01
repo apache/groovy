@@ -2259,6 +2259,26 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             assert t(new A<List<String>>(value: new B<List<String>>()), new B<A<String>>(value: new A<String>())) == 'ok'
         '''
 
+        // distinct finite projections at equal per-raw-type depths preserve nested common bounds
+        assertScript '''
+            class Box<T> {
+                T value
+                T unwrap() { value }
+            }
+            class B<T> extends Box<T> {}
+            class A extends Box<B<String>> {}
+            Object test(A a, B<A> b) {
+                def x = a
+                def f = { -> x.unwrap().unwrap() }
+                x = b
+                return f()
+            }
+            def bStr = new B<String>(value: 'hi')
+            def a = new A(value: bStr)
+            def bA = new B<A>(value: a)
+            assert test(a, bA) == bStr
+        '''
+
         // dependent closure parameter defaults stay linear during re-check cleanup
         assertScript '''
             def t() {
