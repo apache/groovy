@@ -613,6 +613,11 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * the same static type.
      */
     private Set<Variable> narrowedSharedVariables = Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * Expressions and variables whose type on the current check came from an unresolved or ambiguous
+     * call error, so their fallback {@code Object} type does not spuriously widen shared variables.
+     */
+    private Set<ASTNode> errorRecoveryNodes = Collections.newSetFromMap(new IdentityHashMap<>());
     /** Declared type of the variable whose method {@link #findMethod} is looking up, if any. */
     private ClassNode declaredReceiverType;
     /** Set while {@link #findMethod} looks up a call written on an instance, not on a class, "this" or "super". */
@@ -1508,7 +1513,18 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
                     }
                 }
 
-                recordSharedVariableAssignment(leftExpression, resultType);
+                if (isErrorRecoveryExpression(rightExpression)) {
+                    if (leftExpression instanceof VariableExpression vexp) {
+                        Variable accessed = findTargetVariable(vexp);
+                        if (accessed instanceof ASTNode node) errorRecoveryNodes.add(node);
+                    }
+                } else {
+                    if (leftExpression instanceof VariableExpression vexp) {
+                        Variable accessed = findTargetVariable(vexp);
+                        if (accessed instanceof ASTNode node) errorRecoveryNodes.remove(node);
+                    }
+                    recordSharedVariableAssignment(leftExpression, resultType);
+                }
                 storeType(leftExpression, resultType);
                 recordFinalFieldAssignment(leftExpression, resultType);
 
@@ -4013,6 +4029,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         target.removeNodeMetaData(WILDCARD_WRITE_KEY);
         if (isStatic || !GenericsUtils.hasUnresolvedGenerics(memberType)) return;
         Map<GenericsTypeName, GenericsType> placeholders = extractPlaceHolders(receiver, declaringClass);
+        Set<ClassNode> seenOuters = null;
+        for (ClassNode outer = receiver.getOuterClassType(); outer != null; outer = outer.getOuterClassType()) {
+            if (seenOuters == null) seenOuters = Collections.newSetFromMap(new IdentityHashMap<>());
+            if (!seenOuters.add(outer)) break;
+            extractPlaceHolders(outer, outer.redirect()).forEach(placeholders::putIfAbsent);
+        }
         if (placeholders.isEmpty()) return;
         if (memberType.isGenericsPlaceHolder()) {
             GenericsType witness = placeholders.get(new GenericsTypeName(memberType.getUnresolvedName()));
@@ -4585,12 +4607,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     if (node != null) {
                         storeTargetMethod(origin, node);
                         ClassNode widened = getMathWideningClassNode(operandType);
-                        recordSharedVariableAssignment(operand, widened);
+                        recordPrefixOrPostfixWrite(origin, operand, widened);
                         storeType(origin, isPostfix ? operandType : widened);
                         return;
                     }
                 }
-                recordSharedVariableAssignment(operand, operandType);
+                recordPrefixOrPostfixWrite(origin, operand, operandType);
                 storeType(origin, operandType);
                 return;
             }
@@ -4601,7 +4623,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     storeTargetMethod(origin, node);
                     storeEnclosingInstanceOfOperand(origin, node, receiver, operandType);
                     ClassNode widened = getMathWideningClassNode(operandType);
-                    recordSharedVariableAssignment(operand, widened);
+                    recordPrefixOrPostfixWrite(origin, operand, widened);
                     storeType(origin, widened);
                     return;
                 }
@@ -4616,11 +4638,48 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 storeTargetMethod(origin, node);
                 storeEnclosingInstanceOfOperand(origin, node, receiver, operandType);
                 ClassNode nextType = inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS);
-                recordSharedVariableAssignment(operand, nextType);
+                recordPrefixOrPostfixWrite(origin, operand, nextType);
                 storeType(origin, isPostfix ? operandType : nextType);
             }
         } finally {
             if (token.isPresent()) typeCheckingContext.popEnclosingBinaryExpression();
+        }
+    }
+
+    private void recordPrefixOrPostfixWrite(final Expression origin, final Expression operand, final ClassNode writtenType) {
+        BinaryExpression rewrite = typeCheckingContext.getEnclosingBinaryExpression();
+        if (rewrite != null) {
+            rewrite.setSourcePosition(origin);
+            checkWildcardWriteTarget(rewrite, operand, origin, writtenType);
+        }
+        if (operand instanceof VariableExpression variable) {
+            Variable accessed = variable.getAccessedVariable();
+            if (accessed instanceof VariableExpression || accessed instanceof Parameter) {
+                ClassNode originType = getOriginalDeclarationType(operand);
+                ClassNode assignedType = writtenType;
+                if (isPrimitiveType(originType) && getWrapper(originType).equals(assignedType)) {
+                    assignedType = originType;
+                } else if (!implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(assignedType), wrapTypeIfNecessary(originType))) {
+                    assignedType = originType;
+                }
+                if (typeCheckingContext.ifElseForWhileAssignmentTracker != null) {
+                    VariableExpression targetVar = accessed instanceof Parameter
+                            ? new ParameterVariableExpression((Parameter) accessed) : (VariableExpression) accessed;
+                    recordAssignment(targetVar, assignedType);
+                }
+                Variable target = findTargetVariable(variable);
+                if (target instanceof ASTNode node) errorRecoveryNodes.remove(node);
+                recordSharedVariableAssignment(operand, assignedType);
+                Object operandTypeBefore = operand.getNodeMetaData(INFERRED_TYPE);
+                storeType(operand, assignedType);
+                if (operand != accessed) {
+                    if (operandTypeBefore != null) {
+                        operand.putNodeMetaData(INFERRED_TYPE, operandTypeBefore);
+                    } else {
+                        operand.removeNodeMetaData(INFERRED_TYPE);
+                    }
+                }
+            }
         }
     }
 
@@ -5605,16 +5664,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         Map<Variable, List<ClassNode>> outerAssignments = sharedVariableAssignments;
         List<List<ClassNode>> outerTypesAdded = sharedVariableTypesAdded;
         Set<Variable> outerNarrowed = narrowedSharedVariables;
+        Set<ASTNode> outerErrorRecovery = errorRecoveryNodes;
         ErrorCollector errorCollector = typeCheckingContext.getErrorCollector();
         if (errorCollector == null) errorCollector = getSourceUnit().getErrorCollector();
         Set<Long> reportedErrors = new TreeSet<>(typeCheckingContext.reportedErrors);
         Set<SecondPassExpression> secondPassExpressions = new LinkedHashSet<>(typeCheckingContext.secondPassExpressions);
         sharedVariableTypes = Collections.emptyMap();
+        Map<Variable, List<ClassNode>> seenAssignments = new IdentityHashMap<>();
         try {
             for (int checks = 1; ; checks += 1) {
                 sharedVariableAssignments = new IdentityHashMap<>();
                 sharedVariableTypesAdded = new ArrayList<>();
                 narrowedSharedVariables = Collections.newSetFromMap(new IdentityHashMap<>());
+                errorRecoveryNodes = Collections.newSetFromMap(new IdentityHashMap<>());
                 ErrorCollector collector = new ErrorCollector(errorCollector.getConfiguration()) {
                     @Override
                     public void addError(final Message message) { // the tolerance applies once the errors are reported
@@ -5634,15 +5696,15 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
                 Map<Variable, ClassNode> types = new IdentityHashMap<>();
                 sharedVariableAssignments.forEach((variable, assigned) -> {
-                    ClassNode previous = sharedVariableTypes.get(variable);
-                    List<ClassNode> combined = assigned;
-                    if (previous != null) {
-                        combined = new ArrayList<>(assigned.size() + 1);
-                        combined.add(previous);
-                        combined.addAll(assigned);
+                    if (assigned.size() <= 1 && !seenAssignments.containsKey(variable)) return;
+                    List<ClassNode> seen = seenAssignments.computeIfAbsent(variable, k -> new ArrayList<>());
+                    for (ClassNode assignedType : assigned) {
+                        if (seen.stream().noneMatch(existing -> sameSharedType(existing, assignedType))) {
+                            seen.add(assignedType);
+                        }
                     }
-                    ClassNode type = commonTypeOfAssignments(combined);
-                    if (type == null) type = previous;
+                    ClassNode type = commonTypeOfAssignments(seen);
+                    if (type == null) type = sharedVariableTypes.get(variable);
                     if (type == null && assigned.size() > 1 && narrowedSharedVariables.contains(variable)) {
                         type = assigned.get(0);
                     }
@@ -5650,20 +5712,24 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 });
                 sharedVariableTypes.forEach(types::putIfAbsent);
                 int maxChecks = Math.max(16, sharedVariableAssignments.size() * 4 + 4);
+                int hardMaxChecks = maxChecks + Math.max(4, sharedVariableAssignments.size() * 2);
                 boolean converged = types.size() == sharedVariableTypes.size() && types.entrySet().stream()
                         .allMatch(e -> sameSharedType(e.getValue(), sharedVariableTypes.get(e.getKey())));
-                if (converged || checks > maxChecks
-                        || (checks >= 3 && collector.hasErrors() && onlyWidenedToObject(sharedVariableTypes, types))) {
+                if (converged || checks >= hardMaxChecks) {
                     reportCheckResults(collector, errorCollector);
                     return;
                 }
-                if (checks == maxChecks) {
-                    // budget exhausted before convergence: widen any still-changing variable to its declared type for one final check
+                if (checks >= maxChecks) {
+                    // budget exhausted before convergence: widen any still-changing variable to its declared type until types stabilize
                     types.replaceAll((variable, type) -> {
                         if (sameSharedType(type, sharedVariableTypes.get(variable))) return type;
-                        ClassNode declared = variable.getOriginType();
-                        ClassNode widened = commonTypeOfAssignments(List.of(type, declared));
-                        return widened != null ? widened : wildcardRawType(declared);
+                        ClassNode declared = wildcardRawType(variable.getOriginType());
+                        List<ClassNode> seen = seenAssignments.computeIfAbsent(variable, k -> new ArrayList<>());
+                        if (seen.stream().noneMatch(existing -> sameSharedType(existing, declared))) {
+                            seen.add(declared);
+                        }
+                        ClassNode widened = commonTypeOfAssignments(seen);
+                        return widened != null ? widened : declared;
                     });
                 }
                 // check again, from the types the variables had before this check
@@ -5685,7 +5751,17 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             sharedVariableAssignments = outerAssignments;
             sharedVariableTypesAdded = outerTypesAdded;
             narrowedSharedVariables = outerNarrowed;
+            errorRecoveryNodes = outerErrorRecovery;
         }
+    }
+
+    private boolean isErrorRecoveryExpression(final Expression exp) {
+        if (errorRecoveryNodes.contains(exp)) return true;
+        if (exp instanceof VariableExpression vexp) {
+            Variable accessed = findTargetVariable(vexp);
+            return accessed instanceof ASTNode node && errorRecoveryNodes.contains(node);
+        }
+        return false;
     }
 
     /**
@@ -5883,16 +5959,6 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     // After a type error, error recovery defaults unresolved expressions to Object, which can
     // widen an already-tracked shared variable to Object on a subsequent pass without discovering
     // any real new assignment type.
-    private static boolean onlyWidenedToObject(final Map<Variable, ClassNode> previous, final Map<Variable, ClassNode> current) {
-        if (previous.size() != current.size()) return false;
-        for (Map.Entry<Variable, ClassNode> entry : current.entrySet()) {
-            ClassNode before = previous.get(entry.getKey());
-            if (before == null) return false;
-            if (!sameSharedType(before, entry.getValue()) && !isObjectType(entry.getValue())) return false;
-        }
-        return true;
-    }
-
     /**
      * Returns the common type of the types of the values assigned to a variable, or {@code null} if they
      * are one type. Types of one class whose type arguments differ give that class with wildcard type
@@ -5915,10 +5981,45 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             return types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments) ? wildcardRawType(lub) : lub;
         }
         ClassNode first = types.get(0);
+        ClassNode commonOuter = null;
+        boolean outerDiffer = false;
+        ClassNode firstOuter = first.getOuterClassType();
+        boolean anyOuter = false;
+        boolean allOuter = true;
+        for (ClassNode type : types) {
+            if (type.getOuterClassType() != null) {
+                anyOuter = true;
+                if (firstOuter == null) firstOuter = type.getOuterClassType();
+            } else {
+                allOuter = false;
+            }
+        }
+        if (anyOuter) {
+            if (allOuter) {
+                List<ClassNode> outerTypes = new ArrayList<>(types.size());
+                for (ClassNode type : types) outerTypes.add(type.getOuterClassType());
+                commonOuter = commonTypeOfAssignments(outerTypes);
+                if (commonOuter != null) {
+                    outerDiffer = true;
+                } else {
+                    commonOuter = firstOuter;
+                }
+            } else if (types.stream().anyMatch(t -> hasConcreteTypeArguments(t.getOuterClassType()))) {
+                commonOuter = wildcardRawType(firstOuter.getPlainNodeReference());
+                outerDiffer = true;
+            }
+        }
         GenericsType[] generics = first.getGenericsTypes();
         if (generics == null || generics.length == 0) {
-            return types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments)
-                    ? wildcardRawType(first) : null;
+            if (types.stream().anyMatch(StaticTypeCheckingVisitor::hasOwnConcreteTypeArguments)) {
+                ClassNode raw = wildcardRawType(first);
+                if (commonOuter != null) raw.setOuterClassType(commonOuter);
+                return raw;
+            }
+            if (!outerDiffer) return null;
+            ClassNode type = first.getPlainNodeReference();
+            type.setOuterClassType(commonOuter);
+            return type;
         }
         GenericsType[] common = new GenericsType[generics.length];
         boolean differ = false;
@@ -5927,8 +6028,15 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             for (ClassNode type : types) {
                 GenericsType[] args = type.getGenericsTypes();
                 if (args == null || args.length == 0) {
-                    return types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments)
-                            ? wildcardRawType(first.getPlainNodeReference()) : null;
+                    if (types.stream().anyMatch(StaticTypeCheckingVisitor::hasOwnConcreteTypeArguments)) {
+                        ClassNode raw = wildcardRawType(first.getPlainNodeReference());
+                        if (commonOuter != null) raw.setOuterClassType(commonOuter);
+                        return raw;
+                    }
+                    if (!outerDiffer) return null;
+                    ClassNode raw = first.getPlainNodeReference();
+                    raw.setOuterClassType(commonOuter);
+                    return raw;
                 }
                 if (args.length != generics.length || (args[i].isPlaceholder() && args[i].getName().startsWith("#"))) return null;
                 typeArguments.add(args[i]);
@@ -5942,9 +6050,10 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             }
             common[i] = argument;
         }
-        if (!differ) return null;
+        if (!differ && !outerDiffer) return null;
         ClassNode type = first.getPlainNodeReference();
         type.setGenericsTypes(common);
+        if (commonOuter != null) type.setOuterClassType(commonOuter);
         return type;
     }
 
@@ -6061,6 +6170,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             return isSubtypeForLowerBound(subComp, supComp, visiting);
         }
         if (sup.isGenericsPlaceHolder() || !implementsInterfaceOrIsSubclassOf(sub, sup)) return false;
+        if (sup.getOuterClassType() != null) {
+            ClassNode subOuter = sub.getOuterClassType();
+            if (subOuter == null || !GenericsUtils.buildWildcardType(sup.getOuterClassType()).isCompatibleWith(subOuter)
+                    || hasIncompatibleGenerics(sup.getOuterClassType(), subOuter)) {
+                return false;
+            }
+        }
         GenericsType[] supArgs = sup.getGenericsTypes();
         if (supArgs != null && supArgs.length > 0) {
             ClassNode viewed = sub.equals(sup) ? sub : GenericsUtils.parameterizeType(sub, sup);
@@ -6073,6 +6189,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     }
 
     private static boolean hasConcreteTypeArguments(ClassNode type) {
+        while (type != null && type.isArray()) {
+            type = type.getComponentType();
+        }
+        return hasOwnConcreteTypeArguments(type) || (type != null && hasConcreteTypeArguments(type.getOuterClassType()));
+    }
+
+    private static boolean hasOwnConcreteTypeArguments(ClassNode type) {
         while (type != null && type.isArray()) {
             type = type.getComponentType();
         }
@@ -6106,15 +6229,33 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (superClass == type.getUnresolvedSuperClass() && updated == null) return type;
             return new WideningCategories.LowestUpperBoundClassNode(type.getUnresolvedName(), superClass, updated != null ? updated : interfaces);
         }
-        if (hasConcreteTypeArguments(type)) return type;
-        GenericsType[] declared = type.redirect().getGenericsTypes();
-        if (declared == null || declared.length == 0) return type;
-        GenericsType[] wildcards = new GenericsType[declared.length];
-        for (int i = 0; i < declared.length; i += 1) {
-            wildcards[i] = GenericsUtils.buildWildcardType(OBJECT_TYPE);
+        ClassNode outer = type.getOuterClassType();
+        ClassNode wildcardOuter = null;
+        if (outer != null) {
+            wildcardOuter = wildcardRawType(outer);
+        } else if (type.getOuterClass() != null && !Modifier.isStatic(type.getModifiers())) {
+            ClassNode candidate = wildcardRawType(type.getOuterClass().getPlainNodeReference());
+            if (hasConcreteTypeArguments(candidate)) {
+                wildcardOuter = candidate;
+            }
         }
+        boolean needsOwnWildcards = !hasOwnConcreteTypeArguments(type);
+        GenericsType[] declared = needsOwnWildcards ? type.redirect().getGenericsTypes() : null;
+        boolean hasDeclared = declared != null && declared.length > 0;
+        if (!hasDeclared && wildcardOuter == outer) return type;
         ClassNode parameterized = type.getPlainNodeReference();
-        parameterized.setGenericsTypes(wildcards);
+        if (hasDeclared) {
+            GenericsType[] wildcards = new GenericsType[declared.length];
+            for (int i = 0; i < declared.length; i += 1) {
+                wildcards[i] = GenericsUtils.buildWildcardType(OBJECT_TYPE);
+            }
+            parameterized.setGenericsTypes(wildcards);
+        } else {
+            parameterized.setGenericsTypes(type.getGenericsTypes());
+        }
+        if (wildcardOuter != null) {
+            parameterized.setOuterClassType(wildcardOuter);
+        }
         return parameterized;
     }
 
@@ -11712,6 +11853,7 @@ trying: for (ClassNode[] signature : signatures) {
      * Reports that no matching method or constructor could be found for the call.
      */
     protected void addNoMatchingMethodError(final ClassNode receiver, final String name, ClassNode[] args, final ASTNode origin) {
+        if (origin != null) errorRecoveryNodes.add(origin);
         if (addSharedVariableError(origin, "<init>".equals(name) ? "the constructor " + prettyPrintTypeName(receiver) + toMethodParametersString("", args)
                 : "the method " + toMethodParametersString(name, args), false, !receiver.getMethods(name).isEmpty())) return;
         String classifier;
@@ -11735,6 +11877,7 @@ trying: for (ClassNode[] signature : signatures) {
      * Reports that method resolution remained ambiguous after filtering.
      */
     protected void addAmbiguousErrorMessage(final List<MethodNode> foundMethods, final String name, final ClassNode[] args, final Expression expr) {
+        if (expr != null) errorRecoveryNodes.add(expr);
         if (addSharedVariableError(expr, "the method " + toMethodParametersString(name, args), true, true)) return;
         addStaticTypeError("Reference to method is ambiguous. Cannot choose between " + prettyPrintMethodList(foundMethods), expr);
     }

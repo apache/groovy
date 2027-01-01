@@ -1809,6 +1809,97 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 read().only15()
             }
         """, 'Cannot find matching method A16#only15()'
+
+        // dependent shared variable still stabilizes after budget exhaustion widens its source
+        shouldFailWithMessages """
+            $classes
+            def t() {
+                A16 x = new A0()
+                def read = { -> x }
+                A16 y = new A15()
+                def readY = { -> y }
+                16.times { x = read().advance() }
+                y = read()
+                readY().only15()
+            }
+        """, 'Cannot find matching method A16#only15()'
+
+        // prefix/postfix mutations on wildcard-typed properties, fields, and map properties reject unsound writes
+        for (mutation in ['b.value++', '++b.value', 'b.value--', '--b.value', 'b.@value++', 'b.with { value++ }']) {
+            shouldFailWithMessages """
+                class Base {
+                    Base next() { new Base() }
+                    Base previous() { new Base() }
+                }
+                class Sub extends Base { int onlySub() { 1 } }
+                class Box<T> { T value }
+                void mutate(Box<Base> initial, Box<Sub> next) {
+                    def b = initial
+                    def c = { -> $mutation }
+                    b = next
+                    c()
+                }
+            """, 'Cannot assign value of type Base to variable of type capture-of ? extends Base'
+        }
+
+        shouldFailWithMessages '''
+            void mutate(Map<String, Integer> initial, Map<String, Double> next) {
+                def map = initial
+                def c = { -> map.foo++ }
+                map = next
+                c()
+            }
+        ''', 'Cannot assign value of type '
+
+        // prefix/postfix mutation invalidates an existing instanceof narrowing
+        for (mutation in ['x++', '++x', 'x--', '--x']) {
+            shouldFailWithMessages """
+                class Base {
+                    Base next() { new Base() }
+                    Base previous() { new Base() }
+                }
+                class Sub extends Base { int onlySub() { 1 } }
+                def t(Base x) {
+                    def c = { ->
+                        if (x instanceof Sub) {
+                            $mutation
+                            x.onlySub()
+                        }
+                    }
+                    c()
+                }
+            """, 'Cannot find matching method Base#onlySub()'
+        }
+
+        // generic arguments of enclosing classes (Outer<T>.Inner) are combined soundly
+        shouldFailWithMessages '''
+            class Outer<T> {
+                T item
+                class Inner {
+                    T read() { item }
+                }
+            }
+            def t(Outer<String>.Inner a, Outer<Integer>.Inner b) {
+                def x = a
+                def read = { -> x }
+                x = b
+                read().read().toUpperCase()
+            }
+        ''', 'Cannot find matching method '
+
+        shouldFailWithMessages '''
+            class Outer<T> {
+                class Inner {
+                    T value
+                }
+            }
+            def t(Outer<String>.Inner a, Outer<Integer>.Inner b) {
+                def x = a
+                def c = { -> x.value = 'bad' }
+                x = b
+                c()
+            }
+        ''', 'Cannot assign value of type java.lang.String to variable of type capture-of ? extends '
     }
 
     // GROOVY-12821
@@ -1936,6 +2027,68 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 c()
             }
             assert t() == ['second', ['second'], ['second']]
+        '''
+
+        // legitimate widening to Object continues past transient overload errors on intermediate passes
+        assertScript '''
+            class C {}
+            class B extends C {}
+            class A extends B {}
+            class Pick {
+                static B step(A x) { new B() }
+                static C step(B x) { new C() }
+                static Object step(Object x) { new Object() }
+                static Integer use(B x) { 1 }
+                static C use(C x) { x }
+                static Integer use(Object x) { 2 }
+            }
+            def t() {
+                def x = new A()
+                def read = { -> x }
+                3.times { x = Pick.step(read()) }
+                Integer n = Pick.use(read())
+                n
+            }
+            assert t() == 2
+        '''
+
+        // rare inner types with common outer type arguments remain readable through their upper bound
+        assertScript '''
+            class Outer<T> {
+                T item
+                class Inner {
+                    T read() { item }
+                }
+                Inner inner() { new Inner() }
+            }
+            def t(Outer<String>.Inner a, Outer<StringBuilder>.Inner b) {
+                def x = a
+                def read = { -> x }
+                x = b
+                read().read().length()
+            }
+            assert t(new Outer<String>(item: 'hi').inner(), new Outer<StringBuilder>(item: new StringBuilder('abcd')).inner()) == 4
+        '''
+
+        // intersection LUB on one shared variable does not collapse to Object across multi-pass checks
+        assertScript '''
+            interface I1 { String a() }
+            interface I2 { String b() }
+            class Impl1 implements I1, I2 { String a() { '1a' }; String b() { '1b' } }
+            class Impl2 implements I1, I2 { String a() { '2a' }; String b() { '2b' } }
+            class S2 { S2 next() { this } }
+            class S1 extends S2 { S2 next() { new S2() } }
+            class S0 extends S1 { S1 next() { new S1() } }
+            def t() {
+                def x = new Impl1()
+                def y = new S0()
+                def readX = { -> x.a() + x.b() }
+                def readY = { -> y }
+                x = new Impl2()
+                2.times { y = readY().next() }
+                readX()
+            }
+            assert t() == '2a2b'
         '''
     }
 

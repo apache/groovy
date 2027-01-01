@@ -50,7 +50,7 @@ class LoopsSTCTest extends StaticTypeCheckingTestCase {
                 x = foo(x)
             }
         ''',
-        'The closure shared variable "x" has been assigned with various types and the method foo(java.lang.Object) does not accept'
+        'The closure shared variable "x" has been assigned with various types and the method foo((java.io.Serializable & java.lang.Comparable)) does not accept'
     }
 
     // GROOVY-5258
