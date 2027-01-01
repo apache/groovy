@@ -6053,6 +6053,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             ClassNode commonComponent = commonTypeOfAssignments(components, visiting);
             return commonComponent != null ? commonComponent.makeArray() : null;
         }
+        if (types.stream().anyMatch(t -> t instanceof WideningCategories.LowestUpperBoundClassNode)) {
+            return commonIntersectionType(types, visiting);
+        }
         if (types.stream().distinct().count() > 1) {
             ClassNode lub = lowestUpperBound(types);
             boolean anyConcrete = types.stream().anyMatch(StaticTypeCheckingVisitor::hasConcreteTypeArguments);
@@ -6161,6 +6164,76 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private static boolean sameSharedTypeSet(final List<ClassNode> a, final List<ClassNode> b) {
         return a.stream().allMatch(x -> b.stream().anyMatch(y -> sameSharedType(x, y)))
                 && b.stream().allMatch(y -> a.stream().anyMatch(x -> sameSharedType(x, y)));
+    }
+
+    private static ClassNode commonIntersectionType(final List<ClassNode> types, final List<List<ClassNode>> visiting) {
+        List<ClassNode> superClasses = new ArrayList<>(types.size());
+        ClassNode template = null;
+        boolean differ = false;
+        for (ClassNode type : types) {
+            if (type instanceof WideningCategories.LowestUpperBoundClassNode) {
+                if (template == null) template = type;
+                superClasses.add(type.getUnresolvedSuperClass());
+            } else {
+                differ = true;
+                superClasses.add(type);
+            }
+        }
+        ClassNode commonSuper = commonTypeOfAssignments(superClasses, visiting);
+        if (commonSuper != null) {
+            differ = true;
+        } else {
+            commonSuper = superClasses.get(0);
+        }
+        List<ClassNode> commonInterfaces = new ArrayList<>();
+        for (ClassNode iface : template.getInterfaces()) {
+            ClassNode target = iface.redirect();
+            List<ClassNode> slot = new ArrayList<>(types.size());
+            boolean presentInAll = true;
+            for (ClassNode type : types) {
+                ClassNode match = null;
+                if (type instanceof WideningCategories.LowestUpperBoundClassNode) {
+                    for (ClassNode candidate : type.getInterfaces()) {
+                        if (candidate.redirect() == target) {
+                            match = candidate;
+                            break;
+                        }
+                    }
+                    if (match == null && implementsInterfaceOrIsSubclassOf(type.getUnresolvedSuperClass(), target)) {
+                        match = projectOntoSuperType(type.getUnresolvedSuperClass(), target);
+                    }
+                } else if (implementsInterfaceOrIsSubclassOf(wrapTypeIfNecessary(type), target)) {
+                    match = projectOntoSuperType(type, target);
+                }
+                if (match == null) {
+                    presentInAll = false;
+                    break;
+                }
+                slot.add(match);
+            }
+            if (presentInAll) {
+                ClassNode commonIface = commonTypeOfAssignments(slot, visiting);
+                if (commonIface != null) {
+                    differ = true;
+                    commonInterfaces.add(commonIface);
+                } else {
+                    commonInterfaces.add(slot.get(0));
+                }
+            } else {
+                differ = true;
+            }
+        }
+        if (!differ) {
+            for (ClassNode type : types) {
+                if (type instanceof WideningCategories.LowestUpperBoundClassNode && type.getInterfaces().length != commonInterfaces.size()) {
+                    differ = true;
+                    break;
+                }
+            }
+        }
+        if (!differ) return null;
+        if (commonInterfaces.isEmpty()) return commonSuper;
+        return new WideningCategories.LowestUpperBoundClassNode(template.getUnresolvedName(), commonSuper, commonInterfaces.toArray(ClassNode.EMPTY_ARRAY));
     }
 
     private static ClassNode parameterizeCommonSuperType(final ClassNode superType, final List<ClassNode> types, final List<List<ClassNode>> visiting) {

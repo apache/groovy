@@ -2005,6 +2005,33 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 c()
             }
         ''', 'Cannot assign value of type '
+
+        // intersection LUB types with differing generic interface arguments combine component-wise
+        shouldFailWithMessages '''
+            class Base {}
+            interface Supplier<T> { T get() }
+            class One<T> extends Base implements Supplier<T> { T v; T get() { v } }
+            class Two<T> extends Base implements Supplier<T> { T v; T get() { v } }
+            def t(boolean flag) {
+                def x = flag ? new One<String>(v: 'a') : new Two<String>(v: 'b')
+                def read = { -> x.get().toUpperCase() }
+                x = flag ? new One<Integer>(v: 1) : new Two<Integer>(v: 2)
+                read()
+            }
+        ''', 'Cannot find matching method '
+
+        shouldFailWithMessages '''
+            class Base {}
+            interface Supplier<T> { T get() }
+            class One<T> extends Base implements Supplier<T> { T v; T get() { v } }
+            class Two<T> extends Base implements Supplier<T> { T v; T get() { v } }
+            def t(boolean flag) {
+                def x = flag ? new One<String>(v: 'a') : new Two<String>(v: 'b')
+                def read = { -> x.get().toUpperCase() }
+                x = new One<Integer>(v: 1)
+                read()
+            }
+        ''', 'Cannot find matching method '
     }
 
     // GROOVY-12821
@@ -2309,6 +2336,21 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 c()
             }
             assert t() == 'b:8'
+        '''
+
+        // intersection LUB types with common generic interface upper bound stay readable
+        assertScript '''
+            class Base {}
+            interface Supplier<T> { T get() }
+            class One<T> extends Base implements Supplier<T> { T v; T get() { v } }
+            class Two<T> extends Base implements Supplier<T> { T v; T get() { v } }
+            def t(boolean flag) {
+                def x = flag ? new One<String>(v: 'hi') : new Two<String>(v: 'yo')
+                def read = { -> x.get().length() }
+                x = flag ? new One<StringBuilder>(v: new StringBuilder('abcd')) : new Two<StringBuilder>(v: new StringBuilder('efgh'))
+                read()
+            }
+            assert t(true) == 4
         '''
     }
 
