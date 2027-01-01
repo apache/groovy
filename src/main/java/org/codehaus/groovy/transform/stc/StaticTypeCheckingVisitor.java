@@ -568,6 +568,7 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * {@link #FLOW_TYPE_BLOCKED} marks a field whose value is not one type.
      */
     private static final String FINAL_FIELD_FLOW_TYPE = "stc.finalFieldFlowType";
+    private static final String FLOAT_ARITHMETIC_TYPE = "stc.floatArithmeticType";
     private static final Object FLOW_TYPE_BLOCKED = new Object();
     private static final String STATIC_INIT_PULLED = "stc.staticInitPulled";
     private static final String STATIC_INIT_VISITED = "stc.staticInitVisited";
@@ -2374,6 +2375,31 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return rightExpressionType;
     }
 
+    /**
+     * Determines if the expression is arithmetic that has a {@code double} result only because
+     * {@code float} operands are computed in {@code double}. Such a value may be narrowed to
+     * {@code float} where one is expected, unlike that of an expression with a {@code double} operand.
+     */
+    private boolean isFloatArithmetic(final Expression expression) {
+        if (expression instanceof BinaryExpression binary) {
+            int op = binary.getOperation().getType();
+            if (!isOperationInGroup(op) && op != DIVIDE) return false;
+            Expression lhs = binary.getLeftExpression(), rhs = binary.getRightExpression();
+            boolean left = isFloatArithmetic(lhs) || isFloat(getUnwrapper(getType(lhs)));
+            boolean right = isFloatArithmetic(rhs) || isFloat(getUnwrapper(getType(rhs)));
+            return left && (right || isLongCategory(getUnwrapper(getType(rhs))))
+                || right && isLongCategory(getUnwrapper(getType(lhs)));
+        }
+        if (expression instanceof UnaryMinusExpression unary) return isFloatArithmetic(unary.getExpression());
+        if (expression instanceof UnaryPlusExpression unary) return isFloatArithmetic(unary.getExpression());
+        if (expression instanceof TernaryExpression ternary) {
+            Expression yes = ternary.getTrueExpression(), no = ternary.getFalseExpression();
+            boolean left = isFloatArithmetic(yes), right = isFloatArithmetic(no);
+            return (left || right) && (left || isFloat(getUnwrapper(getType(yes)))) && (right || isFloat(getUnwrapper(getType(no))));
+        }
+        return false;
+    }
+
     private boolean addedReadOnlyPropertyError(final Expression expr) {
         // if expr is of READONLY_PROPERTY_RETURN type, then it means we are on a missing property
         if (expr.getNodeMetaData(READONLY_PROPERTY) == null) return false;
@@ -2389,6 +2415,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
 
     private void addPrecisionErrors(final ClassNode leftRedirect, final ClassNode lhsType, final ClassNode rhsType, final Expression rightExpression) {
         if (isNumberType(leftRedirect)) {
+            if (isFloat(getUnwrapper(leftRedirect)) && isFloatArithmetic(rightExpression)) return;
             if (isNumberType(rhsType) && checkPossibleLossOfPrecision(leftRedirect, rhsType, rightExpression)) {
                 addStaticTypeError("Possible loss of precision from " + prettyPrintType(rhsType) + " to " + prettyPrintType(lhsType), rightExpression);
             }
@@ -4813,8 +4840,18 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 arity = functorArity((ClosureExpression) exp);
             }
             if (arity != null) type.putNodeMetaData(StaticTypeCheckingSupport.FUNCTOR_ARITY, arity);
+            if (type != null && isDouble(getUnwrapper(type)) && isFloatArithmetic(exp)) {
+                // lets findMethod select a method that has a float parameter and no double one
+                type = ClassHelper.makeWithoutCaching(type.getName());
+                type.setRedirect(getType(exp).redirect());
+                type.putNodeMetaData(FLOAT_ARITHMETIC_TYPE, Boolean.TRUE);
+            }
             return type;
         }).toArray(ClassNode[]::new);
+    }
+
+    private static boolean isFloatArithmeticType(final ClassNode type) {
+        return type != null && type.getNodeMetaData(FLOAT_ARITHMETIC_TYPE) != null;
     }
 
     /**
@@ -9145,8 +9182,7 @@ trying: for (ClassNode[] signature : signatures) {
             if (isOperationInGroup(op)) {
                 if (isIntCategory(leftRedirect) && isIntCategory(rightRedirect)) return int_TYPE;
                 if (isLongCategory(leftRedirect) && isLongCategory(rightRedirect)) return long_TYPE;
-                if (isFloat(leftRedirect) && isFloat(rightRedirect)) return float_TYPE;
-                if (isDouble(leftRedirect) && isDouble(rightRedirect)) return double_TYPE;
+                if (isFloatingCategory(leftRedirect) && isFloatingCategory(rightRedirect)) return double_TYPE;
             } else if (isPowerOperator(op)) {
                 return Number_TYPE;
             } else if (isBitOperator(op) || op == INTDIV || op == INTDIV_EQUAL) {
@@ -9225,8 +9261,9 @@ trying: for (ClassNode[] signature : signatures) {
         }
         if (isPrimitiveDouble(a) || isPrimitiveDouble(b)) return double_TYPE;
         if (isWrapperDouble(a) || isWrapperDouble(b)) return Double_TYPE;
-        if (isPrimitiveFloat(a) || isPrimitiveFloat(b)) return float_TYPE;
-        if (isWrapperFloat(a) || isWrapperFloat(b)) return Float_TYPE;
+        // float operands are computed in double
+        if (isPrimitiveFloat(a) && isPrimitiveType(b) || isPrimitiveFloat(b) && isPrimitiveType(a)) return double_TYPE;
+        if (isFloatingCategory(getUnwrapper(a)) || isFloatingCategory(getUnwrapper(b))) return Double_TYPE;
         if (isPrimitiveLong(a) || isPrimitiveLong(b)) return long_TYPE;
         if (isWrapperLong(a) || isWrapperLong(b)) return Long_TYPE;
         if (isPrimitiveInt(a) || isPrimitiveInt(b)) return int_TYPE;
@@ -9633,6 +9670,9 @@ trying: for (ClassNode[] signature : signatures) {
         }
         methods = filterMethodsByVisibility(methods, typeCheckingContext.getEnclosingClassNode());
         List<MethodNode> chosen = chooseBestMethod(receiver, methods, args);
+        if (chosen.isEmpty() && args != null && Arrays.stream(args).anyMatch(StaticTypeCheckingVisitor::isFloatArithmeticType)) {
+            chosen = chooseBestMethod(receiver, methods, Arrays.stream(args).map(t -> isFloatArithmeticType(t) ? float_TYPE : t).toArray(ClassNode[]::new));
+        }
         if (!chosen.isEmpty()) return chosen;
 
         // GROOVY-5566
@@ -10804,7 +10844,17 @@ trying: for (ClassNode[] signature : signatures) {
     /**
      * Validates a chosen method against its generic constraints and reports failures.
      */
-    protected boolean typeCheckMethodsWithGenericsOrFail(final ClassNode receiver, final ClassNode[] arguments, final MethodNode candidateMethod, final Expression location) {
+    protected boolean typeCheckMethodsWithGenericsOrFail(final ClassNode receiver, ClassNode[] arguments, final MethodNode candidateMethod, final Expression location) {
+        Parameter[] params = candidateMethod.getParameters();
+        for (int i = 0, n = params.length; i < arguments.length && n > 0; i += 1) {
+            if (!isFloatArithmeticType(arguments[i])) continue;
+            ClassNode paramType = params[Math.min(i, n - 1)].getType();
+            if (i >= n - 1 && paramType.isArray()) paramType = paramType.getComponentType(); // variadic
+            if (isFloat(getUnwrapper(paramType))) { // narrowed, see findMethod
+                arguments = arguments.clone();
+                arguments[i] = float_TYPE;
+            }
+        }
         if (!typeCheckMethodsWithGenerics(receiver, arguments, candidateMethod)) {
             ClassNode r = receiver;
             ClassNode[] at = arguments;

@@ -78,4 +78,19 @@ final class PrimitiveTest {
             // end::pos_neg_zero[]
         '''
     }
+
+    @Test
+    void testFloatArithmetic() {
+        assertScript '''
+            // tag::float_arithmetic[]
+            float a = 0.1f, b = 1.6f, c = 0.3f
+
+            float once = a * b + c                          //<1>
+            float each = (float) ((float) (a * b) + c)      //<2>
+
+            assert once == 0.46f
+            assert each == 0.46000004f
+            // end::float_arithmetic[]
+        '''
+    }
 }
