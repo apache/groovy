@@ -1700,10 +1700,33 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
 
         // generic array components in lower-bounded wildcard writes and commonLowerBound
         shouldFailWithMessages '''
-            void put(Map<String, ? super List<String>[]> map, List<Integer>[] items) {
-                map.foo = items
+            void put(Map<String, Object> initial, Map<String, ? super List<String>[]> next, List<Integer>[] items) {
+                def map = initial
+                def c = { -> map.foo = items }
+                map = next
+                c()
             }
         ''', 'Cannot assign value of type '
+
+        // wildcard dot-property writes on Map subclasses (value and key wildcards with distinct type parameter names)
+        shouldFailWithMessages '''
+            void put(LinkedHashMap<String, String> initial, LinkedHashMap<String, ? extends CharSequence> next) {
+                def map = initial
+                def c = { -> map.foo = new StringBuilder('zz') }
+                map = next
+                c()
+            }
+        ''', 'Cannot assign value of type '
+
+        shouldFailWithMessages '''
+            class Index<T> extends LinkedHashMap<T, Integer> {}
+            void put(Index<String> initial, Index<Integer> next) {
+                def map = initial
+                def c = { -> map.foo = 1 }
+                map = next
+                c()
+            }
+        ''', 'Cannot assign value of type java.lang.String to variable of type capture-of ? extends '
 
         shouldFailWithMessages '''
             void t(List<List<String>[]> initial, List<? super List<Integer>[]> next, List<String>[] items) {
@@ -2144,11 +2167,13 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             }
             assert t4d2(new CovBox<Object>(), [1], [2], [[3]]) == [[2], [[3]]]
 
-            def <T extends Number> Map<String, ? super Number> t4e(Map<String, ? super Number> map, T value) {
-                map.foo = value
-                map
+            def <T extends Number> Map<String, ? super Number> t4e(Map<String, Number> initial, Map<String, ? super Number> next, T value) {
+                def map = initial
+                def c = { -> map.foo = value; map }
+                map = next
+                c()
             }
-            assert t4e(new LinkedHashMap<String, Object>(), 42) == [foo: 42]
+            assert t4e(new LinkedHashMap<String, Number>(), new LinkedHashMap<String, Object>(), 42) == [foo: 42]
 
             def t5(List<String> initial, List<? extends CharSequence> next) {
                 def list = initial

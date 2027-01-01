@@ -2906,6 +2906,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private static final String MAP_VALUE_CONVERSION = "stc.mapValueConversion";
     private static final String WILDCARD_WRITE_TARGET = "stc.wildcardWriteTarget";
     private static final String WILDCARD_WRITE_KEY = "stc.wildcardWriteKey";
+    private static final String SHARED_VARIABLE_WILDCARD = "stc.sharedVariableWildcard";
 
     /**
      * Returns the value type of the map written by a property or subscript assignment
@@ -4022,12 +4023,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
     private static void recordWildcardMapWriteTarget(final ClassNode receiverType, final PropertyExpression pexp) {
         pexp.removeNodeMetaData(WILDCARD_WRITE_TARGET);
         pexp.removeNodeMetaData(WILDCARD_WRITE_KEY);
-        ClassNode mapType = receiverType.equals(MAP_TYPE) ? receiverType : GenericsUtils.parameterizeType(receiverType, MAP_TYPE);
-        GenericsType[] gts = mapType.getGenericsTypes();
-        if (gts != null && gts.length == 2) {
-            if (gts[0].isWildcard()) pexp.putNodeMetaData(WILDCARD_WRITE_KEY, gts[0]);
-            if (gts[1].isWildcard()) pexp.putNodeMetaData(WILDCARD_WRITE_TARGET, gts[1]);
+        if (!isOrImplements(receiverType, MAP_TYPE)) return;
+        Map<GenericsTypeName, GenericsType> placeholders = extractPlaceHolders(receiverType, MAP_TYPE);
+        GenericsType[] mapParams = MAP_TYPE.getGenericsTypes();
+        if (mapParams != null && mapParams.length == 2) {
+            GenericsType keyType = placeholders.get(new GenericsTypeName(mapParams[0].getName()));
+            GenericsType valType = placeholders.get(new GenericsTypeName(mapParams[1].getName()));
+            if (isSharedVariableWildcard(keyType)) pexp.putNodeMetaData(WILDCARD_WRITE_KEY, keyType);
+            if (isSharedVariableWildcard(valType)) pexp.putNodeMetaData(WILDCARD_WRITE_TARGET, valType);
         }
+    }
+
+    private static boolean isSharedVariableWildcard(final GenericsType gt) {
+        return gt != null && gt.isWildcard() && Boolean.TRUE.equals(gt.getType().getNodeMetaData(SHARED_VARIABLE_WILDCARD));
     }
 
     private void recordWildcardMemberWriteTarget(final ClassNode memberType, final ClassNode receiver, final ClassNode declaringClass, final boolean isStatic, final Expression target) {
@@ -6305,9 +6313,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             }
         }
         if (anyLowerBound) {
-            if (anyUpperOnlyWildcard) return GenericsUtils.buildWildcardType(OBJECT_TYPE);
+            if (anyUpperOnlyWildcard) return sharedWildcard(OBJECT_TYPE);
             ClassNode lower = commonLowerBound(typeArguments);
-            return lower != null ? lowerBoundedWildcard(lower) : GenericsUtils.buildWildcardType(OBJECT_TYPE);
+            return lower != null ? lowerBoundedWildcard(lower) : sharedWildcard(OBJECT_TYPE);
         }
         List<ClassNode> upperBounds = new ArrayList<>(typeArguments.size());
         for (GenericsType gt : typeArguments) {
@@ -6315,13 +6323,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         }
         ClassNode common = commonTypeOfAssignments(upperBounds, visiting);
         if (common == null) {
-            return (anyWildcard || anyPlaceholder) ? GenericsUtils.buildWildcardType(upperBounds.get(0)) : typeArguments.get(0);
+            return (anyWildcard || anyPlaceholder) ? sharedWildcard(upperBounds.get(0)) : typeArguments.get(0);
         }
         if (!anyUpperOnlyWildcard && !anyPlaceholder && isObjectType(common)) {
             ClassNode lower = commonLowerBound(typeArguments);
             if (lower != null && !isObjectType(lower)) return lowerBoundedWildcard(lower);
         }
-        return GenericsUtils.buildWildcardType(common);
+        return sharedWildcard(common);
     }
 
     private static ClassNode commonLowerBound(final List<GenericsType> typeArguments) {
@@ -6347,9 +6355,16 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return best;
     }
 
+    private static GenericsType sharedWildcard(final ClassNode upperBound) {
+        GenericsType wildcard = GenericsUtils.buildWildcardType(upperBound);
+        wildcard.getType().putNodeMetaData(SHARED_VARIABLE_WILDCARD, Boolean.TRUE);
+        return wildcard;
+    }
+
     private static GenericsType lowerBoundedWildcard(final ClassNode lower) {
         GenericsType wildcard = new GenericsType(makeWithoutCaching("?"), null, lower);
         wildcard.getType().setRedirect(OBJECT_TYPE);
+        wildcard.getType().putNodeMetaData(SHARED_VARIABLE_WILDCARD, Boolean.TRUE);
         wildcard.setWildcard(true);
         return wildcard;
     }
@@ -6471,7 +6486,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         if (hasDeclared) {
             GenericsType[] wildcards = new GenericsType[declared.length];
             for (int i = 0; i < declared.length; i += 1) {
-                wildcards[i] = GenericsUtils.buildWildcardType(OBJECT_TYPE);
+                wildcards[i] = sharedWildcard(OBJECT_TYPE);
             }
             parameterized.setGenericsTypes(wildcards);
         } else {
