@@ -1679,6 +1679,47 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 box.items = items
             }
         ''', 'Cannot assign value of type '
+
+        // oscillating overload return types must converge monotonically and reject unsafe use
+        shouldFailWithMessages '''
+            class C { }
+            class B extends C { int onlyB() { 1 } }
+            class A extends B { }
+            class Pick {
+                static B step(A x) { new B() }
+                static C step(B x) { new C() }
+                static B step(C x) { new B() }
+            }
+            def t() {
+                def x = new A()
+                def read = { -> x }
+                x = Pick.step(read())
+                read().onlyB()
+            }
+        ''', 'Cannot find matching method C#onlyB()'
+
+        // generic array components in lower-bounded wildcard writes and commonLowerBound
+        shouldFailWithMessages '''
+            void put(Map<String, ? super List<String>[]> map, List<Integer>[] items) {
+                map.foo = items
+            }
+        ''', 'Cannot assign value of type '
+
+        shouldFailWithMessages '''
+            void t(List<List<String>[]> initial, List<? super List<Integer>[]> next, List<String>[] items) {
+                def list = initial
+                def c = { -> list << items; list }
+                list = next
+                c()
+            }
+        ''', 'Cannot call ', 'leftShift'
+
+        shouldFailWithMessages '''
+            class Box<T> { List<? extends T> items }
+            void t(Box<? super Number> box, List<Object> items) {
+                box.items = items
+            }
+        ''', 'Cannot assign value of type '
     }
 
     // GROOVY-12821
@@ -1757,6 +1798,16 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 [box.items, cbox.items]
             }
             assert t4d(new Box<Integer>(), ['a'], [1], new Box<String>(), ['b']) == [[1], ['b']]
+
+            class CovBox<T> {
+                List<? extends T> items
+            }
+            def t4d2(CovBox<? super Number> box, List<Integer> ints, List<Number> nums) {
+                box.items = ints
+                box.items = nums
+                box.items
+            }
+            assert t4d2(new CovBox<Object>(), [1], [2]) == [2]
 
             def <T extends Number> Map<String, ? super Number> t4e(Map<String, ? super Number> map, T value) {
                 map.foo = value

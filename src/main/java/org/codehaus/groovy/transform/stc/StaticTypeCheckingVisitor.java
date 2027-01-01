@@ -4030,7 +4030,29 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             }
         }
         if (captured != null) {
-            target.putNodeMetaData(WILDCARD_WRITE_TARGET, fullyResolveType(memberType, captured));
+            ClassNode resolved = fullyResolveType(memberType, captured);
+            GenericsType[] originalArgs = memberType.getGenericsTypes();
+            GenericsType[] resolvedArgs = resolved.getGenericsTypes();
+            if (originalArgs != null && resolvedArgs != null && originalArgs.length == resolvedArgs.length) {
+                GenericsType[] adjusted = null;
+                for (int i = 0; i < originalArgs.length; i += 1) {
+                    GenericsType orig = originalArgs[i];
+                    if (orig.isWildcard() && orig.getLowerBound() == null
+                            && orig.getUpperBounds() != null && orig.getUpperBounds().length == 1
+                            && orig.getUpperBounds()[0].isGenericsPlaceHolder()) {
+                        GenericsType witness = placeholders.get(new GenericsTypeName(orig.getUpperBounds()[0].getUnresolvedName()));
+                        if (witness != null && witness.isWildcard() && witness.getLowerBound() != null) {
+                            if (adjusted == null) adjusted = resolvedArgs.clone();
+                            adjusted[i] = GenericsUtils.buildWildcardType(witness.getLowerBound());
+                        }
+                    }
+                }
+                if (adjusted != null) {
+                    resolved = resolved.getPlainNodeReference();
+                    resolved.setGenericsTypes(adjusted);
+                }
+            }
+            target.putNodeMetaData(WILDCARD_WRITE_TARGET, resolved);
         }
     }
 
@@ -5582,9 +5604,18 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 }
                 Map<Variable, ClassNode> types = new IdentityHashMap<>();
                 sharedVariableAssignments.forEach((variable, assigned) -> {
-                    ClassNode type = commonTypeOfAssignments(assigned);
+                    ClassNode previous = sharedVariableTypes.get(variable);
+                    List<ClassNode> combined = assigned;
+                    if (previous != null) {
+                        combined = new ArrayList<>(assigned.size() + 1);
+                        combined.add(previous);
+                        combined.addAll(assigned);
+                    }
+                    ClassNode type = commonTypeOfAssignments(combined);
+                    if (type == null) type = previous;
                     if (type != null) types.put(variable, type);
                 });
+                sharedVariableTypes.forEach(types::putIfAbsent);
                 int maxChecks = Math.max(16, sharedVariableAssignments.size() * 4 + 4);
                 boolean converged = types.size() == sharedVariableTypes.size() && types.entrySet().stream()
                         .allMatch(e -> sameSharedType(e.getValue(), sharedVariableTypes.get(e.getKey())));
@@ -5979,6 +6010,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 if (isSubtypeForLowerBound(bound, sup, next)) return true;
             }
             return false;
+        }
+        if (sub.isArray() || sup.isArray()) {
+            if (!sub.isArray() || !sup.isArray()) return isObjectType(sup) || implementsInterfaceOrIsSubclassOf(sub, sup);
+            ClassNode subComp = sub.getComponentType(), supComp = sup.getComponentType();
+            if (isPrimitiveType(subComp) || isPrimitiveType(supComp)) return subComp.equals(supComp);
+            return isSubtypeForLowerBound(subComp, supComp, visiting);
         }
         if (sup.isGenericsPlaceHolder() || !implementsInterfaceOrIsSubclassOf(sub, sup)) return false;
         GenericsType[] supArgs = sup.getGenericsTypes();
