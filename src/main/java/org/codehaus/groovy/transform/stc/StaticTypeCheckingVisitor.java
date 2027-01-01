@@ -607,6 +607,12 @@ public class StaticTypeCheckingVisitor extends ClassCodeVisitorSupport {
      * in order, so that a new check of the member does not add it again.
      */
     private List<List<ClassNode>> sharedVariableTypesAdded = new ArrayList<>();
+    /**
+     * Closure shared variables read inside a closure or lambda while narrowed by an enclosing
+     * {@code instanceof} guard; if reassigned, the guard must be masked even when all assignments have
+     * the same static type.
+     */
+    private Set<Variable> narrowedSharedVariables = Collections.newSetFromMap(new IdentityHashMap<>());
     /** Declared type of the variable whose method {@link #findMethod} is looking up, if any. */
     private ClassNode declaredReceiverType;
     /** Set while {@link #findMethod} looks up a call written on an instance, not on a class, "this" or "super". */
@@ -4030,30 +4036,41 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             }
         }
         if (captured != null) {
-            ClassNode resolved = fullyResolveType(memberType, captured);
-            GenericsType[] originalArgs = memberType.getGenericsTypes();
-            GenericsType[] resolvedArgs = resolved.getGenericsTypes();
-            if (originalArgs != null && resolvedArgs != null && originalArgs.length == resolvedArgs.length) {
-                GenericsType[] adjusted = null;
-                for (int i = 0; i < originalArgs.length; i += 1) {
-                    GenericsType orig = originalArgs[i];
-                    if (orig.isWildcard() && orig.getLowerBound() == null
-                            && orig.getUpperBounds() != null && orig.getUpperBounds().length == 1
-                            && orig.getUpperBounds()[0].isGenericsPlaceHolder()) {
-                        GenericsType witness = placeholders.get(new GenericsTypeName(orig.getUpperBounds()[0].getUnresolvedName()));
-                        if (witness != null && witness.isWildcard() && witness.getLowerBound() != null) {
-                            if (adjusted == null) adjusted = resolvedArgs.clone();
-                            adjusted[i] = GenericsUtils.buildWildcardType(witness.getLowerBound());
-                        }
-                    }
-                }
-                if (adjusted != null) {
-                    resolved = resolved.getPlainNodeReference();
-                    resolved.setGenericsTypes(adjusted);
-                }
-            }
+            ClassNode resolved = resolveCovariantLowerBounds(memberType, fullyResolveType(memberType, captured), placeholders);
             target.putNodeMetaData(WILDCARD_WRITE_TARGET, resolved);
         }
+    }
+
+    private static ClassNode resolveCovariantLowerBounds(final ClassNode original, final ClassNode resolved, final Map<GenericsTypeName, GenericsType> placeholders) {
+        GenericsType[] originalArgs = original.getGenericsTypes();
+        GenericsType[] resolvedArgs = resolved.getGenericsTypes();
+        if (originalArgs == null || resolvedArgs == null || originalArgs.length != resolvedArgs.length) return resolved;
+        GenericsType[] adjusted = null;
+        for (int i = 0; i < originalArgs.length; i += 1) {
+            GenericsType orig = originalArgs[i];
+            if (orig.isWildcard() && orig.getLowerBound() == null
+                    && orig.getUpperBounds() != null && orig.getUpperBounds().length == 1) {
+                ClassNode origBound = orig.getUpperBounds()[0];
+                if (origBound.isGenericsPlaceHolder()) {
+                    GenericsType witness = placeholders.get(new GenericsTypeName(origBound.getUnresolvedName()));
+                    if (witness != null && witness.isWildcard() && witness.getLowerBound() != null) {
+                        if (adjusted == null) adjusted = resolvedArgs.clone();
+                        adjusted[i] = GenericsUtils.buildWildcardType(witness.getLowerBound());
+                    }
+                } else if (resolvedArgs[i].isWildcard() && resolvedArgs[i].getUpperBounds() != null && resolvedArgs[i].getUpperBounds().length == 1) {
+                    ClassNode resolvedBound = resolvedArgs[i].getUpperBounds()[0];
+                    ClassNode nextBound = resolveCovariantLowerBounds(origBound, resolvedBound, placeholders);
+                    if (nextBound != resolvedBound) {
+                        if (adjusted == null) adjusted = resolvedArgs.clone();
+                        adjusted[i] = GenericsUtils.buildWildcardType(nextBound);
+                    }
+                }
+            }
+        }
+        if (adjusted == null) return resolved;
+        ClassNode copy = resolved.getPlainNodeReference();
+        copy.setGenericsTypes(adjusted);
+        return copy;
     }
 
     private boolean checkWildcardWriteTarget(final BinaryExpression assignmentExpression, final Expression leftExpression, final Expression rightExpression, final ClassNode rType) {
@@ -4567,10 +4584,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     MethodNode node = findMethodOrFail(varX("_dummy_", operandType), operandType, name);
                     if (node != null) {
                         storeTargetMethod(origin, node);
-                        storeType(origin, isPostfix ? operandType : getMathWideningClassNode(operandType));
+                        ClassNode widened = getMathWideningClassNode(operandType);
+                        recordSharedVariableAssignment(operand, widened);
+                        storeType(origin, isPostfix ? operandType : widened);
                         return;
                     }
                 }
+                recordSharedVariableAssignment(operand, operandType);
                 storeType(origin, operandType);
                 return;
             }
@@ -4580,7 +4600,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                 if (node != null) {
                     storeTargetMethod(origin, node);
                     storeEnclosingInstanceOfOperand(origin, node, receiver, operandType);
-                    storeType(origin, getMathWideningClassNode(operandType));
+                    ClassNode widened = getMathWideningClassNode(operandType);
+                    recordSharedVariableAssignment(operand, widened);
+                    storeType(origin, widened);
                     return;
                 }
             }
@@ -4593,7 +4615,9 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (node != null) {
                 storeTargetMethod(origin, node);
                 storeEnclosingInstanceOfOperand(origin, node, receiver, operandType);
-                storeType(origin, isPostfix ? operandType : inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS));
+                ClassNode nextType = inferReturnTypeGenerics(operandType, node, ArgumentListExpression.EMPTY_ARGUMENTS);
+                recordSharedVariableAssignment(operand, nextType);
+                storeType(origin, isPostfix ? operandType : nextType);
             }
         } finally {
             if (token.isPresent()) typeCheckingContext.popEnclosingBinaryExpression();
@@ -5183,12 +5207,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         Map<Variable, ClassNode> typesBeforeClosure = readSharedVariablesAsCommonTypes(expression);
         try {
             expression.getCode().visit(this);
+            returnAdder.visitMethod(new MethodNode("dummy", 0, OBJECT_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, expression.getCode()));
         } finally {
             restoreSharedVariableTypes(typesBeforeClosure);
+            typeCheckingContext.delegationMetadata = typeCheckingContext.delegationMetadata.getParent();
         }
-        typeCheckingContext.delegationMetadata = typeCheckingContext.delegationMetadata.getParent();
-
-        returnAdder.visitMethod(new MethodNode("dummy", 0, OBJECT_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, expression.getCode()));
         TypeCheckingContext.EnclosingClosure enclosingClosure = typeCheckingContext.popEnclosingClosure();
         if (!enclosingClosure.getReturnTypes().isEmpty()) { // populated by ReturnAdder
             ClassNode returnType = lowestUpperBound(enclosingClosure.getReturnTypes());
@@ -5508,12 +5531,17 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * hold when it runs; returns the types the variables had before.
      */
     private Map<Variable, ClassNode> readSharedVariablesAsCommonTypes(final ClosureExpression closure) {
-        if (sharedVariableTypes.isEmpty()) return Collections.emptyMap();
+        if (sharedVariableTypes.isEmpty() && typeCheckingContext.temporaryIfBranchTypeInformation.isEmpty()) {
+            return Collections.emptyMap();
+        }
         Map<Variable, ClassNode> typesBefore = new IdentityHashMap<>();
         closure.getCode().visit(new CodeVisitorSupport() {
             @Override
             public void visitVariableExpression(final VariableExpression variable) {
                 Variable target = findTargetVariable(variable);
+                if (variable.isClosureSharedVariable() && !getTemporaryTypesForExpression(variable).isEmpty()) {
+                    narrowedSharedVariables.add(target);
+                }
                 ClassNode type = sharedVariableTypes.get(target);
                 if (type != null && !typesBefore.containsKey(target)) {
                     typesBefore.put(target, (ClassNode) ((ASTNode) target).putNodeMetaData(INFERRED_TYPE, type));
@@ -5576,6 +5604,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         Map<Variable, ClassNode> outerTypes = sharedVariableTypes;
         Map<Variable, List<ClassNode>> outerAssignments = sharedVariableAssignments;
         List<List<ClassNode>> outerTypesAdded = sharedVariableTypesAdded;
+        Set<Variable> outerNarrowed = narrowedSharedVariables;
         ErrorCollector errorCollector = typeCheckingContext.getErrorCollector();
         if (errorCollector == null) errorCollector = getSourceUnit().getErrorCollector();
         Set<Long> reportedErrors = new TreeSet<>(typeCheckingContext.reportedErrors);
@@ -5585,6 +5614,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             for (int checks = 1; ; checks += 1) {
                 sharedVariableAssignments = new IdentityHashMap<>();
                 sharedVariableTypesAdded = new ArrayList<>();
+                narrowedSharedVariables = Collections.newSetFromMap(new IdentityHashMap<>());
                 ErrorCollector collector = new ErrorCollector(errorCollector.getConfiguration()) {
                     @Override
                     public void addError(final Message message) { // the tolerance applies once the errors are reported
@@ -5613,16 +5643,28 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
                     }
                     ClassNode type = commonTypeOfAssignments(combined);
                     if (type == null) type = previous;
+                    if (type == null && assigned.size() > 1 && narrowedSharedVariables.contains(variable)) {
+                        type = assigned.get(0);
+                    }
                     if (type != null) types.put(variable, type);
                 });
                 sharedVariableTypes.forEach(types::putIfAbsent);
                 int maxChecks = Math.max(16, sharedVariableAssignments.size() * 4 + 4);
                 boolean converged = types.size() == sharedVariableTypes.size() && types.entrySet().stream()
                         .allMatch(e -> sameSharedType(e.getValue(), sharedVariableTypes.get(e.getKey())));
-                if (converged || checks >= maxChecks
+                if (converged || checks > maxChecks
                         || (checks >= 3 && collector.hasErrors() && onlyWidenedToObject(sharedVariableTypes, types))) {
                     reportCheckResults(collector, errorCollector);
                     return;
+                }
+                if (checks == maxChecks) {
+                    // budget exhausted before convergence: widen any still-changing variable to its declared type for one final check
+                    types.replaceAll((variable, type) -> {
+                        if (sameSharedType(type, sharedVariableTypes.get(variable))) return type;
+                        ClassNode declared = variable.getOriginType();
+                        ClassNode widened = commonTypeOfAssignments(List.of(type, declared));
+                        return widened != null ? widened : wildcardRawType(declared);
+                    });
                 }
                 // check again, from the types the variables had before this check
                 sharedVariableTypes = types;
@@ -5642,6 +5684,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             sharedVariableTypes = outerTypes;
             sharedVariableAssignments = outerAssignments;
             sharedVariableTypesAdded = outerTypesAdded;
+            narrowedSharedVariables = outerNarrowed;
         }
     }
 

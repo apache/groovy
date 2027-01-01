@@ -1720,6 +1720,95 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 box.items = items
             }
         ''', 'Cannot assign value of type '
+
+        // deeply nested covariant wildcard write rejects unsafe outer list
+        shouldFailWithMessages '''
+            class Box<T> { List<? extends List<? extends T>> items }
+            void store(Box<? super Number> box, List<List<Object>> objs) {
+                box.items = objs
+            }
+        ''', 'Cannot assign value of type '
+
+        // implicit return of a closure-shared variable widened to Object does not keep pre-closure type
+        shouldFailWithMessages '''
+            class A { int onlyA() { 1 } }
+            def t() {
+                def x = new A()
+                def read = { -> x }
+                x = new Object()
+                read().onlyA()
+            }
+        ''', 'Cannot find matching method java.lang.Object#onlyA()'
+
+        // equal assignment types still mask enclosing instanceof guard when reassigned (including Object-typed variable)
+        shouldFailWithMessages '''
+            class Base { }
+            class Sub extends Base { int onlySub() { 1 } }
+            def t(Base first, Base next) {
+                Base x = first
+                if (x instanceof Sub) {
+                    def read = { -> x }
+                    x = next
+                    return read().onlySub()
+                }
+            }
+        ''', 'Cannot find matching method Base#onlySub()'
+
+        shouldFailWithMessages '''
+            class Sub { int onlySub() { 1 } }
+            def t(Object first, Object next) {
+                def x = first
+                if (x instanceof Sub) {
+                    def read = { -> x }
+                    x = next
+                    return read().onlySub()
+                }
+            }
+        ''', 'Cannot find matching method java.lang.Object#onlySub()'
+
+        // prefix and postfix mutations record the next()/previous() return type
+        for (mutation in ['x++', '++x', 'x--', '--x']) {
+            shouldFailWithMessages """
+                class Base {
+                    Base next() { new Base() }
+                    Base previous() { new Base() }
+                }
+                class Sub extends Base { int onlySub() { 1 } }
+                def t() {
+                    Base x = new Sub()
+                    def read = { -> x }
+                    $mutation
+                    read().onlySub()
+                }
+            """, 'Cannot find matching method Base#onlySub()'
+        }
+
+        // exhausting iteration budget falls back conservatively to declared type for a final check
+        String classes = (16..0).collect { i ->
+            i == 16 ? 'class A16 { A16 advance() { this } }'
+                    : i == 15 ? "class A15 extends A16 { A16 advance() { new A16() }; int only15() { 1 } }"
+                    : "class A${i} extends A${i + 1} { A${i + 1} advance() { new A${i + 1}() } }"
+        }.join('\n')
+        shouldFailWithMessages """
+            $classes
+            def t() {
+                def x = new A0()
+                def read = { -> x }
+                16.times { x = read().advance() }
+                read().only15()
+            }
+        """, 'Cannot find matching method java.lang.Object#advance()',
+             'Cannot find matching method java.lang.Object#only15()'
+
+        shouldFailWithMessages """
+            $classes
+            def t() {
+                A16 x = new A0()
+                def read = { -> x }
+                16.times { x = read().advance() }
+                read().only15()
+            }
+        """, 'Cannot find matching method A16#only15()'
     }
 
     // GROOVY-12821
@@ -1801,13 +1890,15 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
 
             class CovBox<T> {
                 List<? extends T> items
+                List<? extends List<? extends T>> nested
             }
-            def t4d2(CovBox<? super Number> box, List<Integer> ints, List<Number> nums) {
+            def t4d2(CovBox<? super Number> box, List<Integer> ints, List<Number> nums, List<List<Integer>> nestedInts) {
                 box.items = ints
                 box.items = nums
-                box.items
+                box.nested = nestedInts
+                [box.items, box.nested]
             }
-            assert t4d2(new CovBox<Object>(), [1], [2]) == [2]
+            assert t4d2(new CovBox<Object>(), [1], [2], [[3]]) == [[2], [[3]]]
 
             def <T extends Number> Map<String, ? super Number> t4e(Map<String, ? super Number> map, T value) {
                 map.foo = value
