@@ -743,8 +743,8 @@ class MethodCallsSTCTest extends StaticTypeCheckingTestCase {
             'b[1]'                                            : 'Cannot find matching method Outer$Sub#getAt(int)',
             'b += "y"'                                        : 'Cannot find matching method Outer$Sub#plus(java.lang.String)',
             'b.token()'                                       : 'Cannot find matching method Outer$Sub#token()',
-            'def c = { -> b.plus("x") }; b = new Sub2(); c()' : 'Cannot find matching method Outer$Sub#plus(java.lang.String)',
-            'def c = { -> b + "y" }; b = new Sub2(); c()'     : 'Cannot find matching method Outer$Sub#plus(java.lang.String)',
+            'def c = { -> b.plus("x") }; b = new Sub2(); c()' : 'The closure shared variable "b" has been assigned with various types and the method plus(java.lang.String) does not exist in the lowest upper bound of those types: Outer$Sub',
+            'def c = { -> b + "y" }; b = new Sub2(); c()'     : 'The closure shared variable "b" has been assigned with various types and the method plus(java.lang.String) does not exist in the lowest upper bound of those types: Outer$Sub',
         ].each { code, message ->
             shouldFailWithMessages privateMethodOfNarrowedVariable(code), message
         }
