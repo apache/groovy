@@ -24,7 +24,7 @@ if "%OS%"=="Windows_NT" setlocal
 
 :begin
 @rem Determine what directory it is in.
-set DIRNAME=%~dp0
+set "DIRNAME=%~dp0"
 if "%DIRNAME%" == "" set DIRNAME=.\
 
 "%DIRNAME%\startGroovy.bat" "%DIRNAME%" org.codehaus.groovy.tools.FileSystemCompiler %*
