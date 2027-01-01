@@ -4662,10 +4662,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             Variable accessed = variable.getAccessedVariable();
             if (accessed instanceof VariableExpression || accessed instanceof Parameter) {
                 ClassNode originType = getOriginalDeclarationType(operand);
-                if (!isNumberType(originType) && !checkCompatibleAssignmentTypes(originType, writtenType, origin)) {
-                    BinaryExpression assignment = rewrite != null ? rewrite : assignX(operand, origin, origin);
-                    if (!extension.handleIncompatibleAssignment(originType, writtenType, assignment)) {
-                        addAssignmentError(originType, writtenType, origin);
+                if (!isNumberType(originType)) {
+                    if (!checkCompatibleAssignmentTypes(originType, writtenType, origin)) {
+                        BinaryExpression assignment = rewrite != null ? rewrite : assignX(operand, origin, origin);
+                        if (!extension.handleIncompatibleAssignment(originType, writtenType, assignment)) {
+                            addAssignmentError(originType, writtenType, origin);
+                        }
+                    } else if (!hasGStringStringError(originType, writtenType, origin)) {
+                        checkTypeGenerics(originType, writtenType, origin);
                     }
                 }
                 ClassNode assignedType = writtenType;
@@ -5275,7 +5279,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         } else {
             typeCheckingContext.delegationMetadata = newDelegationMetadata(typeCheckingContext.getEnclosingClassNode(), Closure.OWNER_FIRST);
         }
-        Map<Variable, ClassNode> typesBeforeClosure = readSharedVariablesAsCommonTypes(expression);
+        Map<Variable, ClassNode> typesBeforeClosure = readSharedVariablesAsCommonTypes(expression.getCode());
         try {
             expression.getCode().visit(this);
             returnAdder.visitMethod(new MethodNode("dummy", 0, OBJECT_TYPE, Parameter.EMPTY_ARRAY, ClassNode.EMPTY_ARRAY, expression.getCode()));
@@ -5303,7 +5307,14 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         for (Parameter parameter : getParametersSafe(expression)) {
             typeCheckingContext.controlStructureVariables.remove(parameter);
             // GROOVY-10072: visit param default argument expression if present
-            visitInitialExpression(parameter.getInitialExpression(), varX(parameter), parameter);
+            if (parameter.hasInitialExpression()) {
+                Map<Variable, ClassNode> typesBeforeDefault = readSharedVariablesAsCommonTypes(parameter.getInitialExpression());
+                try {
+                    visitInitialExpression(parameter.getInitialExpression(), varX(parameter), parameter);
+                } finally {
+                    restoreSharedVariableTypes(typesBeforeDefault);
+                }
+            }
         }
     }
 
@@ -5601,12 +5612,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * {@code instanceof} checks made before the closure from narrowing it there, as they may no longer
      * hold when it runs; returns the types the variables had before.
      */
-    private Map<Variable, ClassNode> readSharedVariablesAsCommonTypes(final ClosureExpression closure) {
+    private Map<Variable, ClassNode> readSharedVariablesAsCommonTypes(final ASTNode code) {
         if (sharedVariableTypes.isEmpty() && typeCheckingContext.temporaryIfBranchTypeInformation.isEmpty()) {
             return Collections.emptyMap();
         }
         Map<Variable, ClassNode> typesBefore = new IdentityHashMap<>();
-        closure.getCode().visit(new CodeVisitorSupport() {
+        code.visit(new CodeVisitorSupport() {
             @Override
             public void visitVariableExpression(final VariableExpression variable) {
                 Variable target = findTargetVariable(variable);
@@ -6027,11 +6038,13 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * {@code List<String>} and {@code List<? super String>} give {@code List<? super String>}, and
      * mixing a parameterized type with a raw type gives unbounded wildcards {@code List<?>}.
      */
+    private record ProjectionKey(Set<ClassNode> rawTypes, int maxDepth) {}
+
     private static ClassNode commonTypeOfAssignments(final List<ClassNode> types) {
         return commonTypeOfAssignments(types, Collections.emptyList());
     }
 
-    private static ClassNode commonTypeOfAssignments(final List<ClassNode> types, final List<List<ClassNode>> visiting) {
+    private static ClassNode commonTypeOfAssignments(final List<ClassNode> types, final List<ProjectionKey> visiting) {
         if (types.stream().allMatch(t -> t.isArray() && !isPrimitiveType(t.getComponentType()))) {
             List<ClassNode> components = new ArrayList<>(types.size());
             for (ClassNode type : types) {
@@ -6046,12 +6059,19 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (!anyConcrete && !lubHasGenericComponent(lub)) {
                 return lub;
             }
-            if (visiting.stream().anyMatch(prev -> sameSharedTypeList(prev, types))) {
+            Set<ClassNode> rawTypes = new HashSet<>(types.size());
+            int maxDepth = 0;
+            for (ClassNode type : types) {
+                rawTypes.add(type.redirect());
+                maxDepth = Math.max(maxDepth, maxTypeDepth(type, 0));
+            }
+            int currentDepth = maxDepth;
+            if (visiting.size() >= 16 || visiting.stream().anyMatch(prev -> prev.rawTypes().equals(rawTypes) && currentDepth >= prev.maxDepth())) {
                 return OBJECT_TYPE;
             }
-            List<List<ClassNode>> nextVisiting = new ArrayList<>(visiting.size() + 1);
+            List<ProjectionKey> nextVisiting = new ArrayList<>(visiting.size() + 1);
             nextVisiting.addAll(visiting);
-            nextVisiting.add(types);
+            nextVisiting.add(new ProjectionKey(rawTypes, currentDepth));
             ClassNode combined = parameterizeCommonSuperType(lub, types, nextVisiting);
             return anyConcrete ? wildcardRawType(combined) : combined;
         }
@@ -6145,15 +6165,39 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return declared != null && declared.length > 0;
     }
 
-    private static boolean sameSharedTypeList(final List<ClassNode> a, final List<ClassNode> b) {
-        if (a.size() != b.size()) return false;
-        for (int i = 0; i < a.size(); i += 1) {
-            if (!sameSharedType(a.get(i), b.get(i))) return false;
+    private static int maxTypeDepth(final ClassNode type, final int depth) {
+        if (type == null || depth >= 32) return depth;
+        if (type.isArray()) return maxTypeDepth(type.getComponentType(), depth + 1);
+        int max = depth;
+        if (type.getOuterClassType() != null) {
+            max = Math.max(max, maxTypeDepth(type.getOuterClassType(), depth + 1));
         }
-        return true;
+        if (type instanceof WideningCategories.LowestUpperBoundClassNode) {
+            max = Math.max(max, maxTypeDepth(type.getUnresolvedSuperClass(), depth + 1));
+            for (ClassNode iface : type.getInterfaces()) {
+                max = Math.max(max, maxTypeDepth(iface, depth + 1));
+            }
+            return max;
+        }
+        GenericsType[] gts = type.getGenericsTypes();
+        if (gts != null && type != type.redirect()) {
+            for (GenericsType gt : gts) {
+                if (gt.isWildcard()) {
+                    if (gt.getLowerBound() != null) max = Math.max(max, maxTypeDepth(gt.getLowerBound(), depth + 1));
+                    if (gt.getUpperBounds() != null) {
+                        for (ClassNode ub : gt.getUpperBounds()) {
+                            max = Math.max(max, maxTypeDepth(ub, depth + 1));
+                        }
+                    }
+                } else if (!gt.isPlaceholder()) {
+                    max = Math.max(max, maxTypeDepth(gt.getType(), depth + 1));
+                }
+            }
+        }
+        return max;
     }
 
-    private static ClassNode parameterizeCommonSuperType(final ClassNode superType, final List<ClassNode> types, final List<List<ClassNode>> visiting) {
+    private static ClassNode parameterizeCommonSuperType(final ClassNode superType, final List<ClassNode> types, final List<ProjectionKey> visiting) {
         if (superType == null) return null;
         if (superType instanceof WideningCategories.LowestUpperBoundClassNode) {
             ClassNode superClass = parameterizeCommonSuperType(superType.getUnresolvedSuperClass(), types, visiting);
@@ -6200,7 +6244,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         return projected;
     }
 
-    private static GenericsType commonTypeArgument(final List<GenericsType> typeArguments, final List<List<ClassNode>> visiting) {
+    private static GenericsType commonTypeArgument(final List<GenericsType> typeArguments, final List<ProjectionKey> visiting) {
         boolean anyPlaceholder = false;
         boolean anyWildcard = false;
         boolean anyLowerBound = false;

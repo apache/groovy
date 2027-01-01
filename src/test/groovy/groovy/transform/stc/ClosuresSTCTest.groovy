@@ -1961,6 +1961,50 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 }
             """, 'Cannot assign value of type Base to variable of type Sub'
         }
+
+        // prefix/postfix mutation also validates generic compatibility against declared variable type
+        shouldFailWithMessages '''
+            class Box<T> {
+                T value
+                Box<String> next() { new Box<String>(value: 'changed') }
+            }
+            def t() {
+                Box<Integer> x = new Box<Integer>(value: 1)
+                def c = { -> x.value }
+                x++
+                c()
+            }
+        ''', 'Incompatible generic argument types. Cannot assign Box<java.lang.String> to: Box<java.lang.Integer>'
+
+        // closure parameter default expressions observe enclosing closure-shared variable common types
+        shouldFailWithMessages '''
+            class Base {}
+            class A extends Base {}
+            class B extends Base {}
+            class Pick {
+                static Integer value(A a) { 42 }
+                static String value(Base b) { 'ok' }
+            }
+            def t() {
+                Base x = new A()
+                def c = { Integer s = Pick.value(x) -> s }
+                x = new B()
+                c()
+            }
+        ''', 'Cannot assign value of type java.lang.String to variable of type java.lang.Integer'
+
+        // expanding recursive generic inheritance terminates and widens conservatively to View<?>
+        shouldFailWithMessages '''
+            class View<T> { T item }
+            class A<T> extends View<A<List<T>>> {}
+            class B<T> extends View<B<List<T>>> {}
+            def t() {
+                def x = new A<String>()
+                def c = { -> x.item = new A<List<String>>() }
+                x = new B<String>()
+                c()
+            }
+        ''', 'Cannot assign value of type '
     }
 
     // GROOVY-12821
@@ -2182,6 +2226,20 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
                 write()
             }
             assert t(['a'], new ArrayList<CharSequence>(['b'])) == ['b', 'ok']
+        '''
+
+        // expanding recursive generic inheritance terminates cleanly for reads
+        assertScript '''
+            class View<T> { T item }
+            class A<T> extends View<A<List<T>>> {}
+            class B<T> extends View<B<List<T>>> {}
+            def t() {
+                def x = new A<String>()
+                def c = { -> x.item }
+                x = new B<String>()
+                c()
+            }
+            assert t() == null
         '''
     }
 
