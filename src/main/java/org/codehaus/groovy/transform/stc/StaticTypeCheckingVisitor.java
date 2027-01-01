@@ -5842,6 +5842,8 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             StaticCompilationMetadataKeys.RECEIVER_OF_DYNAMIC_PROPERTY, StaticCompilationMetadataKeys.COMPONENT_TYPE,
             StaticCompilationMetadataKeys.EXTENSION_PROPERTY_GETTER};
 
+        private final Set<Parameter> visitedParameters = Collections.newSetFromMap(new IdentityHashMap<>());
+
         private static void remove(final ASTNode node) {
             if (node instanceof MethodCallExpression call && call.getMethodTarget() != null
                     && call.getMethodTarget() == call.getNodeMetaData(DIRECT_METHOD_CALL_TARGET)) {
@@ -5853,7 +5855,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         private void remove(final Parameter[] parameters) {
             if (parameters != null) {
                 for (Parameter parameter : parameters) {
-                    if (parameter != null) {
+                    if (parameter != null && visitedParameters.add(parameter)) {
                         parameter.removeNodeMetaData(INFERRED_TYPE);
                         if (parameter.hasInitialExpression()) parameter.getInitialExpression().visit(this);
                     }
@@ -5896,7 +5898,7 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         @Override public void visitCastExpression(final CastExpression e) { remove(e); super.visitCastExpression(e); }
         @Override public void visitVariableExpression(final VariableExpression e) {
             remove(e);
-            if (e.getAccessedVariable() instanceof Parameter parameter) remove(new Parameter[]{parameter}); // also an implicit "it"
+            if (e.getAccessedVariable() instanceof Parameter parameter) parameter.removeNodeMetaData(INFERRED_TYPE); // also an implicit "it"
             super.visitVariableExpression(e);
         }
         @Override public void visitDeclarationExpression(final DeclarationExpression e) { remove(e); super.visitDeclarationExpression(e); }
@@ -6038,7 +6040,12 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
      * {@code List<String>} and {@code List<? super String>} give {@code List<? super String>}, and
      * mixing a parameterized type with a raw type gives unbounded wildcards {@code List<?>}.
      */
-    private record ProjectionKey(Set<ClassNode> rawTypes, int maxDepth) {}
+    private record ProjectionKey(Map<ClassNode, Integer> maxDepthByRaw) {
+        boolean isDominatedBy(final Map<ClassNode, Integer> current) {
+            return maxDepthByRaw.keySet().equals(current.keySet())
+                    && current.entrySet().stream().allMatch(e -> e.getValue() >= maxDepthByRaw.get(e.getKey()));
+        }
+    }
 
     private static ClassNode commonTypeOfAssignments(final List<ClassNode> types) {
         return commonTypeOfAssignments(types, Collections.emptyList());
@@ -6059,19 +6066,16 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
             if (!anyConcrete && !lubHasGenericComponent(lub)) {
                 return lub;
             }
-            Set<ClassNode> rawTypes = new HashSet<>(types.size());
-            int maxDepth = 0;
+            Map<ClassNode, Integer> depthByRaw = new HashMap<>(types.size());
             for (ClassNode type : types) {
-                rawTypes.add(type.redirect());
-                maxDepth = Math.max(maxDepth, maxTypeDepth(type, 0));
+                depthByRaw.merge(type.redirect(), maxTypeDepth(type, 0), Math::max);
             }
-            int currentDepth = maxDepth;
-            if (visiting.size() >= 16 || visiting.stream().anyMatch(prev -> prev.rawTypes().equals(rawTypes) && currentDepth >= prev.maxDepth())) {
+            if (visiting.size() >= 16 || visiting.stream().anyMatch(prev -> prev.isDominatedBy(depthByRaw))) {
                 return OBJECT_TYPE;
             }
             List<ProjectionKey> nextVisiting = new ArrayList<>(visiting.size() + 1);
             nextVisiting.addAll(visiting);
-            nextVisiting.add(new ProjectionKey(rawTypes, currentDepth));
+            nextVisiting.add(new ProjectionKey(depthByRaw));
             ClassNode combined = parameterizeCommonSuperType(lub, types, nextVisiting);
             return anyConcrete ? wildcardRawType(combined) : combined;
         }

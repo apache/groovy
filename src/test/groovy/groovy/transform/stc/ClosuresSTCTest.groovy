@@ -2241,6 +2241,34 @@ class ClosuresSTCTest extends StaticTypeCheckingTestCase {
             }
             assert t() == null
         '''
+
+        // finite mixed generic projections where one raw-type depth decreases keep their common bound
+        assertScript '''
+            class View<T> {
+                T value
+                String label() { 'ok' }
+            }
+            class B<T> extends View<T> {}
+            class A<T> extends View<B<T>> {}
+            def t(A<List<String>> first, B<A<String>> second) {
+                def x = first
+                def c = { -> x.value.label() }
+                x = second
+                c()
+            }
+            assert t(new A<List<String>>(value: new B<List<String>>()), new B<A<String>>(value: new A<String>())) == 'ok'
+        '''
+
+        // dependent closure parameter defaults stay linear during re-check cleanup
+        assertScript '''
+            def t() {
+                def x = 'a'
+                def c = { int a = 1, int b = a + a, int d = b + b, int e = d + d -> "$x:$e" }
+                x = new StringBuilder('b')
+                c()
+            }
+            assert t() == 'b:8'
+        '''
     }
 
     // GROOVY-10052
