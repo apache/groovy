@@ -49,6 +49,7 @@ import static org.codehaus.groovy.syntax.TokenUtil.removeAssignment;
 import static org.codehaus.groovy.syntax.Types.DIVIDE;
 import static org.codehaus.groovy.syntax.Types.LEFT_SHIFT;
 import static org.codehaus.groovy.syntax.Types.LEFT_SQUARE_BRACKET;
+import static org.codehaus.groovy.syntax.Types.REMAINDER;
 import static org.codehaus.groovy.syntax.Types.RIGHT_SHIFT;
 import static org.codehaus.groovy.syntax.Types.RIGHT_SHIFT_UNSIGNED;
 
@@ -309,6 +310,17 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         simulationSuccess = simulationSuccess && bew.arraySet(true);
         if (!simulationSuccess) return false;
 
+        ClassNode operandType = leftType, resultType = rightType;
+        if (operation == REMAINDER) {
+            // narrowing the right operand first could change the remainder
+            operandType = bew.getNormalOpResultType();
+            resultType = leftType;
+            if (!leftType.equals(rightType)
+                    && !operandType.equals(binExpWriter[getOperandConversionType(leftType, rightType)].getNormalOpResultType())) {
+                return false;
+            }
+        }
+
         AsmClassGenerator acg = controller.getAcg();
         OperandStack operandStack = controller.getOperandStack();
         CompileStack compileStack = controller.getCompileStack();
@@ -347,13 +359,13 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         binExp.getRightExpression().visit(acg);
         if (! (bew instanceof BinaryObjectExpressionHelper)) {
             // in primopts we convert to the left type for supported binary operations
-            operandStack.doGroovyCast(leftType);
+            operandStack.doGroovyCast(operandType);
         }
         bew.write(operation, false);
 
         // let us save that value for the return
         operandStack.dup();
-        int resultValueId = compileStack.defineTemporaryVariable("$result", rightType, true);
+        int resultValueId = compileStack.defineTemporaryVariable("$result", resultType, true);
 
         // array set: load sub, call arraySet []
         operandStack.load(int_TYPE, subscriptValueId);
@@ -362,11 +374,11 @@ public class BinaryExpressionMultiTypeDispatcher extends BinaryExpressionHelper 
         operandStack.remove(3); // 3 operands, the array, the index and the value!
 
         // load return value
-        operandStack.load(rightType, resultValueId);
+        operandStack.load(resultType, resultValueId);
 
         // The subscript slot is an int. Clear a reference result now that its
         // value has been reloaded; a primitive result keeps no heap object.
-        releaseTemporary(rightType, resultValueId);
+        releaseTemporary(resultType, resultValueId);
         releaseTemporary(int_TYPE, subscriptValueId);
         return true;
     }

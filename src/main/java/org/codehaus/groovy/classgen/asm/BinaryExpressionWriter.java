@@ -29,8 +29,10 @@ import static org.codehaus.groovy.syntax.Types.COMPARE_TO;
 import static org.codehaus.groovy.syntax.Types.LEFT_SHIFT;
 import static org.codehaus.groovy.syntax.Types.LEFT_SQUARE_BRACKET;
 import static org.codehaus.groovy.syntax.Types.MINUS_MINUS;
+import static org.codehaus.groovy.syntax.Types.MOD;
 import static org.codehaus.groovy.syntax.Types.PLUS;
 import static org.codehaus.groovy.syntax.Types.PLUS_PLUS;
+import static org.codehaus.groovy.syntax.Types.REMAINDER;
 import static org.objectweb.asm.Opcodes.GOTO;
 import static org.objectweb.asm.Opcodes.ICONST_0;
 import static org.objectweb.asm.Opcodes.ICONST_1;
@@ -261,6 +263,8 @@ public abstract class BinaryExpressionWriter {
      * @return {@code true} if the operation is supported
      */
     protected boolean writeStdOperators(int type, boolean simulate) {
+        // the MOD entry of the opcode tables is the JVM's remainder instruction
+        if (type == REMAINDER) type = MOD;
         type = type-PLUS;
         if (type<0 || type>5 || type == 3 /*DIV*/) return false;
 
