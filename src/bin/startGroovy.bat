@@ -27,7 +27,7 @@
 @rem Set local scope for the variables with windows NT shell
 if "%OS%"=="Windows_NT" setlocal enabledelayedexpansion
 
-set DIRNAME=%~1
+set "DIRNAME=%~1"
 shift
 
 set CLASS=%~1
@@ -48,7 +48,7 @@ if exist "%SystemRoot%\command\find.exe" set FIND_EXE="%SystemRoot%\command\find
 :check_JAVA_HOME
 @rem Make sure we have a valid JAVA_HOME
 if not "%JAVA_HOME%" == "" goto have_JAVA_HOME
-set PATHTMP=%PATH%
+set "PATHTMP=%PATH%"
 :loop
 for /f "delims=; tokens=1*" %%i in ("!PATHTMP!") do (
     if exist "%%i\..\bin\java.exe" (
@@ -63,7 +63,7 @@ goto check_default_JAVA_EXE
 :found_JAVA_HOME
 @rem Remove trailing \bin\.. from JAVA_HOME
 if "%JAVA_HOME:~-7%"=="\bin\.." SET "JAVA_HOME=%JAVA_HOME:~0,-7%"
-set JAVA_EXE=%JAVA_HOME%\bin\java.exe
+set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
 
 :check_default_JAVA_EXE
 if not "%JAVA_HOME%" == "" goto valid_JAVA_HOME
@@ -77,14 +77,14 @@ goto common_error
 
 :have_JAVA_HOME
 @rem Remove trailing slash from JAVA_HOME if found
-if "%JAVA_HOME:~-1%"=="\" SET JAVA_HOME=%JAVA_HOME:~0,-1%
+if "%JAVA_HOME:~-1%"=="\" SET "JAVA_HOME=%JAVA_HOME:~0,-1%"
 
 @rem Validate JAVA_HOME
 %COMMAND_COM% /C DIR "%JAVA_HOME%" 2>&1 | %FIND_EXE% /I /C "%JAVA_HOME%" >nul
 if not errorlevel 1 goto valid_JAVA_HOME_DIR
 
 echo.
-echo ERROR: JAVA_HOME is set to an invalid directory: %JAVA_HOME%
+echo ERROR: JAVA_HOME is set to an invalid directory: !JAVA_HOME!
 
 :common_error
 echo Please set the JAVA_HOME variable in your environment
@@ -96,29 +96,29 @@ set JAVA_EXE=java.exe
 goto check_GROOVY_HOME
 
 :valid_JAVA_HOME_DIR
-set JAVA_EXE=%JAVA_HOME%\bin\java.exe
+set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
 if exist "%JAVA_EXE%" goto valid_JAVA_HOME
 
 echo.
-echo ERROR: No java.exe found at: %JAVA_EXE%
+echo ERROR: No java.exe found at: !JAVA_EXE!
 goto common_error
 
 :valid_JAVA_HOME
-if exist "%JAVA_HOME%\lib\tools.jar" set TOOLS_JAR=%JAVA_HOME%\lib\tools.jar
+if exist "%JAVA_HOME%\lib\tools.jar" set "TOOLS_JAR=%JAVA_HOME%\lib\tools.jar"
 
 :check_GROOVY_HOME
 @rem Define GROOVY_HOME if not set
-if "%GROOVY_HOME%" == "" set GROOVY_HOME=%DIRNAME%..
+if "%GROOVY_HOME%" == "" set "GROOVY_HOME=%DIRNAME%.."
 
 @rem Remove trailing slash from GROOVY_HOME if found
-if "%GROOVY_HOME:~-1%"=="\" SET GROOVY_HOME=%GROOVY_HOME:~0,-1%
+if "%GROOVY_HOME:~-1%"=="\" SET "GROOVY_HOME=%GROOVY_HOME:~0,-1%"
 
 @rem classpath handling
 set _SKIP=2
 set CP=
-if "x%~1" == "x-cp" set CP=%~2
-if "x%~1" == "x-classpath" set CP=%~2
-if "x%~1" == "x--classpath" set CP=%~2
+if "x%~1" == "x-cp" set "CP=%~2"
+if "x%~1" == "x-classpath" set "CP=%~2"
+if "x%~1" == "x--classpath" set "CP=%~2"
 if "x" == "x%CP%" goto preview_check
 set _SKIP=4
 shift
@@ -142,7 +142,7 @@ shift
 
 :init
 @rem get name of script to launch with full path
-set GROOVY_SCRIPT_NAME=%~f1
+set "GROOVY_SCRIPT_NAME=%~f1"
 @rem Get command-line arguments, handling Windows variants
 if not "%OS%" == "Windows_NT" goto win9xME_args
 if "%eval[2+2]" == "4" goto 4NT_args
@@ -156,10 +156,12 @@ if "x%~1" == "x" goto execute
 
 rem horrible roll your own arg processing inspired by jruby equivalent
 
-rem escape minus (-d), quotes (-q), star (-s).
+rem escape minus (-d), ampersand (-a), quotes (-q), star (-s).
 set _ARGS=%*
 if not defined _ARGS goto execute
 set _ARGS=%_ARGS:-=-d%
+rem escape ampersand (-a), which is only ever seen here inside quotes
+set _ARGS=%_ARGS:&=-a%
 set _ARGS=%_ARGS:"=-q%
 set _ARGS=%_ARGS:?=-n%
 rem Windows will try to match * with files so we escape it here
@@ -215,10 +217,12 @@ if "x3" == "x%_SKIP%" goto skip_3
 if "x2" == "x%_SKIP%" goto skip_2
 if "x1" == "x%_SKIP%" goto skip_1
 
-rem now unescape -s, -q, -n, -d
+rem now unescape -s, -q, -a, -n, -d
 rem -d must be the last to be unescaped
 set _ARG=%_ARG:-s=*%
 set _ARG=%_ARG:-q="%
+rem the quotes are back, so an ampersand is safe again
+set _ARG=%_ARG:-a=&%
 set _ARG=%_ARG:-n=?%
 set _ARG=%_ARG:-d=-%
 
@@ -257,7 +261,7 @@ set CMD_LINE_ARGS=%$
 
 :execute
 @rem Setup the command line
-set STARTER_CLASSPATH=%GROOVY_HOME%\lib\@GROOVYJAR@
+set "STARTER_CLASSPATH=%GROOVY_HOME%\lib\@GROOVYJAR@"
 
 @rem Sanity check: the Groovy startup jar must exist, otherwise the JVM fails later
 @rem with a cryptic "Could not find or load main class ...GroovyStarter". This most
@@ -265,10 +269,10 @@ set STARTER_CLASSPATH=%GROOVY_HOME%\lib\@GROOVYJAR@
 if exist "%STARTER_CLASSPATH%" goto starter_jar_ok
 echo.
 echo ERROR: Could not find the Groovy startup jar:
-echo     %STARTER_CLASSPATH%
+echo     !STARTER_CLASSPATH!
 echo.
 if "%GROOVY_HOME%" == "" goto missing_groovy_home
-echo GROOVY_HOME is set to: %GROOVY_HOME%
+echo GROOVY_HOME is set to: !GROOVY_HOME!
 echo but it does not look like a valid Groovy installation
 echo (no lib\@GROOVYJAR@ found under it).
 goto starter_jar_hint
@@ -294,12 +298,12 @@ if exist "%USERPROFILE%/.groovy/init.bat" call "%USERPROFILE%/.groovy/init.bat"
 if "x" == "x%CP%" goto empty_cp
 goto after_cp
 :empty_cp
-set CP=%CLASSPATH%
+set "CP=%CLASSPATH%"
 if "x" == "x%CP%" set CP=.
 :after_cp
 
 set STARTER_MAIN_CLASS=org.codehaus.groovy.tools.GroovyStarter
-set STARTER_CONF=%GROOVY_HOME%\conf\groovy-starter.conf
+set "STARTER_CONF=%GROOVY_HOME%\conf\groovy-starter.conf"
 
 set GROOVY_OPTS=-Dprogram.name="%PROGNAME%"
 set GROOVY_OPTS=%GROOVY_OPTS% -Dgroovy.home="%GROOVY_HOME%"
