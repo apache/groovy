@@ -410,7 +410,19 @@ Since Groovy converts to wrapper classes in more places, you might wonder
 whether it produces less efficient bytecode for numeric expressions.
 Groovy has a highly optimised set of classes for doing math computations.
 When using `@CompileStatic`, expressions involving only primitives
-uses the same bytecode that Java would use.
+generally use the same bytecode that Java would use.
+
+Arithmetic on `float` operands is an exception. Groovy computes it in `double`,
+with or without `@CompileStatic`, so `a + b` is a `double` for two `float` operands where
+it is a `float` in Java. The value is narrowed when it is assigned to, or returned as, a `float`.
+Intermediate results are not, so the final value can differ slightly from Java's:
+
+[source,groovy]
+----
+include::../test/PrimitiveTest.groovy[tags=float_arithmetic,indent=0]
+----
+<1> Computed in `double`, then narrowed once.
+<2> Each result is narrowed, as in Java.
 
 [[zero-edge-case]]
 === Positive/Negative zero edge case
