@@ -50,12 +50,14 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -85,12 +87,16 @@ import static org.codehaus.groovy.control.CompilerConfiguration.MEM_STUB;
  */
 public class JavaAwareCompilationUnit extends CompilationUnit {
 
+    private static final byte[] EMPTY_BYTES = new byte[0];
+
     private final Set<String> javaSources = new HashSet<>();
     private JavaCompilerFactory compilerFactory = new JavacCompilerFactory();
     private final boolean keepStubs;
     private JavaStubGenerator stubGenerator;
     private MemClassOutputClasspath.Store memOutput;
     private Map<String, byte[]> memClassBytes;
+    private final Set<String> javacWrittenResources = new LinkedHashSet<>();
+    private boolean javacResourcesSealed;
 
     /**
      * Creates a joint compilation unit with the default configuration.
@@ -211,15 +217,15 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
                 }
                 addJavaCompilationUnits(stubGenerator.getJavaStubCompilationUnitSet()); // add java stubs
                 getCompiledClasses().clear();
-                // JavacJavaCompiler records exact emitted class names through its
-                // JavaFileManager; only a custom JavaCompiler falls back to diffing
-                // newly written class files in the target directory.
-                Map<String, ClassFileStamp> before = compiler instanceof JavacJavaCompiler
+                // JavacJavaCompiler records exact emitted class names and resources through
+                // its JavaFileManager; only a custom JavaCompiler falls back to best-effort
+                // diffing of newly written or changed files in the target directory.
+                Map<String, FileStamp> before = compiler instanceof JavacJavaCompiler
                         ? null
-                        : snapshotTargetClassFiles();
+                        : snapshotTargetFiles();
                 compiler.compile(new ArrayList<>(javaSources), this);
-                if (before != null && getCompiledClasses().isEmpty()) {
-                    indexWrittenClassFiles(before);
+                if (before != null) {
+                    indexWrittenTargetFiles(before);
                 }
                 warnIfShadowed();
             } finally {
@@ -251,6 +257,12 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     @Override
     public void compile(final int throughPhase) throws CompilationFailedException {
         rejectMemClassOutputWithoutMemStub();
+        if (getPhase() < Phases.SEMANTIC_ANALYSIS || getPhase() > Phases.OUTPUT || getErrorCollector().hasErrors()) {
+            synchronized (javacWrittenResources) {
+                javacWrittenResources.clear();
+                javacResourcesSealed = false;
+            }
+        }
         Map<String, Object> options = getConfiguration().getJointCompilationOptions();
         if (options != null) {
             this.stubGenerator = newStubGenerator(options, getConfiguration().getSourceEncoding());
@@ -264,11 +276,24 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
             if (staging) {
                 if (!ok) {
                     memOutput.abort();
+                    memClassBytes = null;
                 } else if (getPhase() > Phases.OUTPUT) {
                     memOutput.commit();
+                    memClassBytes = null;
                 }
             }
         }
+    }
+
+    @Override
+    protected boolean dequeued() throws CompilationFailedException {
+        boolean dequeued = super.dequeued();
+        if (dequeued) {
+            synchronized (javacWrittenResources) {
+                javacResourcesSealed = false;
+            }
+        }
+        return dequeued;
     }
 
     private void rejectMemClassOutputWithoutMemStub() throws CompilationFailedException {
@@ -386,6 +411,123 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     }
 
     /**
+     * Records a non-class resource path written into the class output by a custom
+     * {@link JavaCompiler} during joint compilation so {@link #validateResourcesBeforeOutput()}
+     * can detect conflicts with Groovy-staged resources (including when a processor rewrites an
+     * existing file with the same size and unchanged timestamp/file key).
+     * <p>
+     * Recorded paths supplement the best-effort metadata target-directory diffing performed for
+     * custom {@link JavaCompiler} implementations. Inside {@link JavaCompiler#compile}, callers can
+     * check {@code cu instanceof JavaAwareCompilationUnit} before invoking this method, and
+     * must finish all recordings before {@code JavaCompiler#compile} returns. Must be called
+     * at or after {@link Phases#SEMANTIC_ANALYSIS} and before {@link Phases#OUTPUT} validation
+     * seals the recorded set. Recorded paths are retained when a partially completed compilation
+     * is resumed, and cleared when compiling again after output has completed or after errors.
+     *
+     * @param path validated relative forward-slash resource path below the class output root
+     * @throws NullPointerException     if {@code path} is {@code null}
+     * @throws IllegalArgumentException if {@code path} is not a valid relative non-class resource path
+     * @throws IllegalStateException    if this compilation unit is before {@link Phases#SEMANTIC_ANALYSIS},
+     *                                  at or past {@link Phases#OUTPUT}, or resource validation has already begun
+     * @since 7.0.0
+     */
+    @Incubating
+    public void recordJavaGeneratedResource(final String path) {
+        String validated = new CompilationResource(path, EMPTY_BYTES).getPath();
+        int currentPhase = getPhase();
+        if (currentPhase < Phases.SEMANTIC_ANALYSIS || currentPhase >= Phases.OUTPUT) {
+            throw new IllegalStateException(
+                    "Cannot record Java-generated resource '" + validated
+                            + "' outside Phases.SEMANTIC_ANALYSIS..CLASS_GENERATION (current phase: "
+                            + (currentPhase >= Phases.INITIALIZATION && currentPhase <= Phases.ALL
+                                    ? Phases.getDescription(currentPhase)
+                                    : String.valueOf(currentPhase))
+                            + ")");
+        }
+        synchronized (javacWrittenResources) {
+            if (javacResourcesSealed) {
+                throw new IllegalStateException(
+                        "Cannot record Java-generated resource '" + validated
+                                + "' after output resource validation has begun");
+            }
+            javacWrittenResources.add(validated);
+        }
+    }
+
+    void recordJavacResource(final String path) {
+        if (path != null && !path.isEmpty()) {
+            synchronized (javacWrittenResources) {
+                javacWrittenResources.add(path);
+            }
+        }
+    }
+
+    /**
+     * Reads strictly from the active {@code MEM_CLASS_OUTPUT} stage when
+     * {@link CompilerConfiguration#isMemClassOutput()} is enabled (never falling back to disk or
+     * committed/published output from earlier compilations). Otherwise delegates to
+     * {@link CompilationUnit#readExistingResourceBytes(String)}.
+     *
+     * @param path validated relative forward-slash resource path
+     * @return the existing bytes, or {@code null} if absent
+     * @throws IOException if reading from disk fails
+     * @since 7.0.0
+     */
+    @Override
+    @Incubating
+    protected byte[] readExistingResourceBytes(final String path) throws IOException {
+        if (getConfiguration().isMemClassOutput()) {
+            return memClassBytes == null ? null : memClassBytes.get(path);
+        }
+        return super.readExistingResourceBytes(path);
+    }
+
+    /**
+     * Checks staged resources for clashes against non-class resources written by the Java
+     * compiler during this compilation.
+     * <p>
+     * An exact path match is permitted only when every staged contribution for that path opted
+     * into {@link #mergeResource}.
+     * {@link JavacJavaCompiler} records emitted resources directly through its
+     * {@code JavaFileManager}; custom {@link JavaCompiler} implementations may call
+     * {@link #recordJavaGeneratedResource(String)} to supplement the best-effort
+     * metadata target-directory diffing (which compares size, last-modified time,
+     * and file key and therefore cannot detect a same-size rewrite with unchanged
+     * metadata).
+     *
+     * @throws CompilationFailedException if any staged resource clashes with a resource produced
+     *                                    during joint compilation
+     * @since 7.0.0
+     */
+    @Override
+    @Incubating
+    protected void validateResourcesBeforeOutput() throws CompilationFailedException {
+        super.validateResourcesBeforeOutput();
+        final Set<String> writtenResources;
+        synchronized (javacWrittenResources) {
+            javacResourcesSealed = true;
+            if (javacWrittenResources.isEmpty()) {
+                return;
+            }
+            writtenResources = new LinkedHashSet<>(javacWrittenResources);
+        }
+        boolean hasConflict = false;
+        for (String stagedPath : getStagedResourcePaths()) {
+            if (writtenResources.contains(stagedPath) && !isMergedResource(stagedPath)) {
+                hasConflict = true;
+                getErrorCollector().addErrorAndContinue(Message.create(
+                        "Generated resource '" + stagedPath
+                                + "' conflicts with a resource already produced during joint compilation"
+                                + "; use mergeResource to combine them",
+                        this));
+            }
+        }
+        if (hasConflict) {
+            throw new MultipleCompilationErrorsException(getErrorCollector());
+        }
+    }
+
+    /**
      * Keeps generated Groovy classes in memory when {@link CompilerConfiguration#isMemClassOutput()}
      * is enabled. Otherwise writes them to the target directory.
      *
@@ -441,35 +583,42 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         }
     }
 
-    private Map<String, ClassFileStamp> snapshotTargetClassFiles() {
+    private Map<String, FileStamp> snapshotTargetFiles() {
         File targetDir = this.configuration.getTargetDirectory();
         try {
-            return snapshotClassFiles(targetDir);
+            return snapshotFiles(targetDir);
         } catch (IOException e) {
             throw failIndexing(targetDir, e);
         }
     }
 
-    private void indexWrittenClassFiles(final Map<String, ClassFileStamp> before) {
+    private void indexWrittenTargetFiles(final Map<String, FileStamp> before) {
         File targetDir = this.configuration.getTargetDirectory();
-        Map<String, ClassFileStamp> after;
+        Map<String, FileStamp> after;
         try {
-            after = snapshotClassFiles(targetDir);
+            after = snapshotFiles(targetDir);
         } catch (IOException e) {
             throw failIndexing(targetDir, e);
         }
+        boolean indexClasses = getCompiledClasses().isEmpty();
         CompiledClassIndex index = getCompiledClasses();
-        for (Map.Entry<String, ClassFileStamp> entry : after.entrySet()) {
+        for (Map.Entry<String, FileStamp> entry : after.entrySet()) {
             String relative = entry.getKey();
-            ClassFileStamp previous = before.get(relative);
+            FileStamp previous = before.get(relative);
             if (previous == null || !previous.sameAs(entry.getValue())) {
-                index.add(relative.substring(0, relative.length() - 6).replace('/', '.'));
+                if (relative.endsWith(".class")) {
+                    if (indexClasses) {
+                        index.add(relative.substring(0, relative.length() - 6).replace('/', '.'));
+                    }
+                } else if (!(relative.length() >= 6 && relative.regionMatches(true, relative.length() - 6, ".class", 0, 6))) {
+                    recordJavacResource(relative);
+                }
             }
         }
     }
 
-    private Map<String, ClassFileStamp> snapshotClassFiles(final File targetDir) throws IOException {
-        Map<String, ClassFileStamp> stamps = new LinkedHashMap<>();
+    private Map<String, FileStamp> snapshotFiles(final File targetDir) throws IOException {
+        Map<String, FileStamp> stamps = new LinkedHashMap<>();
         if (targetDir == null || !targetDir.isDirectory()) {
             return stamps;
         }
@@ -477,11 +626,10 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
         try (Stream<Path> paths = Files.walk(root)) {
             paths.filter(Files::isRegularFile).forEach(path -> {
                 String relative = root.relativize(path).toString().replace(File.separatorChar, '/');
-                if (!relative.endsWith(".class")) {
-                    return;
-                }
                 try {
-                    stamps.put(relative, ClassFileStamp.of(path));
+                    stamps.put(relative, FileStamp.of(path));
+                } catch (NoSuchFileException ignored) {
+                    // Ignore transient files removed concurrently during directory walk
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -500,27 +648,27 @@ public class JavaAwareCompilationUnit extends CompilationUnit {
     }
 
     /**
-     * Identity of a class file used by the fallback scanner for custom {@link JavaCompiler}
-     * implementations that write directly to the target directory without populating
-     * {@link CompiledClassIndex}.
+     * Metadata identity of a file used by the best-effort fallback scanner for custom
+     * {@link JavaCompiler} implementations that write directly to the target directory without
+     * using {@link JavacJavaCompiler}'s recording file manager.
      */
-    private static final class ClassFileStamp {
+    private static final class FileStamp {
         private final long size;
         private final FileTime lastModified;
         private final Object fileKey;
 
-        private ClassFileStamp(final long size, final FileTime lastModified, final Object fileKey) {
+        private FileStamp(final long size, final FileTime lastModified, final Object fileKey) {
             this.size = size;
             this.lastModified = lastModified;
             this.fileKey = fileKey;
         }
 
-        static ClassFileStamp of(final Path path) throws IOException {
+        static FileStamp of(final Path path) throws IOException {
             BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
-            return new ClassFileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey());
+            return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey());
         }
 
-        boolean sameAs(final ClassFileStamp other) {
+        boolean sameAs(final FileStamp other) {
             if (size != other.size || !lastModified.equals(other.lastModified)) {
                 return false;
             }

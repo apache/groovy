@@ -395,7 +395,7 @@ final class InMemoryJavaFileManagerTest {
         }
     }
 
-    // GROOVY-9273
+    // GROOVY-9273, GROOVY-12925
     @Test
     void testRecordingJavaFileManager() {
         def compiler = ToolProvider.systemJavaCompiler
@@ -497,7 +497,13 @@ final class InMemoryJavaFileManagerTest {
             hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, '', 'RootExtra.class', null)
             hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, null, 'NullPkgExtra.class', null)
             hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'IgnoredStub.class', memStubSibling)
-            hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'meta.txt', null)
+            def unopenedMeta = hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'unopened.txt', null)
+            assert unopenedMeta != null
+            def writtenMeta = hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'meta.txt', null)
+            writtenMeta.openWriter().withCloseable { it.write('ok') }
+            def deletedMeta = hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', 'deleted.txt', null)
+            deletedMeta.openOutputStream().withCloseable { it.write(MARKER) }
+            assert deletedMeta.delete()
             shouldFail(IOException) {
                 hiding.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.gen', null, null)
             }
@@ -516,8 +522,55 @@ final class InMemoryJavaFileManagerTest {
                 'RootExtra',
                 'NullPkgExtra'
             ] as Set
+            assert hiding.recordedResources() == ['demo/gen/meta.txt'] as Set
+
+            // Concurrent resource writes across distinct file objects must not drop recordings
+            def concurrent = new JavacJavaCompiler.RecordingJavaFileManager(
+                    mem, Set.of(), null, Set.of(), false)
+            def threads = (0..<8).collect { idx ->
+                Thread.start {
+                    def fo = concurrent.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.conc', "item-${idx}.txt", null)
+                    fo.openWriter().withCloseable { it.write("v${idx}") }
+                }
+            }
+            threads*.join()
+            assert concurrent.recordedResources() == (0..<8).collect { "demo/conc/item-${it}.txt" } as Set
         } finally {
             root.deleteDir()
+            standard.close()
+        }
+    }
+
+    // GROOVY-12925
+    @Test
+    void testNonClassResourceKeyNormalizationAndEmptyResource() {
+        def compiler = ToolProvider.systemJavaCompiler
+        assert compiler != null
+        def standard = compiler.getStandardFileManager(null, Locale.ENGLISH, Charset.forName('UTF-8'))
+        def sink = new LinkedHashMap<String, byte[]>()
+        def mem = new InMemoryJavaFileManager(standard, sink)
+        def recording = new JavacJavaCompiler.RecordingJavaFileManager(mem, Set.of(), null, Set.of(), false)
+        try {
+            def normalized = recording.getFileForOutput(StandardLocation.CLASS_OUTPUT, '', './META-INF//services/demo.Spi', null)
+            normalized.openWriter().withCloseable { it.write('demo.JavaImpl\n') }
+            assert recording.recordedResources().contains('META-INF/services/demo.Spi')
+            assert sink['META-INF/services/demo.Spi'] == 'demo.JavaImpl\n'.bytes
+            assert mem.getFileForInput(StandardLocation.CLASS_OUTPUT, '', 'META-INF/services/demo.Spi')
+                    .openInputStream().bytes == 'demo.JavaImpl\n'.bytes
+
+            def pkgNormalized = recording.getFileForOutput(StandardLocation.CLASS_OUTPUT, 'demo.pkg', './sub//note.txt', null)
+            pkgNormalized.openWriter().withCloseable { it.write('ok') }
+            assert recording.recordedResources().contains('demo/pkg/sub/note.txt')
+            assert sink['demo/pkg/sub/note.txt'] == 'ok'.bytes
+
+            def emptyMarker = recording.getFileForOutput(StandardLocation.CLASS_OUTPUT, '', 'META-INF/empty.marker', null)
+            emptyMarker.openWriter().close()
+            assert recording.recordedResources().contains('META-INF/empty.marker')
+            assert sink.containsKey('META-INF/empty.marker')
+            assert sink['META-INF/empty.marker'].length == 0
+            assert mem.getFileForInput(StandardLocation.CLASS_OUTPUT, '', 'META-INF/empty.marker')
+                    .openInputStream().bytes.length == 0
+        } finally {
             standard.close()
         }
     }

@@ -37,9 +37,11 @@ import java.util.Set;
  * when no originating elements are supplied). The {@link #ofClassNodes(ClassNode...) ClassNode}
  * factories resolve redirects and normalize inner class nodes to their outermost enclosing class.
  * <p>
- * Provenance metadata is currently recorded on {@link CompilationResource} for future
- * build-tool and incremental-compilation integration; {@link CompilationUnit} does not
- * inspect it yet.
+ * Provenance metadata is recorded on {@link CompilationResource} primarily for future
+ * build-tool and incremental-compilation integration. {@link CompilationUnit#mergeResource}
+ * inspects originating class names when folding staged-only contributions (unioning them,
+ * or yielding {@link #unknown()} if any contributor is unknown or an external baseline is
+ * merged); {@link CompilationUnit} does not otherwise act on provenance yet.
  *
  * @since 7.0.0
  */

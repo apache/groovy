@@ -20,10 +20,20 @@ package org.codehaus.groovy.control;
 
 import org.apache.groovy.lang.annotation.Incubating;
 
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.BinaryOperator;
 
 /**
  * Immutable representation of a non-class classpath resource produced during compilation
@@ -39,6 +49,8 @@ import java.util.Objects;
  */
 @Incubating
 public final class CompilationResource {
+
+    private static final BinaryOperator<byte[]> MERGE_SERVICE_ENTRIES = CompilationResource::mergeServiceEntryBytes;
 
     private final String path;
     private final byte[] bytes;
@@ -132,6 +144,112 @@ public final class CompilationResource {
         Objects.requireNonNull(content, "content");
         Objects.requireNonNull(charset, "charset");
         return new CompilationResource(path, content.getBytes(charset), origin, false);
+    }
+
+    /**
+     * Returns an idempotent merger for UTF-8 {@code java.util.ServiceLoader} provider-configuration
+     * files (such as {@code META-INF/services/*}), suitable for use with
+     * {@link CompilationUnit#mergeResource(CompilationResource, BinaryOperator)}.
+     * <p>
+     * Both byte arrays are decoded strictly as UTF-8 when the merger is invoked (malformed byte
+     * sequences throw {@link UncheckedIOException} wrapping {@link CharacterCodingException},
+     * which fails compilation during {@link Phases#OUTPUT}; note that a single
+     * {@link CompilationUnit#mergeResource} contribution with no existing baseline does not
+     * invoke the merger, so contributions should already be in canonical UTF-8 form). Lines are
+     * normalized across {@code \r\n}, {@code \n}, and {@code \r}; blank lines are omitted;
+     * provider entries are deduplicated in first-seen order using the trimmed text before any
+     * {@code #} comment delimiter; all full-line comments from {@code existing} are preserved
+     * (trimmed), in order (preserving multi-line license headers with repeated {@code #} lines),
+     * while incoming comment lines are deduplicated line-by-line against {@code existing} so
+     * repeated rebuilds remain idempotent. Non-empty results are encoded as UTF-8 joined by
+     * {@code \n} with a trailing {@code \n}.
+     * <p>
+     * <strong>Do not use this merger for properties-format files</strong>, including Groovy's
+     * {@code org.codehaus.groovy.runtime.ExtensionModule} descriptor (which uses properties
+     * format without a {@code .properties} suffix and has historically lived under
+     * {@code META-INF/services/}) or {@code spring.factories}. Callers are responsible for
+     * choosing a format-appropriate merger because {@link BinaryOperator} does not receive
+     * the resource path.
+     *
+     * @return a reusable merger for {@code ServiceLoader}-format UTF-8 provider files
+     * @since 7.0.0
+     */
+    @Incubating
+    public static BinaryOperator<byte[]> mergeServiceEntries() {
+        return MERGE_SERVICE_ENTRIES;
+    }
+
+    private static byte[] mergeServiceEntryBytes(final byte[] existing, final byte[] incoming) {
+        Objects.requireNonNull(existing, "existing");
+        Objects.requireNonNull(incoming, "incoming");
+        String existingText = decodeStrictUtf8(existing);
+        String incomingText = decodeStrictUtf8(incoming);
+
+        Set<String> seenProviders = new HashSet<>();
+        Set<String> existingComments = new HashSet<>();
+        List<String> outputLines = new ArrayList<>();
+        collectServiceLines(existingText, true, seenProviders, existingComments, outputLines);
+        collectServiceLines(incomingText, false, seenProviders, existingComments, outputLines);
+
+        if (outputLines.isEmpty()) {
+            return new byte[0];
+        }
+        StringBuilder result = new StringBuilder();
+        for (String line : outputLines) {
+            result.append(line).append('\n');
+        }
+        return result.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void collectServiceLines(final String text, final boolean fromExisting,
+            final Set<String> seenProviders, final Set<String> existingComments, final List<String> outputLines) {
+        String content = (!text.isEmpty() && text.charAt(0) == '\uFEFF') ? text.substring(1) : text;
+        int len = content.length();
+        int lineStart = 0;
+        while (lineStart < len) {
+            int lineEnd = lineStart;
+            while (lineEnd < len) {
+                char c = content.charAt(lineEnd);
+                if (c == '\n' || c == '\r') {
+                    break;
+                }
+                lineEnd++;
+            }
+            String trimmed = content.substring(lineStart, lineEnd).trim();
+            if (!trimmed.isEmpty()) {
+                int hash = trimmed.indexOf('#');
+                if (hash == 0) {
+                    if (fromExisting) {
+                        existingComments.add(trimmed);
+                        outputLines.add(trimmed);
+                    } else if (!existingComments.contains(trimmed)) {
+                        outputLines.add(trimmed);
+                    }
+                } else {
+                    String provider = (hash < 0 ? trimmed : trimmed.substring(0, hash).trim());
+                    if (!provider.isEmpty() && seenProviders.add(provider)) {
+                        outputLines.add(trimmed);
+                    }
+                }
+            }
+            if (lineEnd < len && content.charAt(lineEnd) == '\r'
+                    && lineEnd + 1 < len && content.charAt(lineEnd + 1) == '\n') {
+                lineStart = lineEnd + 2;
+            } else {
+                lineStart = lineEnd + 1;
+            }
+        }
+    }
+
+    private static String decodeStrictUtf8(final byte[] bytes) {
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            return decoder.decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            throw new UncheckedIOException("Invalid UTF-8 content in service resource", e);
+        }
     }
 
     /**

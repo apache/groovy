@@ -437,7 +437,7 @@ class InMemoryJavaFileManager extends ForwardingJavaFileManager<JavaFileManager>
             }
             String resource = resourceKey(packageName, relativeName);
             byte[] bytes = resourceSink.get(resource);
-            if (bytes == null || bytes.length == 0) {
+            if (bytes == null) {
                 return null;
             }
             return MemClassFileObject.forReading(resource, resource, JavaFileObject.Kind.OTHER, bytes);
@@ -624,11 +624,8 @@ class InMemoryJavaFileManager extends ForwardingJavaFileManager<JavaFileManager>
     }
 
     private static String resourceKey(final String packageName, final String relativeName) {
-        String relative = relativeName == null ? "" : relativeName.replace('\\', '/');
-        if (packageName == null || packageName.isEmpty()) {
-            return relative;
-        }
-        return packageName.replace('.', '/') + "/" + relative;
+        return JavacJavaCompiler.RecordingJavaFileManager.normalizeResourcePath(
+                packageName, relativeName == null ? "" : relativeName);
     }
 
     /**
