@@ -52,8 +52,8 @@ final class Groovy12901 {
         "'',             TypeChecked",
         '@CompileStatic, CompileStatic',
         '@TypeChecked,   TypeChecked',
-        '@CompileStatic, TypeChecked'
-        // '@TypeChecked, CompileStatic' delivers no events at all: GROOVY-12808
+        '@CompileStatic, TypeChecked',
+        '@TypeChecked,   CompileStatic'
     ])
     void testExtensionOfMethod(String onClass, String onMethod) {
         assert compile("""

@@ -18,7 +18,6 @@
  */
 package bugs
 
-import groovy.test.NotYetImplemented
 import org.junit.jupiter.api.Test
 
 import static groovy.test.GroovyAssert.assertScript
@@ -115,7 +114,8 @@ final class Groovy10770 {
         assert err.message =~ /Access to java.lang.String#baz is forbidden/ // passes STC but fails during compilation
     }
 
-    @Test @NotYetImplemented
+    // GROOVY-12808
+    @Test
     void testExtensions4() {
         def err = shouldFail shell, '''
             @TypeChecked(extensions='groovy/transform/stc/UndefinedVariableTestExtension.groovy')
@@ -148,5 +148,76 @@ final class Groovy10770 {
             def c = new C()
             def d = new C.D(c)
         '''
+    }
+
+    // GROOVY-12808
+    @Test
+    void testExtensions6() {
+        def err = shouldFail shell, '''
+            @TypeChecked(extensions='groovy/transform/stc/UndefinedVariableTestExtension.groovy')
+            class C {
+                @CompileStatic(extensions='groovy/transform/stc/UnresolvedPropertyTestExtension.groovy')
+                def foo() {
+                    bar.baz
+                }
+            }
+            new C()
+        '''
+        assert err.message =~ /Access to java.lang.String#baz is forbidden/ // passes STC but fails during compilation
+    }
+
+    // GROOVY-12808
+    @Test
+    void testExtensions7() {
+        def err = shouldFail shell, '''
+            @TypeChecked(extensions='groovy/transform/stc/UndefinedVariableTestExtension.groovy')
+            class C {
+                class D {
+                    @CompileStatic(extensions='groovy/transform/stc/UnresolvedPropertyTestExtension.groovy')
+                    def foo() {
+                        bar.baz
+                    }
+                }
+            }
+            def c = new C()
+            def d = new C.D(c)
+        '''
+        assert err.message =~ /Access to java.lang.String#baz is forbidden/ // passes STC but fails during compilation
+    }
+
+    // GROOVY-12808
+    @Test
+    void testExtensions8() {
+        def err = shouldFail shell, '''
+            @TypeChecked(extensions='groovy/transform/stc/UndefinedVariableTestExtension.groovy')
+            class C {
+                @TypeChecked(TypeCheckingMode.SKIP)
+                class D {
+                    @CompileStatic(extensions='groovy/transform/stc/UnresolvedPropertyTestExtension.groovy')
+                    def foo() {
+                        bar.baz
+                    }
+                }
+            }
+            def c = new C()
+            def d = new C.D(c)
+        '''
+        assert err.message =~ /The variable .bar. is undeclared/ // SKIP breaks inheritance of C's extension
+    }
+
+    // GROOVY-12808
+    @Test
+    void testCompileStaticConstructorInTypeCheckedClass() {
+        def err = shouldFail shell, '''
+            @TypeChecked(extensions='groovy/transform/stc/UndefinedVariableTestExtension.groovy')
+            class C {
+                @CompileStatic(extensions='groovy/transform/stc/UnresolvedPropertyTestExtension.groovy')
+                C() {
+                    bar.baz
+                }
+            }
+            new C()
+        '''
+        assert err.message =~ /Access to java.lang.String#baz is forbidden/
     }
 }
