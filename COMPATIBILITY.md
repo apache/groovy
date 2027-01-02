@@ -1706,6 +1706,47 @@ factory, so a document nested more than 1000 elements deep now fails with an
 deep. Set the `jdk.xml.maxElementDepth` system property to a larger bound, or
 to `0` for no bound.
 
+### Groovy 6.0.3 — a statically compiled `byte` or `short` stays in range after `++` and `--` (GROOVY-12936)
+
+Under `@CompileStatic`, `++` and `--` on a `byte` or `short` variable at the
+limit of its range left a value outside that range in the variable. After
+`byte b = 127; b++`, `int i = b` gave `128` and boxing `b` threw
+`ArrayIndexOutOfBoundsException`; after `short s = 32767; s++`, `int i = s`
+gave `32768`. The variable now wraps as it does in dynamic Groovy and Java
+(`-128` and `-32768`).
+
+**Who is affected.** Statically compiled code that increments a `byte` or
+`short` past its limit and then reads it as a wider type. It now reads the
+wrapped value.
+
+### Groovy 6.0.3 — a compound assignment to an array element evaluates to the element's new value (GROOVY-12937)
+
+With classic call sites (`indy` disabled), the value of a compound assignment
+to a primitive array element had the type of the right operand. For
+`byte[] a = [1]; short b = 2`, `(a[0] += b)` gave a `Short`; for
+`int[] i = [7]`, `(i[0] += 1L)` gave a `Long`. The expression now evaluates
+to the value stored in the element (`Byte` `3`, `Integer` `8`). The element
+itself is unchanged. Under `@CompileStatic`, a shift of a `long[]` element,
+such as `a[0] <<= 3`, failed with `VerifyError` and now works.
+
+**Who is affected.** Code compiled with classic call sites that uses the
+value of `array[i] op= x` where the operand types differ.
+
+### Groovy 6.0.3 — with classic call sites, `%` on a `BigDecimal` and a `double` or `float` gives a `Double` (GROOVY-12941)
+
+With classic call sites (`indy` disabled), `%` and `%=` on variables declared
+as `BigDecimal` and `double` or `float` gave a `BigDecimal`: for
+`BigDecimal b = 7.5; double d = 2d`, `b % d` was `BigDecimal` `1.5`. It is now
+`Double` `1.5`, the type the other arithmetic operators give for these
+operands. With a `char` variable as an operand, `%` failed with
+`MissingMethodException` and now uses the character's code: for
+`char c = 65; int i = 7`, `c % i` is `2`. Code compiled with `invokedynamic`,
+the default, is unchanged in both cases.
+
+**Who is affected.** Code compiled with classic call sites that depends on
+`BigDecimal % double` or `BigDecimal % float` giving a `BigDecimal`. Convert
+the `double` or `float` operand to a `BigDecimal` to keep that result.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)
