@@ -76,6 +76,7 @@ def subprojects = [
         'groovy-markdown',
         'groovy-macro',
         'groovy-macro-library',
+        'groovy-native-image',
         'groovy-nio',
         'groovy-osgi-test',
         'groovy-servlet',

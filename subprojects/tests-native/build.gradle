@@ -30,6 +30,8 @@
 //   nativeRun             builds the probe into an image with nothing but the jar's
 //                         metadata for Groovy's part and runs it (default mode)
 //   nativeRunExact        the same under --exact-reachability-metadata
+//   nativeRunFeature      the probe built with the groovy-native-image module on the class
+//                         path and without its own recorded metadata (GROOVY-12927)
 //   nativeCheck           all of the above
 //   updateProbeMetadata   rewrites the probe's own metadata file from an unfiltered
 //                         recording, after the probe changes
@@ -80,6 +82,9 @@ def coreJar = rootProject.tasks.named('repackageJar').flatMap { it.archiveFile }
 def moduleJars = probeModules.collect { project(":$it").tasks.named('repackageJar').flatMap { it.archiveFile } }
 def groovyJars = files(coreJar, moduleJars)
 def probeClasspath = files(groovyJars, sourceSets.main.output)
+def featureJar = project(':groovy-native-image').tasks.named('repackageJar').flatMap { it.archiveFile }
+// no resources: the probe's recorded metadata is what the feature replaces
+def featureClasspath = files(groovyJars, featureJar, sourceSets.main.output.classesDirs)
 def nativeDir = layout.buildDirectory.dir('native')
 def agentDir = nativeDir.map { it.dir('agent') }
 def agentAllDir = nativeDir.map { it.dir('agent-all') }
@@ -211,19 +216,19 @@ def checkNativeMetadata = tasks.register('checkNativeMetadata') {
     }
 }
 
-def registerImage = { String suffix, boolean exact ->
+def registerImage = { String suffix, boolean exact, FileCollection imageClasspath = probeClasspath ->
     def image = nativeDir.map { it.file("probe$suffix") }
     def compile = tasks.register("nativeCompile$suffix", Exec) {
         group = 'verification'
         description = "Builds the probe into a native image${exact ? ' with --exact-reachability-metadata' : ''}, with only the jars' metadata for Groovy's part"
         dependsOn rootProject.tasks.named('repackageJar'), classes
         probeModules.each { dependsOn project(":$it").tasks.named('repackageJar') }
-        inputs.files(probeClasspath)
+        inputs.files(imageClasspath)
         outputs.file(image)
         doFirst {
             def args = [graalvmBin('native-image').get()]
             if (exact) args << '--exact-reachability-metadata'
-            args.addAll(['-cp', probeClasspath.asPath, '-o', image.get().asFile.path, 'probe'])
+            args.addAll(['-cp', imageClasspath.asPath, '-o', image.get().asFile.path, 'probe'])
             commandLine args
         }
     }
@@ -248,11 +253,13 @@ def registerImage = { String suffix, boolean exact ->
 }
 def nativeRun = registerImage('', false)
 def nativeRunExact = registerImage('Exact', true)
+def nativeRunFeature = registerImage('Feature', false, featureClasspath)
+tasks.named('nativeCompileFeature') { dependsOn ':groovy-native-image:repackageJar' }
 
 tasks.register('nativeCheck') {
     group = 'verification'
-    description = 'Checks the shipped reachability metadata against the probe: agent drift check plus both images'
-    dependsOn checkNativeMetadata, nativeRun, nativeRunExact
+    description = 'Checks the shipped reachability metadata against the probe: agent drift check plus the images'
+    dependsOn checkNativeMetadata, nativeRun, nativeRunExact, nativeRunFeature
 }
 
 tasks.register('updateProbeMetadata') {
