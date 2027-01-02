@@ -75,7 +75,7 @@ public class FileReaderSource extends AbstractReaderSource {
                i = in.read();
                hasBOM &= i == 0xBB;
                i = in.read();
-               hasBOM &= i == 0xFF;
+               hasBOM &= i == 0xBF;
            } catch (IOException ioe) {
                hasBOM= false;
            }

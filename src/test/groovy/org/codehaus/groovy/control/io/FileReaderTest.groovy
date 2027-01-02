@@ -32,7 +32,7 @@ class FileReaderTest {
         // first write the byteorder mark for UTF-8
         fos.write(0xEF)
         fos.write(0xBB)
-        fos.write(0xFF)
+        fos.write(0xBF)
         fos.write("return 1".getBytes("US-ASCII"))
         fos.flush()
         fos.close()

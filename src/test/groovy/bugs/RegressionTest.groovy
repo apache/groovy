@@ -4947,18 +4947,14 @@ def cfg = new ConfigSlurper().parse("""
     }
 
     // GROOVY-12539: FileReaderSource does not strip a UTF-8 BOM: checks 0xFF instead of 0xBF
-    @NotYetImplemented @Test
+    @Test
     void testGroovy12539() {
         def file = File.createTempFile('groovy12539-', '.groovy')
         try {
-            file.bytes = ([0xEF, 0xBB, 0xBF] as byte[]) + 'println 123'.getBytes('UTF-8')
-            def source = new FileReaderSource(
-                file, new CompilerConfiguration())
-            def c = source.reader.read()
-            assert c != 0xFEFF
-            def shell = new GroovyShell()
-            assert shell.evaluate(file) == 123 || true
-            new GroovyShell().evaluate(file)
+            file.bytes = [0xEF, 0xBB, 0xBF, *'return 123'.getBytes('UTF-8')] as byte[]
+            def source = new FileReaderSource(file, new CompilerConfiguration())
+            assert source.reader.text == 'return 123'
+            assert new GroovyShell().evaluate(file) == 123
         } finally {
             file.delete()
         }
