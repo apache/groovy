@@ -1570,4 +1570,123 @@ class ArraysAndCollectionsSTCTest extends StaticTypeCheckingTestCase {
         ''',
         'Cannot find matching constructor MVM(', 'Map', ')'
     }
+
+    // GROOVY-12934
+    @Test
+    void testListLiteralWithMixedNumberTypes() {
+        assertScript '''
+            @ASTTest(phase=INSTRUCTION_SELECTION, value={
+                def type = node.getNodeMetaData(INFERRED_TYPE).genericsTypes[0].type
+                assert type != Long_TYPE
+                assert type.isDerivedFrom(Number_TYPE)
+                assert type.implementsInterface(COMPARABLE_TYPE)
+            })
+            def list = [1, 2L]
+            assert list[0].longValue() == 1L
+            assert list*.getClass() == [Integer, Long]
+        '''
+        assertScript '''
+            assert [1, 2L].collect { it.longValue() } == [1L, 2L]
+            assert [1.5f, 2d].collect { it.doubleValue() } == [1.5d, 2d]
+            assert [(byte) 1, 2].collect { it.intValue() } == [1, 2]
+        '''
+        assertScript '''
+            def longs = []
+            for (n in [1, 2L]) longs << n.longValue()
+            assert longs == [1L, 2L]
+        '''
+        assertScript '''
+            List<Number> list = [1, 2L]
+            assert list*.getClass() == [Integer, Long]
+        '''
+    }
+
+    // GROOVY-12934
+    @Test
+    void testListLiteralWithMixedNumberTypesAndTargetElementType() {
+        for (elements in ['1', '1, 2L']) {
+            shouldFailWithMessages """
+                List<Long> list = [$elements]
+            """,
+            'Incompatible generic argument types.', 'to: java.util.List<java.lang.Long>'
+        }
+        assertScript '''
+            List<Long> list = [1L, 2L]
+            long[] array = [1, 2L]
+            assert list[0].longValue() == array[0]
+        '''
+    }
+
+    // GROOVY-12934
+    @Test
+    void testMapLiteralWithMixedNumberTypes() {
+        assertScript '''
+            def map = [a: 1, b: 2L]
+            assert map.a.longValue() == 1L
+            assert map.values()*.getClass() == [Integer, Long]
+        '''
+        assertScript '''
+            def map = [1: 'a', (2L): 'b']
+            assert map.keySet().collect { it.longValue() } == [1L, 2L]
+        '''
+    }
+
+    // GROOVY-12934
+    @Test
+    void testRestBinderWithMixedNumberTypes() {
+        assertScript '''
+            def (int first, *rest) = [0, 1, 2L]
+            assert first == 0
+            assert rest[0].longValue() == 1L
+            assert rest*.getClass() == [Integer, Long]
+        '''
+    }
+
+    // GROOVY-12933, GROOVY-12934
+    @Test
+    void testCompareElementOfLiteralWithMixedNumberTypes() {
+        assertScript '''
+            Long three = 3L
+            def list = [1, 2L]
+            assert (list[0] <=> three) == -1
+            assert (list[1] <=> three) == -1
+            def map = [a: 1, b: 2L]
+            assert (map.a <=> three) == -1
+            def (int first, *rest) = [0, 1, 2L]
+            assert (rest[0] <=> three) == -1
+        '''
+    }
+
+    // GROOVY-12934
+    @Test
+    void testRangeWithMixedNumberTypes() {
+        assertScript '''
+            int one = 1
+            long three = 3L
+            @ASTTest(phase=INSTRUCTION_SELECTION, value={
+                def type = node.getNodeMetaData(INFERRED_TYPE).genericsTypes[0].type
+                assert type != Long_TYPE
+                assert type.isDerivedFrom(Number_TYPE)
+                assert type.implementsInterface(COMPARABLE_TYPE)
+            })
+            def range = one..three
+            assert range.collect { it.longValue() } == [1L, 2L, 3L]
+        '''
+    }
+
+    // GROOVY-12934
+    @Test
+    void testConditionalExpressionWithMixedNumberTypes() {
+        assertScript '''
+            def test(boolean flag) {
+                @ASTTest(phase=INSTRUCTION_SELECTION, value={
+                    assert getWrapper(node.getNodeMetaData(INFERRED_TYPE)) == Long_TYPE
+                })
+                def value = flag ? 1 : 2L
+                value.longValue()
+            }
+            assert test(true) == 1L
+            assert test(false) == 2L
+        '''
+    }
 }

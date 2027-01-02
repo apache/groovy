@@ -2140,10 +2140,11 @@ out:    if ((samParameterTypes.length == 1 && isOrImplements(samParameterTypes[0
         Expression restExpr = tupleExpressions.get(restIndex);
         ClassNode elementType;
         if (restToIdx > restFromIdx) {
-            elementType = getType(valueExpressions.get(restFromIdx));
-            for (int k = restFromIdx + 1; k < restToIdx; k++) {
-                elementType = lowestUpperBound(elementType, getType(valueExpressions.get(k)));
+            List<ClassNode> elementTypes = new ArrayList<>(restToIdx - restFromIdx);
+            for (int k = restFromIdx; k < restToIdx; k++) {
+                elementTypes.add(getType(valueExpressions.get(k)));
             }
+            elementType = commonElementType(elementTypes);
         } else {
             // Rest absorbs zero values (e.g. `def (Integer a, List<Integer> *t, Integer b) = [1, 2]`).
             // Default to OBJECT_TYPE, but if the rest binder is typed with a single generic
@@ -10058,7 +10059,7 @@ trying: for (ClassNode[] signature : signatures) {
             if (fromType.equals(toType)) {
                 type = wrapTypeIfNecessary(fromType);
             } else {
-                type = wrapTypeIfNecessary(lowestUpperBound(fromType, toType));
+                type = commonElementType(List.of(fromType, toType));
             }
             return GenericsUtils.makeClassSafe0(RANGE_TYPE, new GenericsType(type));
         }
@@ -10271,8 +10272,7 @@ trying: for (ClassNode[] signature : signatures) {
             List<ClassNode> expressionTypes = list.getExpressions().stream()
                 .filter(e -> !isNullConstant(e)).map(this::getType).collect(Collectors.toList());
             if (!expressionTypes.isEmpty()) {
-                ClassNode subType = lowestUpperBound(expressionTypes);
-                genericsTypes = new GenericsType[]{new GenericsType(wrapTypeIfNecessary(subType))};
+                genericsTypes = new GenericsType[]{new GenericsType(commonElementType(expressionTypes))};
             } else { // GROOVY-11028
                 GenericsType[] typeVars = ArrayList_TYPE.getGenericsTypes();
                 Map<GenericsTypeName, GenericsType> spec = extractGenericsConnectionsFromArguments(
@@ -10284,6 +10284,15 @@ trying: for (ClassNode[] signature : signatures) {
         }
 
         return listType;
+    }
+
+    /**
+     * Returns the common type of values that are stored in a collection. Such
+     * values are boxed but not converted, so number types are not promoted to
+     * the widest one as they are for the branches of a conditional expression.
+     */
+    private static ClassNode commonElementType(final List<ClassNode> types) {
+        return lowestUpperBound(types.stream().map(type -> wrapTypeIfNecessary(type)).collect(Collectors.toList()));
     }
 
     /**
@@ -10315,9 +10324,9 @@ trying: for (ClassNode[] signature : signatures) {
                     keyTypes.add(keyType);
                     valueTypes.add(valueType); // TODO: skip null value
                 }
-                keyType = lowestUpperBound(keyTypes);
-                valueType = lowestUpperBound(valueTypes);
-                genericsTypes = new GenericsType[]{new GenericsType(wrapTypeIfNecessary(keyType)), new GenericsType(wrapTypeIfNecessary(valueType))};
+                keyType = commonElementType(keyTypes);
+                valueType = commonElementType(valueTypes);
+                genericsTypes = new GenericsType[]{new GenericsType(keyType), new GenericsType(valueType)};
             } else { // GROOVY-11028
                 GenericsType[] typeVars = LinkedHashMap_TYPE.getGenericsTypes();
                 Map<GenericsTypeName, GenericsType> spec = extractGenericsConnectionsFromArguments(

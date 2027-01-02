@@ -3027,6 +3027,34 @@ runtime. Tools that match the bytecode of a method pointer against
 then reaches a private member of a superclass that the sender may use as a
 nest-mate.
 
+### Groovy 7 — mixed number types in a list or map literal are not typed as the widest one (GROOVY-12934)
+
+Under `@TypeChecked` and `@CompileStatic`, the element type of a list or map
+literal whose numbers have different types, such as `[1, 2L]`, was inferred as
+the widest type, here `Long`, although the list holds an `Integer` and a
+`Long`. Under `@CompileStatic`, `[1, 2L].collect { it.longValue() }` failed at
+runtime with a `ClassCastException`. The element type is now the least upper
+bound of the wrapper types, `Number & Comparable`, as was already the case for
+`[1, 2.5]`. The same holds for the keys and values of a map literal, and for a
+rest binder such as `def (int a, *rest) = [0, 1, 2L]`.
+
+**Who is affected.** Code that used such elements as the widest type. The
+following worked where no element was cast, and are now compile errors:
+
+- assigning, passing or returning the literal as a collection of the widest
+  type, such as `List<Long> list = [1, 2L]`, as `List<Long> list = [1]`
+  already was, or declaring a rest binder with that type;
+- using an element as that type, such as `long n = list[0]`,
+  `for (Long n in [1, 2L])` or `[1, 2L].collect { Long n -> n }`;
+- comparing two elements with `<`, `>`, `<=`, `>=` or `<=>`.
+
+Write the elements with one type, as in `[1L, 2L]`, or declare the collection
+as `List<Number>`.
+
+**What is unchanged.** Dynamic Groovy, the contents of the collections, a
+literal assigned to an array, such as `long[] a = [1, 2L]`, and conditional
+expressions: `flag ? 1 : 2L` is still a `Long`.
+
 ## The binary-compatibility check
 
 The [`subprojects/binary-compatibility/`](subprojects/binary-compatibility)

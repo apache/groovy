@@ -2059,6 +2059,9 @@ include::../test/typing/TypeCheckingTest.groovy[tags=stc_generics_literal,indent
 <1> each element must be a `Number`
 <2> an `ArrayList<Number>`
 
+The elements are not converted to the type argument. `Long n = 1` is allowed, but `List<Long> list = [1]` and
+`List<Long> list = [1, 2L]` are errors, because the list would hold an `Integer`. Write `[1L, 2L]` instead.
+
 Without a declared type, the type arguments of a literal are <<section-lub,inferred from its elements>>.
 
 Without a target, the type arguments of a diamond are inferred from the arguments of the constructor, as those of a
@@ -2348,6 +2351,12 @@ include::../test/typing/TypeCheckingTest.groovy[tags=list_literal_inference_gstr
 
 |[source,groovy]
 ----
+include::../test/typing/TypeCheckingTest.groovy[tags=list_literal_inference_numbers,indent=0]
+----
+|a `java.util.List` of `Number & Comparable`: the elements are an `Integer` and a `Long`, and are *not* converted to a common type
+
+|[source,groovy]
+----
 include::../test/typing/TypeCheckingTest.groovy[tags=empty_map_literal_inference,indent=0]
 ----
 |`java.util.LinkedHashMap`
@@ -2391,6 +2400,11 @@ In Groovy, the _least upper bound_ of two types `A` and `B` is defined as a type
 * interfaces correspond to the interfaces implemented by both `A` and `B`
 * if `A` or `B` is a primitive type and that `A` isn't equal to `B`, the least upper bound of `A` and `B` is the least
 upper bound of their wrapper types
+
+NOTE: The branches of a conditional expression follow another rule for numbers, because its value is converted. If at
+least one branch has a primitive number type and the other has a primitive number type or its wrapper, the result has the
+wider type: `flag ? 1 : 2L` is always a `Long`. The elements of a list or map literal are not converted, so the
+rule above applies to them.
 
 If `A` and `B` only have one (1) interface in common and that their common superclass is `Object`, then the LUB of both
 is the common interface.
@@ -3040,7 +3054,8 @@ With `@CompileStatic` that type also selects among overloaded methods.
 |<<section-lub,Least upper bound>>
 |The type of a conditional expression is found by Java's own rules, and there are no collection literals.
 |A list literal, a conditional expression or a variable assigned in several branches has the least upper bound
-of the types involved, which can be an intersection such as `Serializable & Comparable`.
+of the types involved, which can be an intersection such as `Serializable & Comparable`. A conditional expression with
+a primitive number type has the wider number type, as in Java.
 
 |<<_type_checking_assignments,Assignment to `String`, `boolean` and `Class`>>
 |Only a value of the type is accepted.
