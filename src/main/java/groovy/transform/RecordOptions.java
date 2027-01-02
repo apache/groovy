@@ -83,7 +83,7 @@ public @interface RecordOptions {
      * assert p.toList() == [100, 200, 'green']
      * </pre>
      *
-     * If a method {@code toList()} already exists in the class,
+     * If a method {@code toList()} or a record component named {@code toList} already exists in the class,
      * then this setting is ignored, and no additional method is generated.
      */
     boolean toList() default true;
@@ -98,7 +98,7 @@ public @interface RecordOptions {
      * assert p.toMap() == [x:100, y:200, color:'green']
      * </pre>
      *
-     * If a method {@code toMap()} already exists in the class,
+     * If a method {@code toMap()} or a record component named {@code toMap} already exists in the class,
      * then this setting is ignored, and no additional method is generated.
      */
     boolean toMap() default true;
@@ -113,7 +113,7 @@ public @interface RecordOptions {
      * assert p.size() == 3
      * </pre>
      *
-     * If a method {@code size()} already exists in the class,
+     * If a method {@code size()} or a record component named {@code size} already exists in the class,
      * then this setting is ignored, and no additional method is generated.
      */
     boolean size() default true;
@@ -175,7 +175,7 @@ public @interface RecordOptions {
      * </pre>
      * This is suitable for destructuring in {@code TypeChecked} scenarios.
      *
-     * If a method {@code components()} already exists in the class,
+     * If a method {@code components()} or a record component named {@code components} already exists in the class,
      * then this setting is ignored, and no additional method is generated.
      * It is a compile-time error if there are more components in the record
      * than the largest TupleN class in the Groovy codebase.
