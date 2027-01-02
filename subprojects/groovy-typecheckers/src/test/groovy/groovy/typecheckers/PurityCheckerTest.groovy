@@ -925,7 +925,7 @@ final class PurityCheckerTest {
                 @Pure static int pureOperators(PureAcc a, int v) { a += v; a << v; v }
                 // building up a value the method owns
                 @Pure static int localList(int v) { List<Integer> s = []; s << v; s[0] = v; s[0]++; s.size() }
-                @Pure static int localAcc(int v) { Acc a = new Acc(); a += v; a.total }
+                @Pure static int localPureAcc(int v) { PureAcc a = new PureAcc(); a += v; a << v; v }
                 @Pure static String localBuilder(String v) { def sb = new StringBuilder(); sb << v; sb.toString() }
             }
             def caller = [1]
@@ -936,7 +936,7 @@ final class PurityCheckerTest {
             assert P.shift(1) == 4
             assert P.pureOperators(new PureAcc(), 1) == 1
             assert P.localList(3) == 1
-            assert P.localAcc(3) == 3
+            assert P.localPureAcc(3) == 3
             assert P.localBuilder('x') == 'x'
         '''
     }
@@ -975,9 +975,215 @@ final class PurityCheckerTest {
             import groovy.transform.Pure
             class A {
                 static int apply(@Pure Closure<Integer> c) { c(1) }
-                static int f() { apply { int x -> List<Integer> l = []; l << x; l.size() } }
+                static int f() { apply { int x -> List<Integer> l = []; l << x; l.add(x); l.size() } }
             }
-            assert A.f() == 1
+            assert A.f() == 2
+        '''
+    }
+
+    // === Fresh locals and alias mutation (GROOVY-12480) ===
+
+    @Test
+    void mutation_through_local_alias_rejected() {
+        [
+            '@Pure static int f(List<Integer> s, int v) { def t = s; t << v; v }'                        : "'<<' on 't' calls leftShift()",
+            '@Pure static int f(List<Integer> s, int v) { def t = s; t[0] = v; v }'                      : "'[]=' on 't' calls putAt()",
+            '@Pure static int f(List<Integer> s) { def t = s; t[0]++; 0 }'                               : "'[]++' on 't' calls putAt()",
+            '@Pure static int f(List<Integer> s, int v) { def t = s; t.add(v); v }'                      : "call to 't.add()'",
+            '@Pure static int f(Acc s, int v) { def t = s; t += v; v }'                                  : "'+=' on 't' calls plusAssign()",
+            'class P { static List<Integer> items = []; @Pure static int f(int v) { def t = items; t << v; v } }' : "'<<' on 't' calls leftShift()",
+            'class P { List<Integer> items = []; @Pure int f(int v) { def t = this.items; t[0] = v; v } }'        : "'[]=' on 't' calls putAt()",
+            '@Pure static int f(List<Integer> s, int v) { List<Integer> t = []; t = s; t << v; v }'      : "'<<' on 't' calls leftShift()",
+            '@Pure static int f(List<Integer> s, int v) { List<Integer> t = []; s.each { t = s }; t << v; v }'    : "'<<' on 't' calls leftShift()",
+            '@Pure static int f(List<Integer> s, int v) { List<Integer> t = []; List<Integer> u = []; (t, u) = [s, []]; t << v; v }' : "'<<' on 't' calls leftShift()",
+            '@Pure static int f(List<Integer> s, int v) { List<Integer> t = []; t += [1]; t << v; v }'   : "'<<' on 't' calls leftShift()",
+            '@Pure static int f(List<Integer> s, int v) { def r = s.each { int x -> x }; r << v; v }'    : "'<<' on 'r' calls leftShift()",
+            '@Pure static int f(List<Integer> s, int v) { def r = s.collect(s) { int x -> x }; r << v; v }' : "'<<' on 'r' calls leftShift()",
+        ].each { body, expected ->
+            def err = shouldFail strictShell, OPERATOR_TYPES + body
+            assert err.message.contains('@Pure warning')
+            assert err.message.contains(expected)
+        }
+    }
+
+    @Test
+    void fresh_local_mutations_on_jdk_containers_and_builders_pass() {
+        assertScript strictShell, '''
+            import groovy.transform.Pure
+
+            class A {
+                @Pure static List<Integer> listLiteral(int v) {
+                    List<Integer> s = []
+                    s.add(v)
+                    s << v + 1
+                    s[0] = v + 2
+                    s
+                }
+                @Pure static List<Integer> listCtor(int v) {
+                    def s = new ArrayList<Integer>()
+                    s.add(v)
+                    s = new ArrayList<Integer>()
+                    s.add(v * 2)
+                    s << v * 3
+                    s
+                }
+                @Pure static Map<String, Integer> mapOps(int v) {
+                    Map<String, Integer> m = [:]
+                    m.put('a', v)
+                    m['b'] = v + 1
+                    m
+                }
+                @Pure static String builderOps(String v) {
+                    def sb = new StringBuilder()
+                    sb.append(v).append('!')
+                    sb << '?'
+                    sb.toString()
+                }
+                @Pure static int[] arrayOps(int v) {
+                    int[] arr = new int[2]
+                    arr[0] = v
+                    arr[1] = v + 1
+                    arr
+                }
+                @Pure static List<Integer> fromFreshGdk(List<Integer> xs) {
+                    def r = xs.collect { int x -> x * 2 }
+                    r.add(0)
+                    r << 1
+                    def f = xs.findAll { int x -> x > 0 }
+                    f.add(9)
+                    def sorted = xs.toSorted()
+                    sorted << 10
+                    def uniq = xs.toUnique()
+                    uniq.add(11)
+                    def copy = xs.toList()
+                    copy.add(12)
+                    def entries = xs.collectEntries { int x -> [x, x] }
+                    entries.put(0, 0)
+                    def grouped = xs.groupBy { int x -> x % 2 }
+                    grouped.remove(99)
+                    r
+                }
+                @Pure static List<Integer> mutatedInGdkClosure(List<Integer> xs) {
+                    List<Integer> out = []
+                    xs.each { int x -> out.add(x); out << x * 2 }
+                    out
+                }
+                @Pure static String directBuilder(String v) {
+                    new StringBuilder().append(v).append('!').toString()
+                }
+            }
+            assert A.listLiteral(1) == [3, 2]
+            assert A.listCtor(2) == [4, 6]
+            assert A.mapOps(1) == [a: 1, b: 2]
+            assert A.builderOps('hi') == 'hi!?'
+            assert A.arrayOps(5) as List == [5, 6]
+            assert A.fromFreshGdk([1, 2]) == [2, 4, 0, 1]
+            assert A.mutatedInGdkClosure([1, 2]) == [1, 2, 2, 4]
+            assert A.directBuilder('ok') == 'ok!'
+        '''
+    }
+
+    @Test
+    void fresh_local_of_non_container_type_still_warns() {
+        def err = shouldFail strictShell, '''
+            import groovy.transform.Pure
+            class A {
+                @Pure static void spawn() {
+                    def t = new Thread({})
+                    t.start()
+                }
+            }
+        '''
+        assert err.message.contains("call to 't.start()'")
+
+        err = shouldFail strictShell, OPERATOR_TYPES + '''
+            class A {
+                @Pure static int f(int v) { Acc a = new Acc(); a += v; a.total }
+            }
+        '''
+        assert err.message.contains("'+=' on 'a' calls plusAssign()")
+
+        err = shouldFail strictShell, '''
+            import groovy.transform.Pure
+            class CustomList extends ArrayList<Integer> {}
+            class A {
+                @Pure static int f(int v) {
+                    List<Integer> s = new CustomList()
+                    s.add(v)
+                    s.size()
+                }
+            }
+        '''
+        assert err.message.contains("call to 's.add()'")
+    }
+
+    @Test
+    void fresh_local_still_checks_effect_categories_and_unverified_closures() {
+        def err = shouldFail strictShell, '''
+            import groovy.transform.Pure
+            class A {
+                @Pure static String write() {
+                    def w = new StringWriter()
+                    w.write('x')
+                    w.toString()
+                }
+            }
+        '''
+        assert err.message.contains("call to 'write()' is an I/O operation (allow with IO)")
+
+        assertScript ioShell, '''
+            import groovy.transform.Pure
+            class A {
+                @Pure static String write() {
+                    def w = new StringWriter()
+                    w.write('x')
+                    w << 'y'
+                    w.toString()
+                }
+            }
+            assert A.write() == 'xy'
+        '''
+
+        err = shouldFail strictShell, '''
+            import groovy.transform.Pure
+            class A {
+                @Pure static List<Integer> filter(Closure<Boolean> pred) {
+                    List<Integer> s = [1, 2, 3]
+                    s.removeIf(pred)
+                    s
+                }
+            }
+        '''
+        assert err.message.contains("call to 's.removeIf()'")
+    }
+
+    @Test
+    void fresh_locals_and_aliases_under_compile_static() {
+        def err = shouldFail new GroovyShell(), '''
+            import groovy.transform.*
+            @CompileStatic(extensions = 'groovy.typecheckers.PurityChecker')
+            class A {
+                @Pure static int leak(List<Integer> s, int v) {
+                    def alias = s
+                    alias[0] = v
+                    v
+                }
+            }
+        '''
+        assert err.message.contains("'[]=' on 'alias' calls putAt()")
+
+        assertScript new GroovyShell(), '''
+            import groovy.transform.*
+            @CompileStatic(extensions = 'groovy.typecheckers.PurityChecker')
+            class A {
+                @Pure static List<Integer> build(List<Integer> xs, int v) {
+                    def out = xs.collect { int x -> x + 1 }
+                    out.add(v)
+                    out << v + 1
+                    out
+                }
+            }
+            assert A.build([1, 2], 10) == [2, 3, 10, 11]
         '''
     }
 

@@ -29,24 +29,31 @@ import org.codehaus.groovy.ast.MethodNode
 import org.codehaus.groovy.ast.Parameter
 import org.codehaus.groovy.ast.PropertyNode
 import org.codehaus.groovy.ast.Variable
+import org.codehaus.groovy.ast.expr.ArrayExpression
 import org.codehaus.groovy.ast.expr.BinaryExpression
+import org.codehaus.groovy.ast.expr.CastExpression
 import org.codehaus.groovy.ast.expr.ClassExpression
 import org.codehaus.groovy.ast.expr.ClosureExpression
 import org.codehaus.groovy.ast.expr.ConstantExpression
 import org.codehaus.groovy.ast.expr.ConstructorCallExpression
 import org.codehaus.groovy.ast.expr.DeclarationExpression
 import org.codehaus.groovy.ast.expr.Expression
+import org.codehaus.groovy.ast.expr.ListExpression
+import org.codehaus.groovy.ast.expr.MapExpression
 import org.codehaus.groovy.ast.expr.MethodCallExpression
 import org.codehaus.groovy.ast.expr.MethodPointerExpression
 import org.codehaus.groovy.ast.expr.PostfixExpression
 import org.codehaus.groovy.ast.expr.PrefixExpression
 import org.codehaus.groovy.ast.expr.PropertyExpression
 import org.codehaus.groovy.ast.expr.StaticMethodCallExpression
+import org.codehaus.groovy.ast.expr.TernaryExpression
 import org.codehaus.groovy.ast.expr.TupleExpression
 import org.codehaus.groovy.ast.expr.VariableExpression
+import org.codehaus.groovy.ast.stmt.Statement
 import org.codehaus.groovy.syntax.Types
 import org.codehaus.groovy.transform.stc.ExtensionMethodNode
 import org.codehaus.groovy.transform.stc.GroovyTypeCheckingExtensionSupport
+import org.codehaus.groovy.transform.stc.StaticTypeCheckingSupport
 import org.codehaus.groovy.transform.stc.StaticTypesMarker
 
 import java.util.regex.Matcher
@@ -123,13 +130,27 @@ class PurityChecker extends GroovyTypeCheckingExtensionSupport.TypeCheckingDSL {
             'collect', 'collectMany', 'collectEntries', 'collectNested', 'inject',
             'find', 'findAll', 'findResult', 'findResults', 'findIndexOf', 'findIndexValues',
             'any', 'every', 'count', 'countBy', 'sum', 'max', 'min', 'groupBy',
-            'toSorted', 'toUnique', 'each', 'eachWithIndex', 'reverseEach', 'withIndex', 'indexed',
+            'toSet', 'toSorted', 'toUnique', 'each', 'eachWithIndex', 'reverseEach', 'withIndex', 'indexed',
             'takeWhile', 'dropWhile',
             // java.util.stream
             'map', 'filter', 'flatMap', 'reduce', 'mapToInt', 'mapToLong', 'mapToDouble', 'mapToObj',
             'sorted', 'distinct', 'limit', 'skip', 'boxed', 'toList', 'anyMatch', 'allMatch', 'noneMatch',
             'findFirst', 'findAny', 'average',
     )
+
+    // GDK and java.util.stream methods that return a newly allocated collection or map
+    // (excluding methods that return their receiver, such as each, or an element, such as find)
+    private static final Set<String> FRESH_COLLECTION_METHODS = Set.of(
+            'collect', 'collectMany', 'collectEntries', 'collectNested',
+            'findAll', 'findResults', 'findIndexValues',
+            'countBy', 'groupBy',
+            'toList', 'toSet', 'toSorted', 'toUnique',
+            'withIndex', 'indexed',
+            'takeWhile', 'dropWhile',
+    )
+
+    private static final ClassNode COLLECTION_TYPE = ClassHelper.make(Collection)
+    private static final ClassNode MAP_TYPE = ClassHelper.make(Map)
 
     // Node metadata key marking the declared variable of a @Pure local
     private static final String PURE_LOCAL = 'groovy.typecheckers.PurityChecker.PURE_LOCAL'
@@ -228,7 +249,7 @@ class PurityChecker extends GroovyTypeCheckingExtensionSupport.TypeCheckingDSL {
                 return // no purity annotation — nothing to check
             }
 
-            mn.code?.visit(makeVisitor(allows, null, null, checked))
+            mn.code?.visit(makeVisitor(allows, null, null, checked, mn.code))
         }
     }
 
@@ -295,7 +316,7 @@ class PurityChecker extends GroovyTypeCheckingExtensionSupport.TypeCheckingDSL {
     private void checkPureValue(Expression value, String role, Set<String> allows, Set<ClosureExpression> checked) {
         if (value instanceof ClosureExpression) { // includes lambdas
             if (checked.add(value)) {
-                value.code?.visit(makeVisitor(allows, role, value, checked))
+                value.code?.visit(makeVisitor(allows, role, value, checked, value.code))
             }
         } else if (value instanceof MethodPointerExpression) { // includes method references
             if (!isPureMethodPointer(value)) {
@@ -387,11 +408,119 @@ class PurityChecker extends GroovyTypeCheckingExtensionSupport.TypeCheckingDSL {
         method.annotations?.any { it.classNode?.nameWithoutPackage in MEMOIZED_ANNOS } ?: false
     }
 
+    private static boolean isFreshMutableType(ClassNode type) {
+        if (type == null) return false
+        if (type.isArray()) return true
+        String name = type.name
+        if (name == 'java.lang.StringBuilder' || name == 'java.lang.StringBuffer') return true
+        if (!name.startsWith('java.util.') || name == 'java.util.Properties') return false
+        StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(type, COLLECTION_TYPE)
+                || StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(type, MAP_TYPE)
+    }
+
+    private boolean isFreshCollectionCall(MethodCallExpression call) {
+        String methodName = call.methodAsString
+        if (!(methodName in FRESH_COLLECTION_METHODS)) return false
+        def target = call.getNodeMetaData(StaticTypesMarker.DIRECT_METHOD_CALL_TARGET)
+        if (!(target instanceof MethodNode)) return false
+        if (target instanceof ExtensionMethodNode) {
+            if (!target.extensionMethodNode.declaringClass.name.startsWith('org.codehaus.groovy.runtime.')) return false
+            // Collector-taking overloads such as collect(Collection, Closure) or collectEntries(Map, Closure)
+            // mutate and return the supplied collector rather than allocating a new one.
+            for (Parameter p : target.parameters) {
+                ClassNode pType = p.type
+                if (StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(pType, COLLECTION_TYPE)
+                        || StaticTypeCheckingSupport.implementsInterfaceOrIsSubclassOf(pType, MAP_TYPE)) {
+                    return false
+                }
+            }
+            return isFreshMutableType(getType(call))
+        }
+        target.declaringClass.name.startsWith('java.util.stream.') && isFreshMutableType(getType(call))
+    }
+
+    private boolean isFreshExpression(Expression expr) {
+        if (expr instanceof ListExpression || expr instanceof MapExpression || expr instanceof ArrayExpression) {
+            return true
+        }
+        if (expr instanceof ConstructorCallExpression call) {
+            return !call.isSuperCall() && !call.isThisCall() && !call.isUsingAnonymousInnerClass()
+                    && isFreshMutableType(call.type)
+        }
+        if (expr instanceof CastExpression cast) {
+            return isFreshExpression(cast.expression) && isFreshMutableType(cast.type)
+        }
+        if (expr instanceof TernaryExpression ternary) {
+            return isFreshExpression(ternary.trueExpression) && isFreshExpression(ternary.falseExpression)
+        }
+        if (expr instanceof MethodCallExpression call) {
+            if (isFreshCollectionCall(call)) return true
+            ClassNode type = getType(call)
+            if (type != null && (type.name == 'java.lang.StringBuilder' || type.name == 'java.lang.StringBuffer')) {
+                return isFreshExpression(call.objectExpression)
+            }
+        }
+        false
+    }
+
+    /**
+     * Pre-pass over a checked method or closure body: returns the local variables that are
+     * initialized with a fresh value and never reassigned to a non-fresh value (including
+     * assignments inside closures and multiple assignments).
+     */
+    private Set<Variable> findFreshLocals(Statement body) {
+        Set<Variable> fresh = Collections.newSetFromMap(new IdentityHashMap<>())
+        Set<Variable> tainted = Collections.newSetFromMap(new IdentityHashMap<>())
+        body?.visit(new CheckingVisitor() {
+            @Override
+            void visitDeclarationExpression(DeclarationExpression decl) {
+                super.visitDeclarationExpression(decl)
+                if (decl.isMultipleAssignmentDeclaration()) {
+                    for (Expression e : decl.tupleExpression.expressions) {
+                        if (e instanceof VariableExpression) {
+                            tainted.add(targetVariable((VariableExpression) e))
+                        }
+                    }
+                } else {
+                    Variable v = targetVariable(decl.variableExpression)
+                    if (isFreshExpression(decl.rightExpression)) {
+                        fresh.add(v)
+                    } else {
+                        tainted.add(v)
+                    }
+                }
+            }
+
+            @Override
+            void visitBinaryExpression(BinaryExpression expression) {
+                super.visitBinaryExpression(expression)
+                if (expression instanceof DeclarationExpression) return
+                int op = expression.operation.type
+                if (!isAssignment(op)) return
+                if (expression.getNodeMetaData(StaticTypesMarker.COMPOUND_ASSIGN_TARGET) != null) return
+                Expression left = expression.leftExpression
+                if (left instanceof VariableExpression) {
+                    if (op != Types.ASSIGN || !isFreshExpression(expression.rightExpression)) {
+                        tainted.add(targetVariable((VariableExpression) left))
+                    }
+                } else if (left instanceof TupleExpression) {
+                    for (Expression e : ((TupleExpression) left).expressions) {
+                        if (e instanceof VariableExpression) {
+                            tainted.add(targetVariable((VariableExpression) e))
+                        }
+                    }
+                }
+            }
+        })
+        fresh.removeAll(tainted)
+        fresh
+    }
+
     /**
      * Creates the visitor checking a {@code @Pure} method body, or (when {@code root} is given) the body of a
      * closure that must be pure, where {@code role} describes where the closure is passed or assigned.
      */
-    private CheckingVisitor makeVisitor(Set<String> allows, String role, ClosureExpression root, Set<ClosureExpression> checked) {
+    private CheckingVisitor makeVisitor(Set<String> allows, String role, ClosureExpression root, Set<ClosureExpression> checked, Statement body) {
         boolean allowLogging = 'LOGGING' in allows
         boolean allowMetrics = 'METRICS' in allows
         boolean allowIO = 'IO' in allows
@@ -399,6 +528,7 @@ class PurityChecker extends GroovyTypeCheckingExtensionSupport.TypeCheckingDSL {
         // variables declared within root; writes to any other local are writes to captured variables
         Set<Variable> rootLocals = Collections.newSetFromMap(new IdentityHashMap<>())
         if (root?.parameters) rootLocals.addAll(root.parameters)
+        Set<Variable> freshLocals = findFreshLocals(body)
 
         new CheckingVisitor() {
 
@@ -561,6 +691,9 @@ class PurityChecker extends GroovyTypeCheckingExtensionSupport.TypeCheckingDSL {
                 // GDK or stream method that is pure when its functional arguments are pure
                 if (isClosurePolymorphic(targetMethod, methodName) && functionalArguments(call).every { isPureFunctionalArgument(it) }) return
 
+                // Mutating a fresh JDK collection, map, StringBuilder/StringBuffer, or array owned by this scope
+                if (isFreshMutableReceiver(receiver) && functionalArguments(call).every { isPureFunctionalArgument(it) }) return
+
                 // Unknown — warn
                 String receiverName = resolveReceiverName(receiver)
                 if (receiverName) {
@@ -628,28 +761,43 @@ class PurityChecker extends GroovyTypeCheckingExtensionSupport.TypeCheckingDSL {
             /**
              * Checks an operator that stands for a method call on {@code receiver}, such as
              * {@code a << b} ({@code leftShift}), {@code a[i] = v} ({@code putAt}) or a GEP-15
-             * {@code a += v} resolved to {@code plusAssign}, as that call. Only receivers outside
-             * the method's own state are checked; building up a local value is left alone.
+             * {@code a += v} resolved to {@code plusAssign}, as that call. Mutating a fresh JDK
+             * collection, map, StringBuilder/StringBuffer, or array owned by this scope is allowed;
+             * all other receivers, including locals aliasing a parameter or field, are checked.
              */
             private void checkOperatorCall(Expression receiver, String methodName, Object targetMethod, String operator, Expression node) {
-                if (!isNonLocalReceiver(receiver)) return
                 if (checkReceiverType(getType(receiver), methodName, "'${operator}' (${methodName}())", node)) return
                 if (targetMethod instanceof MethodNode && hasAnyPureAnno(targetMethod)) return
+                if (isFreshMutableReceiver(receiver)) return
                 String receiverName = resolveReceiverName(receiver) ?: receiver.text
                 report("@Pure warning: '${operator}' on '${receiverName}' calls ${methodName}() — purity cannot be verified", node)
             }
 
             /**
-             * Whether mutating {@code receiver} changes state the method does not own: a caller's
-             * argument, a field or property, {@code this}, or a variable captured by a checked closure.
+             * Whether {@code receiver} refers to a fresh JDK collection, map, StringBuilder/StringBuffer,
+             * or array owned by this method or closure.
              */
-            private boolean isNonLocalReceiver(Expression receiver) {
-                if (receiver instanceof PropertyExpression) return true
-                if (!(receiver instanceof VariableExpression)) return false
-                if (receiver.isThisExpression()) return true
-                Variable v = findTargetVariable(receiver)
-                if (v instanceof Parameter || v instanceof FieldNode || v instanceof PropertyNode) return true
-                root != null && !rootLocals.contains(v)
+            private boolean isFreshMutableReceiver(Expression receiver) {
+                isFreshMutableType(getType(receiver)) && isFreshReceiver(receiver)
+            }
+
+            private boolean isFreshReceiver(Expression receiver) {
+                if (receiver instanceof VariableExpression) {
+                    if (receiver.isThisExpression()) return false
+                    Variable v = targetVariable(receiver)
+                    if (v instanceof Parameter || v instanceof FieldNode || v instanceof PropertyNode) return false
+                    if (root != null && !rootLocals.contains(v)) return false
+                    return freshLocals.contains(v)
+                }
+                if (receiver instanceof MethodCallExpression call) {
+                    if (isFreshCollectionCall(call)) return true
+                    ClassNode type = getType(call)
+                    if (type != null && (type.name == 'java.lang.StringBuilder' || type.name == 'java.lang.StringBuffer')) {
+                        return isFreshReceiver(call.objectExpression)
+                    }
+                    return false
+                }
+                isFreshExpression(receiver)
             }
 
             // ---- static method call check ----
