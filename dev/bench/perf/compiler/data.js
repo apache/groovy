@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798787261126,
+  "lastUpdate": 1798873138200,
   "repoUrl": "https://github.com/apache/groovy",
   "entries": {
     "Compiler Performance": [
@@ -12439,6 +12439,63 @@ window.BENCHMARK_DATA = {
             "name": "compile@groovy-6",
             "value": 382.25666666666666,
             "range": "±17.02",
+            "unit": "ms",
+            "extra": "6.0.0"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Naman Singh",
+            "username": "NamanSingh69",
+            "email": "namsingh419@gmail.com"
+          },
+          "committer": {
+            "name": "Paul King",
+            "username": "paulk-asert",
+            "email": "paulk@asert.com.au"
+          },
+          "id": "1cf6a1724abbdf579f6f8d77c50a05d804bdd201",
+          "message": "GROOVY-12937: SC: return the result of a compound assignment to an array element, and shift a long element by an int",
+          "timestamp": "2026-12-31T15:38:11Z",
+          "url": "https://github.com/apache/groovy/commit/1cf6a1724abbdf579f6f8d77c50a05d804bdd201"
+        },
+        "date": 1798873127519,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "compile@current",
+            "value": 377.96,
+            "range": "±11.65",
+            "unit": "ms",
+            "extra": "current"
+          },
+          {
+            "name": "compile@groovy-3",
+            "value": 597.3166666666667,
+            "range": "±201.76",
+            "unit": "ms",
+            "extra": "3.0.25"
+          },
+          {
+            "name": "compile@groovy-4",
+            "value": 541.94,
+            "range": "±146.65",
+            "unit": "ms",
+            "extra": "4.0.33"
+          },
+          {
+            "name": "compile@groovy-5",
+            "value": 425.48,
+            "range": "±17.97",
+            "unit": "ms",
+            "extra": "5.1.3"
+          },
+          {
+            "name": "compile@groovy-6",
+            "value": 419.37999999999994,
+            "range": "±18.43",
             "unit": "ms",
             "extra": "6.0.0"
           }
